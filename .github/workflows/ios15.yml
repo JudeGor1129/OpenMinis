@@ -1,0 +1,279 @@
+# Bridge compile validation: [ios15-full-build]
+# Experimental LLD kit lock and opt-in bridge validation.
+name: iOS 15 port diagnostics
+
+# Rebuild request (updated 2026-11-06a, [ios15-full-build]): verifier fix needs a full app IPA for on-device retry after
+# macOS runner capacity recovered, without changing app source.
+on:
+  push:
+    paths:
+      - 'src/ios/**'
+      - 'scripts/ios15/**'
+      - 'toolchain-build/scripts/**'
+      - 'toolchain-build/verified-toolchain-lock.json'
+      - 'toolchain-build/embedded-toolchain-recovery.json'
+      - 'toolchain-build/verify-artifacts.sh'
+      - 'toolchain-build/scripts/verify-toolchain-manifest.py'
+      - 'deps/build_rclone_ios.sh'
+      - 'deps/build_ish.sh'
+      - 'deps/aot/**'
+      - 'deps/build_aot.sh'
+      - 'deps/ish-patches/**'
+      - 'deps/prepare_alpine_rootfs.sh'
+      - '.github/workflows/ios15.yml'
+  workflow_dispatch:
+    inputs:
+      full_build:
+        description: 'Build native dependencies, full app, and TrollStore test IPA'
+        type: boolean
+        default: false
+      ish_commit:
+        description: 'Exact 40-character OpenMinis/ish-arm64 commit required for a full build'
+        default: '8a61cd5d3a6e226d6a56cfd556123b8658225f69'
+        type: string
+        required: false
+      experimental_runtime_jit:
+        description: 'Experimental runtime emitter capability (default OFF; permission still required)'
+        type: boolean
+        default: false
+        required: false
+      aojit_off:
+        description: 'Development-only compile check; omit all AOJIT images (not a final release)'
+        type: boolean
+        default: false
+        required: false
+      diagnose_native_deps:
+        description: 'Opt-in to run only the bounded native dependency diagnostic in navigation-check'
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ios15-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  navigation-check:
+    # Avoid the hosted arm64 capacity failure confirmed in check-run annotations.
+    runs-on: macos-15-intel
+    # #454 passed WorkBuddy tests/typecheck, then hit 15m during later contracts.
+    # Preserve every check; allow the complete unchanged suite to finish.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # Runtime JIT preservation checks compare against the immutable base commit.
+          fetch-depth: 0
+      - name: Type-check navigation fallback for iOS 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          xcodebuild -version | tee ci-logs/xcode.txt
+          plutil -lint src/ios/Minis.xcodeproj/project.pbxproj
+          python3 scripts/ios15/check-workbuddy.py 2>&1 | tee ci-logs/workbuddy-source-contract.txt
+          python3 scripts/ios15/check-workbuddy-checkin-ui.py 2>&1 | tee ci-logs/workbuddy-checkin-ui.txt
+          python3 scripts/ios15/check-markdown-tables.py --require-swift 2>&1 | tee ci-logs/markdown-tables.txt
+          python3 scripts/ios15/check-network-ui-compat.py --require-swift 2>&1 | tee ci-logs/network-ui-compat.txt
+          python3 scripts/ios15/check-provider-adapter.py --require-swift 2>&1 | tee ci-logs/provider-adapter-fixtures.txt
+          python3 scripts/ios15/check-provider-inbound-retry.py 2>&1 | tee ci-logs/provider-inbound-retry.txt
+          python3 scripts/ios15/test-provider-adapter-storage-sql.py 2>&1 | tee ci-logs/provider-storage-sql.txt
+          python3 scripts/ios15/check-workbuddy-swift.py --require-swift 2>&1 | tee ci-logs/workbuddy-swift-fixtures.txt
+          python3 scripts/ios15/check-protocol-lifetime.py --require-swift --thread-sanitizer --require-tracked 2>&1 | tee ci-logs/protocol-lifetime.txt
+          python3 scripts/ios15/check-ish-getcpu.py 2>&1 | tee ci-logs/ish-getcpu-contract.txt
+          python3 scripts/ios15/check-ish-procfs.py 2>&1 | tee ci-logs/ish-procfs-contract.txt
+          python3 scripts/ios15/check-runtime-jit-core.py 2>&1 | tee ci-logs/runtime-jit-core.txt
+          python3 scripts/ios15/check-runtime-jit-build.py 2>&1 | tee ci-logs/runtime-jit-build.txt
+          python3 scripts/ios15/check-runtime-jit-app.py --require-swift 2>&1 | tee ci-logs/runtime-jit-app.txt
+          python3 -B scripts/ios15/check-aojit-recovery.py 2>&1 | tee ci-logs/aojit-recovery-import.txt
+          python3 -B scripts/ios15/check-aojit-recovery-fetch.py 2>&1 | tee ci-logs/aojit-recovery-fetch.txt
+          python3 -B scripts/ios15/check-ci-native-deps.py 2>&1 | tee ci-logs/ci-native-deps-contract.txt
+          python3 -B scripts/ios15/check-embedded-toolchain-recovery.py 2>&1 | tee ci-logs/embedded-toolchain-recovery-contract.txt
+          python3 scripts/ios15/check-rea-ish-compat.py 2>&1 | tee ci-logs/rea-ish-compat-contract.txt
+          python3 scripts/ios15/check-re-tools-status.py --require-swift 2>&1 | tee ci-logs/re-tools-status-contract.txt
+          bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
+          bash scripts/ios15/check-settings-source.sh 2>&1 | tee ci-logs/settings-source.txt
+          bash scripts/ios15/check-group-skills.sh 2>&1 | tee ci-logs/group-skills.txt
+          bash scripts/ios15/check-group-memory-source.sh 2>&1 | tee ci-logs/group-memory-source.txt
+          bash scripts/ios15/check-group-workspace.sh 2>&1 | tee ci-logs/group-workspace.txt
+          bash scripts/ios15/check-structured-memory.sh 2>&1 | tee ci-logs/structured-memory.txt
+          bash scripts/ios15/check-rootfs-build-settings.sh 2>&1 | tee ci-logs/rootfs-build-settings.txt
+          bash scripts/ios15/check-host-file-tools.sh 2>&1 | tee ci-logs/host-file-tools.txt
+          python3 -B scripts/ios15/check-shell-low-memory.py --require-apple 2>&1 | tee ci-logs/shell-low-memory.txt
+          python3 -B scripts/ios15/check-crash-hardening.py 2>&1 | tee ci-logs/crash-hardening.txt
+          python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
+          python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
+          bash scripts/ios15/check-privileged-helper.sh 2>&1 | tee ci-logs/system-access.txt
+          python3 scripts/ios15/check-embedded-toolchain-integration.py 2>&1 | tee ci-logs/embedded-toolchain-source-gate.txt
+          bash scripts/ios15/check-embedded-toolchain-runtime-diagnostics.sh 2>&1 | tee ci-logs/embedded-toolchain-runtime-source-gate.txt
+          bash scripts/ios15/check-perf-preserve.sh --require-swift 2>&1 | tee ci-logs/perf-preserve-contract.txt
+          bash scripts/ios15/check-native-build-entry.sh --require-swift 2>&1 | tee ci-logs/native-build-entry-contract.txt
+          bash scripts/ios15/check-embedded-adapter.sh --require-swift 2>&1 | tee ci-logs/embedded-adapter-contract.txt
+          bash scripts/ios15/check-embedded-project-snapshot.sh --require-swift 2>&1 | tee ci-logs/embedded-project-snapshot-contract.txt
+          bash scripts/ios15/check-embedded-project-materializer.sh --require-swift 2>&1 | tee ci-logs/embedded-project-materializer-contract.txt
+          bash scripts/ios15/check-embedded-restricted-request.sh --require-swift 2>&1 | tee ci-logs/embedded-restricted-request-contract.txt
+          bash scripts/ios15/check-programming-build-tools.sh 2>&1 | tee ci-logs/programming-build-tools.txt
+          bash scripts/ios15/check-programming-tools.sh 2>&1 | tee ci-logs/programming-tools.txt
+          bash scripts/ios15/check-chat-thinking-orbs.sh 2>&1 | tee ci-logs/chat-thinking-orbs.txt
+          bash scripts/ios15/check-navigation.sh 2>&1 | tee ci-logs/navigation.txt
+          bash scripts/ios15/check-fileprovider.sh 2>&1 | tee ci-logs/fileprovider.txt
+          bash scripts/ios15/check-localization.sh 2>&1 | tee ci-logs/localization.txt
+      - name: Diagnose bounded native dependencies only
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_native_deps }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/prepare-ci-native-deps.sh 2>&1 | tee ci-logs/ci-native-deps-diagnostic.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: navigation-check-${{ github.run_number }}
+          path: ci-logs/
+          retention-days: 7
+
+  app-diagnostics:
+    # Full builds are opt-in: manual dispatch, or an explicit marker on ios15-port.
+    # [T-ci-nav-independent] navigation-check fails when the Actions runner's
+    # Xcode cannot download Metal compiler components; do not block the full
+    # build on a static-style script when the nav path is already covered by
+    # source guards elsewhere in this workflow.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.full_build) ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/ios15-port' ||
+        github.ref == 'refs/heads/twork-parity-lld-20261111' ||
+        github.ref == 'refs/heads/perf-preserve-20261113') &&
+       contains(github.event.head_commit.message, '[ios15-full-build]'))
+    # Cross-compiles the same arm64 iOS App; avoid the hosted arm64 queue outage.
+    runs-on: macos-15-intel
+    # #438 reached app link/post-processing but hit the 120-minute job cap.
+    # Allow the unchanged checks, dependency build and packaging to finish.
+    timeout-minutes: 180
+    env:
+      # Exact OpenMinis 1.16 iSH pin; run28 supplies matching AOJIT images for code version 10.
+      ISH_COMMIT: ${{ github.event_name == 'push' && '8a61cd5d3a6e226d6a56cfd556123b8658225f69' || inputs.ish_commit }}
+      AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
+      MINIS_EXPERIMENTAL_RUNTIME_JIT: ${{ github.event_name == 'workflow_dispatch' && inputs.experimental_runtime_jit && '1' || '0' }}
+      IOS_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned AOJIT run28 sources
+        if: ${{ env.AOJIT_OFF != 'true' && env.AOJIT_OFF != '1' }}
+        shell: bash
+        env:
+          AOJIT_ARTIFACT_TOKEN: ${{ secrets.AOJIT_ARTIFACT_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ios15/check-aojit-116-compat.py
+          zip="$RUNNER_TEMP/aojit-images-ish-8a61cd5-run28.zip"
+          trap 'rm -f "$zip"' EXIT
+          python3 -B scripts/ios15/fetch-aojit-recorder.py --output "$zip"
+          unset AOJIT_ARTIFACT_TOKEN
+          python3 -B deps/aot/tools/import_recorder.py "$zip"
+          python3 -B deps/aot/tools/verify_inputs.py deps
+      - name: Select Xcode for full app diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          bash scripts/ios15/select-xcode.sh 2>&1 | tee ci-logs/xcode-selection.txt
+      - name: Test restricted adapter before native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/check-perf-preserve.sh --require-swift 2>&1 | tee ci-logs/perf-preserve-contract.txt
+          bash scripts/ios15/check-native-build-entry.sh --require-swift 2>&1 | tee ci-logs/native-build-entry-contract.txt
+          bash scripts/ios15/check-embedded-adapter.sh --require-swift 2>&1 | tee ci-logs/embedded-adapter-contract.txt
+          bash scripts/ios15/check-embedded-project-snapshot.sh --require-swift 2>&1 | tee ci-logs/embedded-project-snapshot-contract.txt
+          bash scripts/ios15/check-embedded-project-materializer.sh --require-swift 2>&1 | tee ci-logs/embedded-project-materializer-contract.txt
+      - name: Test memory bounds before native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
+          python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: deps/rclone-mobile/go.mod
+          cache-dependency-path: deps/rclone-mobile/go.sum
+      - name: Validate and fetch exact iSH revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ISH_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]] || { echo 'An exact iSH commit is required; refusing branch HEAD.'; exit 1; }
+          [[ ! -e deps/ish/meson.build ]] || { echo 'deps/ish already populated; refusing to replace it.'; exit 1; }
+          mkdir -p ci-logs deps/ish
+          git -C deps/ish init
+          git -C deps/ish remote add origin https://github.com/OpenMinis/ish-arm64.git
+          git -C deps/ish fetch --depth 1 origin "$ISH_COMMIT"
+          git -C deps/ish checkout --detach FETCH_HEAD
+          expected_commit="$(printf '%s' "$ISH_COMMIT" | tr '[:upper:]' '[:lower:]')"
+          [[ "$(git -C deps/ish rev-parse HEAD)" == "$expected_commit" ]]
+          git -C deps/ish submodule update --init --recursive
+          git -C deps/ish rev-parse HEAD | tee ci-logs/ish-commit.txt
+          python3 scripts/ios15/check-runtime-jit-core.py --ish-source deps/ish 2>&1 | tee ci-logs/runtime-jit-pinned.txt
+      - name: Prepare bounded native build requirements
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/prepare-ci-native-deps.sh 2>&1 | tee ci-logs/ci-native-deps.txt
+      - name: Verify selected Metal compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! xcrun --sdk iphoneos metal --version > ci-logs/metal.txt 2>&1; then
+            xcodebuild -help > ci-logs/xcodebuild-help.txt 2>&1
+            if ! grep -q -- '-downloadComponent' ci-logs/xcodebuild-help.txt; then
+              cat ci-logs/metal.txt
+              echo 'error: selected Xcode has no working Metal compiler and cannot download components.' >&2
+              exit 1
+            fi
+            xcodebuild -downloadComponent MetalToolchain 2>&1 | tee ci-logs/metal-download.txt
+          fi
+          xcrun --sdk iphoneos metal --version 2>&1 | tee ci-logs/metal.txt
+      - name: Download and verify embedded toolchain
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Byte-for-byte original ZIP; original lock and all Xcode gates stay unchanged.
+          zip="$RUNNER_TEMP/embedded-toolchain-original-run101.zip"
+          trap 'rm -f "$zip"' EXIT
+          python3 -B scripts/ios15/fetch-embedded-toolchain-recovery.py --output "$zip" 2>&1 | tee ci-logs/embedded-toolchain-recovery.txt
+          OM_EMBEDDED_TOOLCHAIN_ARCHIVE="$zip" bash scripts/ios15/prepare-embedded-toolchain.sh 2>&1 | tee ci-logs/embedded-toolchain.txt
+
+      - name: Build dependencies and collect compiler diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          bash scripts/ios15/build-diagnostics.sh 2>&1 | tee ci-logs/build.txt
+      - name: Package TrollStore iOS 15 test IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/package-trollstore.sh 2>&1 | tee ci-logs/trollstore-package.txt
+      - name: Upload TrollStore test IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-iOS15-TrollStore-${{ github.run_number }}
+          path: build/ios15/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-diagnostics-${{ github.run_number }}
+          path: |
+            ci-logs/
+            build/ios15/Minis.xcresult
+          if-no-files-found: warn
+          retention-days: 7
