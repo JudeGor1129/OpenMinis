@@ -1,4 +1,40 @@
 import Foundation
+#if MINIS_LEGACY_SCROLL_TRACE
+import os.log
+import SwiftUI
+
+/// Profiling-only intervals: static labels and an optional UI visibility bit.
+/// No timers, frame-rate requests, user data or synchronous file logging.
+enum LegacyScrollTrace {
+    private static let log = OSLog(subsystem: "com.openminis.app", category: "LegacyScrollTrace")
+
+    static func begin(_ name: StaticString, visibility: Int32 = -1) -> OSSignpostID? {
+        if #available(iOS 16.0, *) { return nil }
+        guard log.signpostsEnabled else { return nil }
+        let id = OSSignpostID(log: log)
+        os_signpost(.begin, log: log, name: name, signpostID: id,
+                    "chat_visible=%{public}d", visibility)
+        return id
+    }
+
+    static func end(_ name: StaticString, id: OSSignpostID?) {
+        guard let id else { return }
+        os_signpost(.end, log: log, name: name, signpostID: id)
+    }
+}
+
+private struct LegacyTraceChatVisibilityKey: EnvironmentKey {
+    static let defaultValue: Int32 = -1
+}
+
+extension EnvironmentValues {
+    /// -1: not in the primary chat view; 0/1: the chat's lifecycle state.
+    var legacyTraceChatVisibility: Int32 {
+        get { self[LegacyTraceChatVisibilityKey.self] }
+        set { self[LegacyTraceChatVisibilityKey.self] = newValue }
+    }
+}
+#endif
 
 /// [T-perf-cpu-probe] CPU attribution for sub agent runs and tool calls.
 ///

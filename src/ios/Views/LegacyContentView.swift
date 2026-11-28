@@ -453,6 +453,10 @@ private struct LegacyContentView: View {
             async let loadedSessions = ChatStore.shared.listSessions()
             async let loadedFolders = ChatStore.shared.listFolders()
             let (allSessions, loadedFoldersValue) = await (loadedSessions, loadedFolders)
+            #if MINIS_LEGACY_SCROLL_TRACE
+            let scrollTrace = LegacyScrollTrace.begin("HomeSnapshotApply")
+            defer { LegacyScrollTrace.end("HomeSnapshotApply", id: scrollTrace) }
+            #endif
             let nextRows = LegacySessionListSnapshot(sessions: allSessions)
             if sessionRows != nextRows { sessionRows = nextRows }
             if folders != loadedFoldersValue { folders = loadedFoldersValue }
@@ -737,7 +741,11 @@ private struct LegacySessionRow: View {
     }
 
     private var rowLabel: some View {
-        HStack(spacing: 10) {
+        #if MINIS_LEGACY_SCROLL_TRACE
+        let scrollTrace = LegacyScrollTrace.begin("HomeRowLabel")
+        defer { LegacyScrollTrace.end("HomeRowLabel", id: scrollTrace) }
+        #endif
+        return HStack(spacing: 10) {
             let icon = categoryIcon
             Image(systemName: icon.systemName)
                 .font(.system(size: 17))

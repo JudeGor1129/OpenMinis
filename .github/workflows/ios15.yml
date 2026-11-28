@@ -107,6 +107,8 @@ jobs:
       # Upstream OpenMinis/main submodule pin, explicitly selected for this diagnostic run.
       ISH_COMMIT: ${{ github.event_name == 'push' && 'e6521d9cfe9cd48f19917fc3b23aea622ba358b4' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
+      # Keep sampling out of normal Release builds and make the diagnostic ref explicit.
+      MINIS_LEGACY_SCROLL_TRACE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/ios15-scrolltrace-from387' && '1' || '0' }}
       IOS_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
@@ -209,7 +211,7 @@ jobs:
       - name: Upload TrollStore test IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Minis-iOS15-TrollStore-${{ github.run_number }}
+          name: ${{ env.MINIS_LEGACY_SCROLL_TRACE == '1' && 'Minis-iOS15-TrollStore-ScrollTrace' || 'Minis-iOS15-TrollStore' }}-${{ github.run_number }}
           path: build/ios15/artifacts/
           if-no-files-found: error
           retention-days: 7

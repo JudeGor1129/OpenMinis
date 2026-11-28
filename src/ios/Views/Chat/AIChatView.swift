@@ -549,7 +549,11 @@ struct AIChatView: View {
     }
 
     private var sessionSearchRows: [MinisSessionSearchRow] {
-        vm.messages.map {
+        #if MINIS_LEGACY_SCROLL_TRACE
+        let scrollTrace = LegacyScrollTrace.begin("ChatSearchProjection", visibility: isChatViewVisible ? 1 : 0)
+        defer { LegacyScrollTrace.end("ChatSearchProjection", id: scrollTrace) }
+        #endif
+        return vm.messages.map {
             MinisSessionSearchRow(id: String(describing: $0.id), role: sessionRoleText($0.role), text: $0.content)
         }
     }
@@ -1833,6 +1837,9 @@ struct AIChatView: View {
         // descendants (e.g. ToolCapsuleView's long-press menu) can react to
         // `vm.isProcessing` without threading the vm through every level.
         .environmentObject(vm)
+        #if MINIS_LEGACY_SCROLL_TRACE
+        .environment(\.legacyTraceChatVisibility, isChatViewVisible ? 1 : 0)
+        #endif
     }
 
     // MARK: - Home Screen Quick Actions
@@ -3089,11 +3096,19 @@ struct AIChatView: View {
 
     // MARK: - Floating Tool Preview
 
-    @ViewBuilder
-    private var floatingToolPreview: some View {
-        let allToolBlocks = vm.messages
+    private func collectFloatingToolBlocks() -> [AssistantBlock] {
+        #if MINIS_LEGACY_SCROLL_TRACE
+        let scrollTrace = LegacyScrollTrace.begin("ChatToolProjection", visibility: isChatViewVisible ? 1 : 0)
+        defer { LegacyScrollTrace.end("ChatToolProjection", id: scrollTrace) }
+        #endif
+        return vm.messages
             .filter { $0.role == .assistant && !$0.isCompactedHistory }
             .flatMap { $0.blocks.filter { $0.toolStatus != nil } }
+    }
+
+    @ViewBuilder
+    private var floatingToolPreview: some View {
+        let allToolBlocks = collectFloatingToolBlocks()
         if !allToolBlocks.isEmpty {
             // [T-ios-crash-objectdestroy-composer-uaf] Capture `vm` itself, not
             // `self`: these closures are stored in FloatingToolBar, and a
