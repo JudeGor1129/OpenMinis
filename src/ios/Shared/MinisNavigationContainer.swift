@@ -725,7 +725,7 @@ struct MinisToolbarMenuItem {
         /// The arrow is gone via `permittedArrowDirections = []`; this removes
         /// the remaining popover backdrop/shadow so the card has no halo.
         private func stripSystemPopoverChrome() {
-            guard let container = popoverPresentationController?.presentationController?.containerView else { return }
+            guard let container = presentationController?.containerView else { return }
             container.layer.shadowOpacity = 0
             container.layer.shadowColor = UIColor.clear.cgColor
             func visit(_ candidate: UIView) {
