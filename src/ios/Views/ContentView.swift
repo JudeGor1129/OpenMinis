@@ -1228,6 +1228,9 @@ enum ToolSheet: String, Identifiable {
     case browser
     case browserManagement
     case syncMigrationDetail
+    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+    case scrollDiagnostics
+    #endif
     var id: String { rawValue }
 }
 
@@ -1916,6 +1919,10 @@ struct ModernContentView: View {
                 NavigationStack {
                     BrowserManagementView(pool: browserPool)
                 }
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            case .scrollDiagnostics:
+                ManualScrollDiagnosticsView()
+            #endif
             case .syncMigrationDetail:
                 NavigationStack {
                     SyncMigrationDetailView()
@@ -4051,6 +4058,9 @@ struct ModernContentView: View {
                         keepScreenAwake.toggle()
                         UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
                     })
+                    #endif
+                    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+                    items.append(MinisToolbarMenuItem(title: "滑动诊断", icon: "waveform.path.ecg") { activeToolSheet = .scrollDiagnostics })
                     #endif
                     return items
                 }

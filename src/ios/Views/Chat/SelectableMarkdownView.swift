@@ -5315,6 +5315,10 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         guard !isScrollEnabled, bounds.width > 0 else {
             return CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
         }
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        let scrollTrace = LegacyScrollTrace.begin(.markdownIntrinsicSizing)
+        defer { LegacyScrollTrace.end(scrollTrace) }
+        #endif
         let measured = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
         return CGSize(width: UIView.noIntrinsicMetric, height: ceil(measured.height))
     }
@@ -8088,7 +8092,15 @@ struct SelectableMarkdownView: UIViewRepresentable {
         return textView
     }
 
+    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+    @Environment(\.legacyTraceChatVisibility) private var traceChatVisibility
+    #endif
+
     func updateUIView(_ textView: SelectableMarkdownTextView, context: Context) {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        let scrollTrace = LegacyScrollTrace.begin(.markdownViewUpdate, visibility: traceChatVisibility)
+        defer { LegacyScrollTrace.end(scrollTrace) }
+        #endif
         textView.bindSearch(center: chatSearchHighlights, messageId: messageId, blockId: blockId)
         // Also runs after the same-markdown fast return; colour changes never reparse.
         defer { textView.refreshSearchPaint() }

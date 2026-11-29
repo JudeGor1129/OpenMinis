@@ -2,6 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+swift_conditions='$(inherited) MINIS_LEGACY_FILE_PROVIDER'
+case "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" in
+  0) ;;
+  1) swift_conditions+=' MINIS_MANUAL_SCROLL_DIAGNOSTICS' ;;
+  *) echo 'error: MINIS_MANUAL_SCROLL_DIAGNOSTICS must be 0 or 1' >&2; exit 2 ;;
+esac
+
 mkdir -p ci-logs build/ios15
 [[ -f deps/ish/meson.build ]] || { echo 'error: missing pinned iSH sources' >&2; exit 1; }
 
@@ -76,7 +83,7 @@ xcodebuild -project src/ios/Minis.xcodeproj \
   ENABLE_DEBUG_DYLIB=NO \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
-  'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MINIS_LEGACY_FILE_PROVIDER' \
+  "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$swift_conditions" \
   'LIBRARY_SEARCH_PATHS=$(SRCROOT)/../../deps/libs' \
   build
 
@@ -85,6 +92,9 @@ xcodebuild -project src/ios/Minis.xcodeproj \
 APP=build/ios15/DerivedData/Build/Products/Release-iphoneos/Minis.app
 [[ -f "$APP/Minis" ]] || { echo 'error: optimized Release executable missing' >&2; exit 1; }
 [[ ! -e "$APP/Minis.debug.dylib" ]] || { echo 'error: unexpected debug dylib in Release app' >&2; exit 1; }
+# Check the linked selector; a diagnostic name alone is not a valid artifact.
+python3 scripts/ios15/check-scroll-capture.py --binary "$APP/Minis" --enabled "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" \
+  | tee ci-logs/manual-scroll-diagnostics.txt
 nm "$APP/Minis" > ci-logs/release-symbols.txt
 [[ -s ci-logs/release-symbols.txt ]] || { echo 'error: cannot inspect Release symbols' >&2; exit 1; }
 app_archs="$(xcrun lipo -archs "$APP/Minis")"

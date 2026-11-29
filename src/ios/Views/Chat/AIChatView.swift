@@ -549,7 +549,11 @@ struct AIChatView: View {
     }
 
     private var sessionSearchRows: [MinisSessionSearchRow] {
-        vm.messages.map {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        let scrollTrace = LegacyScrollTrace.begin(.chatSearchProjection, visibility: isChatViewVisible ? 1 : 0)
+        defer { LegacyScrollTrace.end(scrollTrace) }
+        #endif
+        return vm.messages.map {
             MinisSessionSearchRow(id: String(describing: $0.id), role: sessionRoleText($0.role), text: $0.content)
         }
     }
@@ -1833,6 +1837,9 @@ struct AIChatView: View {
         // descendants (e.g. ToolCapsuleView's long-press menu) can react to
         // `vm.isProcessing` without threading the vm through every level.
         .environmentObject(vm)
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        .environment(\.legacyTraceChatVisibility, isChatViewVisible ? 1 : 0)
+        #endif
     }
 
     // MARK: - Home Screen Quick Actions
@@ -3081,11 +3088,19 @@ struct AIChatView: View {
 
     // MARK: - Floating Tool Preview
 
-    @ViewBuilder
-    private var floatingToolPreview: some View {
-        let allToolBlocks = vm.messages
+    private func collectFloatingToolBlocks() -> [AssistantBlock] {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        let scrollTrace = LegacyScrollTrace.begin(.chatToolProjection, visibility: isChatViewVisible ? 1 : 0)
+        defer { LegacyScrollTrace.end(scrollTrace) }
+        #endif
+        return vm.messages
             .filter { $0.role == .assistant && !$0.isCompactedHistory }
             .flatMap { $0.blocks.filter { $0.toolStatus != nil } }
+    }
+
+    @ViewBuilder
+    private var floatingToolPreview: some View {
+        let allToolBlocks = collectFloatingToolBlocks()
         if !allToolBlocks.isEmpty {
             // [T-ios-crash-objectdestroy-composer-uaf] Capture `vm` itself, not
             // `self`: these closures are stored in FloatingToolBar, and a
@@ -8110,6 +8125,9 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
 }
 
 private struct MinisLegacyTranscriptRow: View, Equatable {
+    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+    @Environment(\.legacyTraceChatVisibility) private var traceChatVisibility
+    #endif
     @ObservedObject var message: ChatMessage
     // Only captured renderer inputs participate in parent-driven refreshes.
     let vm: AIChatViewModel
@@ -8228,6 +8246,14 @@ private struct MinisLegacyTranscriptRow: View, Equatable {
 
     @ViewBuilder
     var body: some View {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        LegacyScrollTrace.measure(.legacyTranscriptRowBody, visibility: traceChatVisibility) { tracedContent }
+        #else
+        tracedContent
+        #endif
+    }
+
+    @ViewBuilder private var tracedContent: some View {
         if message.role == .compactDivider || message.role == .systemInfo {
             systemDivider
         } else {

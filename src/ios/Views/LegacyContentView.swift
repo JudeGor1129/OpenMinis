@@ -51,6 +51,14 @@ private struct LegacySessionActivityBadge: View {
     }
 
     var body: some View {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        LegacyScrollTrace.measure(.homeActivityBadgeBody) { tracedContent }
+        #else
+        tracedContent
+        #endif
+    }
+
+    @ViewBuilder private var tracedContent: some View {
         Group {
             switch status {
             case .idle: Color.clear
@@ -61,6 +69,17 @@ private struct LegacySessionActivityBadge: View {
         .frame(width: 36, height: 36)
         .allowsHitTesting(false)
         .onReceive(updates) { next in
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            if status != next {
+                let rawValue: Int32
+                switch next {
+                case .idle: rawValue = 0
+                case .active: rawValue = 1
+                case .suspended: rawValue = 2
+                }
+                LegacyScrollTrace.badgeChanged(to: rawValue)
+            }
+            #endif
             if status != next { status = next }
         }
     }
@@ -141,6 +160,9 @@ private struct LegacyContentView: View {
     @State private var selectionMode = false
     @State private var showingSettings = false
     @State private var showingTerminal = false
+    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+    @State private var showingScrollDiagnostics = false
+    #endif
     @State private var showingRootfs = false
     @State private var showingBrowser = false
     @State private var showingBrowserSettings = false
@@ -259,13 +281,17 @@ private struct LegacyContentView: View {
                         image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
                         accessibilityTitle: AppLocalized("Tools")
                     ) {
-                        [
+                        var items = [
                             MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },
                             MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { showingRootfs = true },
                             MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { showingBrowser = true },
                             MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { showingBrowserSettings = true },
                             MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) { keepScreenAwake.toggle() }
                         ]
+                        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+                        items.append(MinisToolbarMenuItem(title: "滑动诊断", icon: "waveform.path.ecg") { showingScrollDiagnostics = true })
+                        #endif
+                        return items
                     }
                     .frame(width: 44, height: 44)
                 }
@@ -361,6 +387,9 @@ private struct LegacyContentView: View {
                     }
                 }
             }
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            .sheet(isPresented: $showingScrollDiagnostics) { ManualScrollDiagnosticsView() }
+            #endif
             .fullScreenCover(isPresented: $showingTerminal) {
                 MinisNavigationContainer { ISHTerminalView(showCloseButton: true) }
             }
@@ -455,6 +484,10 @@ private struct LegacyContentView: View {
             async let loadedSessions = ChatStore.shared.listSessions()
             async let loadedFolders = ChatStore.shared.listFolders()
             let (allSessions, loadedFoldersValue) = await (loadedSessions, loadedFolders)
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            let scrollTrace = LegacyScrollTrace.begin(.homeSnapshotApply)
+            defer { LegacyScrollTrace.end(scrollTrace) }
+            #endif
             let nextRows = LegacySessionListSnapshot(sessions: allSessions)
             if sessionRows != nextRows { sessionRows = nextRows }
             if folders != loadedFoldersValue { folders = loadedFoldersValue }
@@ -739,7 +772,11 @@ private struct LegacySessionRow: View {
     }
 
     private var rowLabel: some View {
-        HStack(spacing: 10) {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        let scrollTrace = LegacyScrollTrace.begin(.homeRowLabel)
+        defer { LegacyScrollTrace.end(scrollTrace) }
+        #endif
+        return HStack(spacing: 10) {
             let icon = categoryIcon
             Image(systemName: icon.systemName)
                 .font(.system(size: 17))
