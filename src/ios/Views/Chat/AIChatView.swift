@@ -5332,7 +5332,8 @@ private struct ComposerSurface: ViewModifier {
                     } else {
                         MinisVisualEffectBackdrop(style: .systemUltraThinMaterial,
                                                   fallbackColor: .clear,
-                                                  solid: false)
+                                                  solid: false,
+                                                  tintOpacity: 0.02)
                             .clipShape(shape)
                     }
                 }

@@ -465,6 +465,8 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
     let style: UIBlurEffect.Style
     let fallbackColor: UIColor
     let solid: Bool
+    let tintOpacity: CGFloat
+
 
     func makeUIView(context: Context) -> UIVisualEffectView {
         let view = UIVisualEffectView()
@@ -478,8 +480,10 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
 
     private func update(_ view: UIVisualEffectView) {
         view.effect = solid ? nil : UIBlurEffect(style: style)
-        view.backgroundColor = solid ? fallbackColor : .clear
-        view.isOpaque = solid
+        view.backgroundColor = solid ? fallbackColor : UIColor.clear.withAlphaComponent(tintOpacity)
+        view.alpha = 1
+        view.isOpaque = false
+        view.clipsToBounds = true
     }
 }
 
@@ -506,6 +510,7 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
         var onNavigationBarHeight: ((CGFloat) -> Void)?
         private weak var item: UINavigationItem?
         private var lastSolid: Bool?
+        private var originalTranslucent: Bool?
         private var lastReportedNavigationBarHeight: CGFloat = -1
         private typealias Slot = ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>
         private var overrides: [(Slot, UINavigationBarAppearance?, UINavigationBarAppearance)] = []
@@ -539,9 +544,13 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                     item[keyPath: slot] = original
                 }
             }
+            if let nav = navigationController, let originalTranslucent {
+                nav.navigationBar.isTranslucent = originalTranslucent
+            }
             overrides.removeAll()
             item = nil
             lastSolid = nil
+            originalTranslucent = nil
         }
         func applyIfAttached() {
             guard let nav = navigationController else { return }
@@ -556,6 +565,8 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             item = target
             lastSolid = solid
             let bar = nav.navigationBar
+            if originalTranslucent == nil { originalTranslucent = bar.isTranslucent }
+            bar.isTranslucent = !solid
             let standard = bar.standardAppearance
             let scrollEdge = bar.scrollEdgeAppearance ?? standard
             // Snapshot the four UIKit fallbacks before writing any item slot.
