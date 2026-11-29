@@ -38,7 +38,8 @@ assert 'os_signpost' not in ui and 'Thread.isMainThread' in ui
 assert 'LegacyHomeScrollProbe' in ui and 'HomeScrollProbeCoordinator' in ui
 assert 'isDragging' in ui and 'isDecelerating' in ui and 'contentOffset' in ui
 assert 'receiveScrollCaptureFrame:' in ui and 'receiveHomeScrollProbePan:' in ui
-assert 'homeScrollSamples' in source.read_text() and 'formatVersion = 2' in source.read_text()
+assert 'homeScrollSamples' in source.read_text() and 'formatVersion = 3' in source.read_text()
+assert 'homeProbeBound' in source.read_text() and 'homeProbeBound' in ui
 assert 'public var frame' not in ui
 for path in ('LegacyContentView.swift', 'ContentView.swift'):
     home = (root / 'src/ios/Views' / path).read_text()

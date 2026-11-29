@@ -83,7 +83,7 @@ struct ScrollCaptureReport: Encodable, Sendable {
         let task: HomeTaskState
     }
 
-    let formatVersion = 2
+    let formatVersion = 3
     let clock = "CACurrentMediaTime_ms_since_capture_start"
     let maximumDurationMs: Double
     let frameCapacity: Int
@@ -96,6 +96,7 @@ struct ScrollCaptureReport: Encodable, Sendable {
     let intervals: [Interval]
     let badgeEvents: [BadgeEvent]
     let homeScrollSamples: [HomeScrollSample]
+    let homeProbeBound: Bool
     let droppedFrames: Int
     let droppedIntervals: Int
     let droppedBadgeEvents: Int
@@ -203,13 +204,13 @@ struct ScrollCaptureBuffer {
             adjustedInsetBottom: Double(adjustedInsetBottom), task: task))
     }
 
-    func finish(at now: Double, reason: ScrollCaptureStop) -> ScrollCaptureReport {
+    func finish(at now: Double, reason: ScrollCaptureStop, homeProbeBound: Bool = false) -> ScrollCaptureReport {
         ScrollCaptureReport(maximumDurationMs: Self.maximumSeconds * 1000,
                             frameCapacity: frameLimit, intervalCapacity: intervalLimit,
                             badgeEventCapacity: badgeLimit, homeScrollCapacity: homeScrollLimit,
                             stopReason: reason, durationMs: max(0, now - startedAt) * 1000,
                             frames: frames, intervals: intervals, badgeEvents: badgeEvents,
-                            homeScrollSamples: homeScrollSamples,
+                            homeScrollSamples: homeScrollSamples, homeProbeBound: homeProbeBound,
                             droppedFrames: droppedFrames, droppedIntervals: droppedIntervals,
                             droppedBadgeEvents: droppedBadgeEvents,
                             droppedHomeScrollSamples: droppedHomeScrollSamples)

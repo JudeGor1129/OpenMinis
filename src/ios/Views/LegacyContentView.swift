@@ -268,7 +268,6 @@ private struct LegacyContentView: View {
                                          runningSlotCount: Int32(running),
                                          suspendedTaskCount: Int32(suspended))
                 })
-                .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }

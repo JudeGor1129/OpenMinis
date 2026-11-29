@@ -31,7 +31,7 @@ struct ScrollCaptureBufferTests {
                                 boundsHeight: 500, adjustedInsetTop: 59, adjustedInsetBottom: 20,
                                 task: HomeTaskState(taskRunning: true, activeTaskCount: 1, runningSlotCount: 1, suspendedTaskCount: 0))
 
-        let report = buffer.finish(at: 1000.110, reason: .manual)
+        let report = buffer.finish(at: 1000.110, reason: .manual, homeProbeBound: true)
         precondition(report.frames.count == 3 && report.droppedFrames == 1)
         precondition(report.frames[0].callbackIntervalMs == nil)
         precondition(report.frames[0].displayTimestampIntervalMs == nil)
@@ -58,8 +58,9 @@ struct ScrollCaptureBufferTests {
         precondition(restarted.intervals.isEmpty && restarted.frames[0].callbackIntervalMs == nil)
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
         precondition(Set(json.keys) == Set(["formatVersion", "clock", "maximumDurationMs", "frameCapacity", "intervalCapacity", "badgeEventCapacity", "homeScrollCapacity", "stopReason", "durationMs",
-                                         "frames", "intervals", "badgeEvents", "homeScrollSamples", "droppedFrames", "droppedIntervals", "droppedBadgeEvents", "droppedHomeScrollSamples"]))
-        precondition(json["formatVersion"] as? Int == 2 && json["stopReason"] as? String == "manual")
+                                         "frames", "intervals", "badgeEvents", "homeScrollSamples", "homeProbeBound", "droppedFrames", "droppedIntervals", "droppedBadgeEvents", "droppedHomeScrollSamples"]))
+        precondition(json["formatVersion"] as? Int == 3 && json["stopReason"] as? String == "manual")
+        precondition(json["homeProbeBound"] as? Bool == true)
         precondition(json["clock"] as? String == "CACurrentMediaTime_ms_since_capture_start")
         precondition(json["frameCapacity"] as? Int == 3 && json["intervalCapacity"] as? Int == 2)
         precondition(json["badgeEventCapacity"] as? Int == 1 && json["homeScrollCapacity"] as? Int == 8192)

@@ -466,6 +466,8 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
     let fallbackColor: UIColor
     let solid: Bool
     let tintOpacity: CGFloat
+    /// Below 1 the effect itself is more see-through while text stays opaque.
+    var backdropAlpha: CGFloat = 1
 
 
     func makeUIView(context: Context) -> UIVisualEffectView {
@@ -481,7 +483,7 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
     private func update(_ view: UIVisualEffectView) {
         view.effect = solid ? nil : UIBlurEffect(style: style)
         view.backgroundColor = solid ? fallbackColor : UIColor.clear.withAlphaComponent(tintOpacity)
-        view.alpha = 1
+        view.alpha = solid ? 1 : max(0.35, min(1, backdropAlpha))
         view.isOpaque = false
         view.clipsToBounds = true
     }
@@ -511,6 +513,8 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
         private weak var item: UINavigationItem?
         private var lastSolid: Bool?
         private var originalTranslucent: Bool?
+        private weak var customBackdrop: UIVisualEffectView?
+        private weak var customBackdropBar: UINavigationBar?
         private var lastReportedNavigationBarHeight: CGFloat = -1
         private typealias Slot = ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>
         private var overrides: [(Slot, UINavigationBarAppearance?, UINavigationBarAppearance)] = []
@@ -547,6 +551,9 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             if let nav = navigationController, let originalTranslucent {
                 nav.navigationBar.isTranslucent = originalTranslucent
             }
+            customBackdrop?.removeFromSuperview()
+            customBackdrop = nil
+            customBackdropBar = nil
             overrides.removeAll()
             item = nil
             lastSolid = nil
@@ -581,16 +588,55 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 let original = target[keyPath: slot]
                 let base = original ?? fallback
                 guard let style = base.copy() as? UINavigationBarAppearance else { continue }
-                // Reset inherited chrome before layering the thinner blur.
+                // Fully clear the system chrome; our own effect view below
+                // carries the blur so its opacity can be tuned without
+                // touching titles or buttons.
                 style.configureWithTransparentBackground()
-                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
-                style.backgroundColor = solid ? .secondarySystemBackground : .clear
+                style.backgroundEffect = nil
+                style.backgroundColor = .clear
                 style.shadowColor = .clear
                 target[keyPath: slot] = style
                 if let installed = target[keyPath: slot] {
                     overrides.append((slot, original, installed))
                 }
             }
+            installBackdrop(on: bar)
+        }
+
+        /// UIKit's own bar material is either present or fully absent. This
+        /// overlay keeps text opaque while letting the chat content show
+        /// through more than `.systemUltraThinMaterial` alone allows.
+        private func installBackdrop(on bar: UINavigationBar) {
+            if solid {
+                customBackdrop?.removeFromSuperview()
+                customBackdrop = nil
+                customBackdropBar = nil
+                return
+            }
+            if customBackdropBar !== bar {
+                customBackdrop?.removeFromSuperview()
+                customBackdrop = nil
+                customBackdropBar = bar
+            }
+            let overlay: UIVisualEffectView
+            if let existing = customBackdrop, existing.superview === bar {
+                overlay = existing
+            } else {
+                let created = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+                created.isUserInteractionEnabled = false
+                created.isAccessibilityElement = false
+                created.translatesAutoresizingMaskIntoConstraints = false
+                bar.insertSubview(created, at: 0)
+                NSLayoutConstraint.activate([
+                    created.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+                    created.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+                    created.topAnchor.constraint(equalTo: bar.topAnchor),
+                    created.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+                ])
+                customBackdrop = created
+                overlay = created
+            }
+            overlay.alpha = 0.55
         }
     }
 }
@@ -650,9 +696,9 @@ struct MinisToolbarMenuItem {
         popover.delegate = controller
         popover.sourceView = source
         popover.sourceRect = source.bounds
-        popover.permittedArrowDirections = [.up, .down]
-        // Do not install a custom UIPopoverBackgroundView: it changes the
-        // system popover transition and was the source of the black halo.
+        popover.permittedArrowDirections = []
+        // Keep the system popover transition, but remove its arrow and
+        // chrome; the SwiftUI card draws the only visible surface.
         popover.backgroundColor = .clear
         controller.view.backgroundColor = .clear
         controller.view.isOpaque = false
@@ -665,6 +711,38 @@ struct MinisToolbarMenuItem {
     private final class MenuHost: UIHostingController<MinisToolbarMenuPanel>, UIPopoverPresentationControllerDelegate {
         func adaptivePresentationStyle(for controller: UIPresentationController,
                                        traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            stripSystemPopoverChrome()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            stripSystemPopoverChrome()
+        }
+
+        /// The arrow is gone via `permittedArrowDirections = []`; this removes
+        /// the remaining popover backdrop/shadow so the card has no halo.
+        private func stripSystemPopoverChrome() {
+            guard let container = popoverPresentationController?.presentationController?.containerView else { return }
+            container.layer.shadowOpacity = 0
+            container.layer.shadowColor = UIColor.clear.cgColor
+            func visit(_ candidate: UIView) {
+                if String(describing: type(of: candidate)).contains("PopoverBackground") {
+                    candidate.layer.shadowOpacity = 0
+                    candidate.layer.shadowColor = UIColor.clear.cgColor
+                    candidate.backgroundColor = .clear
+                    if let effect = candidate as? UIVisualEffectView { effect.effect = nil }
+                    for child in candidate.subviews {
+                        child.backgroundColor = .clear
+                        if let nested = child as? UIVisualEffectView { nested.effect = nil }
+                    }
+                }
+                for child in candidate.subviews { visit(child) }
+            }
+            visit(container)
+        }
     }
 }
 

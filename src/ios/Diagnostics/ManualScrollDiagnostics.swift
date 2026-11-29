@@ -46,7 +46,7 @@ final class ManualScrollCapture: NSObject, ObservableObject {
         homeProbe?.unbind()
         for observer in inactiveObservers { NotificationCenter.default.removeObserver(observer) }
         inactiveObservers.removeAll()
-        report = finished.finish(at: stoppedAt, reason: reason)
+        report = finished.finish(at: stoppedAt, reason: reason, homeProbeBound: homeProbe != nil)
         isRecording = false
     }
 
@@ -107,6 +107,7 @@ final class HomeScrollProbeCoordinator: NSObject {
     private var gestureID: UInt64?
     private var nextGestureID: UInt64 = 0
     private var terminalAt: Double?
+    var scrollViewIsLost: Bool { scrollView == nil || scrollView?.window == nil }
 
     func bind(from view: UIView) {
         guard scrollView == nil || scrollView?.window !== view.window else { return }
@@ -135,15 +136,27 @@ final class HomeScrollProbeCoordinator: NSObject {
             if let scroll = current as? UIScrollView { return scroll }
             node = current.superview
         }
-        func descend(_ current: UIView, depth: Int) -> UIScrollView? {
-            guard depth < 5 else { return nil }
-            for child in current.subviews {
-                if let scroll = child as? UIScrollView { return scroll }
-                if let found = descend(child, depth: depth + 1) { return found }
+        guard let window = view.window else { return nil }
+        let probeRect = view.convert(view.bounds, to: window)
+        var best: (scroll: UIScrollView, area: CGFloat, isTable: Bool)?
+        func visit(_ candidate: UIView) {
+            if let scroll = candidate as? UIScrollView,
+               scroll.window === window, !scroll.isHidden, scroll.alpha > 0.01 {
+                let rect = scroll.convert(scroll.bounds, to: window)
+                let overlap = probeRect.intersection(rect)
+                if !overlap.isNull, overlap.width > 0, overlap.height > 0 {
+                    let area = overlap.width * overlap.height
+                    let isTable = scroll is UITableView
+                    if best == nil || (isTable && best?.isTable == false)
+                        || (isTable == best?.isTable && area > (best?.area ?? 0)) {
+                        best = (scroll, area, isTable)
+                    }
+                }
             }
-            return nil
+            for child in candidate.subviews { visit(child) }
         }
-        return descend(view, depth: 0)
+        visit(window)
+        return best?.scroll
     }
 
     @objc(receiveHomeScrollProbePan:)
@@ -202,9 +215,12 @@ struct LegacyHomeScrollProbe: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
-        context.coordinator.taskState = taskState
-        view.coordinator = context.coordinator
-        context.coordinator.bind(from: view)
+        let coordinator = context.coordinator
+        coordinator.taskState = taskState
+        view.coordinator = coordinator
+        if coordinator.scrollViewIsLost {
+            coordinator.bind(from: view)
+        }
     }
 
     final class ProbeView: UIView {

@@ -12,6 +12,7 @@
 - `intervals`: 各埋点主线程开始时间、耗时、可见性标记（`-1` 无标签、`0` 隐藏、`1` 可见）。首页快照不含数据库查询耗时；视图 `Body`、`Label` 表示视图值的求值，不含 UIKit 之后的排版绘制。嵌套埋点不能直接相加。非主线程求值不采。
 - `badgeEvents`: 徽标状态实际改变时的时间与枚举值：0 空闲、1 运行、2 挂起。
 - `homeScrollSamples`: 诊断版首页 `List` 的 UIKit 滚动状态快照。`phase` 为 `idle`、`dragging`、`decelerating` 或 `settling`；同时记录 `gestureID`、pan 状态、`contentOffset`、`contentSize`、列表高度、上下 adjusted inset 和任务计数。`taskRunning` 只表示存在活动任务，不含会话 ID。
+- `homeProbeBound`: 探针是否成功绑定到首页列表。为 `false` 时 `homeScrollSamples` 为空**不能**解读为“没有滚动”，应先修复绑定。
 - `clock` 声明同一单调时钟及相对开始时间，单位毫秒。`frameCapacity`（8192）、`intervalCapacity`（32768）、`badgeEventCapacity`（1024）和 `homeScrollCapacity`（8192）声明容量，超额计入 `dropped*`。开始／停止会包含相关 UI 转场，不要把转场与普通滑动混算。报告不包含会话名称、ID、聊天正文或工具参数。
 
 首页 2×2 对照建议：无任务/有任务 × 空闲/滑动；每种至少重复 2–3 次。优先比较长回调发生时 `phase` 和 `taskRunning`，不要仅凭总帧数判断根因。
