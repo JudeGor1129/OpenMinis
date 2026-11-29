@@ -430,6 +430,10 @@ struct AIChatView: View {
     @State private var lastRecognizedLength: Int = 0
     /// Intent-based auto-scroll: stays true until the user actively scrolls up
     @State private var topSafeAreaInset: CGFloat = 59
+    /// iOS 15 only: actual navigation-bar height used to let the legacy
+    /// transcript render behind the page-scoped blur without changing the
+    /// shared NavigationView or the composer bottom geometry.
+    @State private var legacyNavigationBarHeight: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     /// [T-ios-de-voice-toolbar] Measured width of the composer's bottom row,
@@ -832,7 +836,9 @@ struct AIChatView: View {
             }
         }
         .environment(\.chatSessionId, vm.sessionId)
-        .modifier(NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset, frosted: true))
+        .modifier(NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset,
+                                       legacyNavigationBarHeight: $legacyNavigationBarHeight,
+                                       frosted: true))
         .navigationBarTitleDisplayMode(.inline)
         // [T-ios-navbar-toolbar-host] The ENTIRE toolbar now lives inside an
         // equatable-gated host child. Root cause of the mid-streaming "..."
@@ -2982,9 +2988,12 @@ struct AIChatView: View {
                     vm: vm,
                     bottomInset: inputBarHeight + floatingBarHeight + 8,
                     chatSearch: chatSearch,
-                    groupSoul: activeGroupSoul
+                    groupSoul: activeGroupSoul,
+                    navigationUnderlap: true,
+                    navigationUnderlapHeight: legacyNavigationBarHeight
                 )
                 .equatable()
+                .ignoresSafeArea(.container, edges: .top)
             }
             // Empty-page overlay for tap-to-dismiss-keyboard.
             // Placed BEFORE the directory timeline in the ZStack so the
@@ -4517,19 +4526,14 @@ struct AIChatView: View {
                     }
             )
         }
-        .background(
-            // Fade from transparent (top) to solid background (bottom half)
-            // so scrolling content doesn't bleed through below the input bar,
-            // while keeping the gap between tool status bar and input bar clear.
-            LinearGradient(
-                stops: [
-                    .init(color: ChatColors.background.opacity(0), location: 0),
-                    .init(color: ChatColors.background, location: 0.8),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        .background(alignment: .bottom) {
+            // Paint the bottom gutter only. A full-height opaque fade behind
+            // the rounded surface leaves the blur sampling mostly flat color.
+            ChatColors.background
+                .frame(height: 8)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
+        }
     }
 
     /// Single overlay containing whichever input popup is active (slash or
@@ -5321,10 +5325,17 @@ private struct ComposerSurface: ViewModifier {
                 .glassEffect(.regular, in: shape)
                 .clipShape(shape)
         } else {
-            let fill = reduceTransparency || contrast == .increased
-                ? AnyShapeStyle(ChatColors.inputBg) : AnyShapeStyle(Material.regular)
             content
-                .background(shape.fill(fill))
+                .background {
+                    if reduceTransparency || contrast == .increased {
+                        shape.fill(ChatColors.inputBg)
+                    } else {
+                        MinisVisualEffectBackdrop(style: .systemUltraThinMaterial,
+                                                  fallbackColor: .clear,
+                                                  solid: false)
+                            .clipShape(shape)
+                    }
+                }
                 .clipShape(shape)
                 .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 2)
                 .shadow(color: Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.5) : UIColor(white: 0, alpha: 0) }), radius: 8, x: 0, y: -4)
@@ -5649,6 +5660,7 @@ struct NavTitleFrameModifier: ViewModifier {
 // [T-agent-transcript-navbar] Shared with HelperTranscriptPage; logic unchanged.
 struct NavBarStyleModifier: ViewModifier {
     @Binding var topSafeAreaInset: CGFloat
+    var legacyNavigationBarHeight: Binding<CGFloat>?
 
     /// [T-agent-transcript-navbar-lost] When false, the iOS 16-18 branch skips
     /// the safe-area measuring overlay entirely.
@@ -5671,8 +5683,11 @@ struct NavBarStyleModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(topSafeAreaInset: Binding<CGFloat>, measuresSafeArea: Bool = true, frosted: Bool = false) {
+    init(topSafeAreaInset: Binding<CGFloat>,
+         legacyNavigationBarHeight: Binding<CGFloat>? = nil,
+         measuresSafeArea: Bool = true, frosted: Bool = false) {
         _topSafeAreaInset = topSafeAreaInset
+        self.legacyNavigationBarHeight = legacyNavigationBarHeight
         self.measuresSafeArea = measuresSafeArea
         self.frosted = frosted
     }
@@ -5702,7 +5717,7 @@ struct NavBarStyleModifier: ViewModifier {
                 .modifier(MacOS27OpaqueNavigationBar(background: ChatColors.background))
         } else if #available(iOS 16.0, *) {
             let backdrop = frosted && !solidBackdrop
-                ? AnyShapeStyle(Material.regular) : AnyShapeStyle(ChatColors.background)
+                ? AnyShapeStyle(Material.thin) : AnyShapeStyle(ChatColors.background)
             content
                 .toolbarBackground(backdrop, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
@@ -5724,12 +5739,20 @@ struct NavBarStyleModifier: ViewModifier {
                     }
                 }
         } else if frosted {
-            content.background {
-                MinisLegacyBarBackdrop(solid: solidBackdrop)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            content
+                .background {
+                    MinisLegacyBarBackdrop(solid: solidBackdrop,
+                                            onNavigationBarHeight: { height in
+                                                guard let legacyNavigationBarHeight else { return }
+                                                DispatchQueue.main.async {
+                                                    guard abs(legacyNavigationBarHeight.wrappedValue - height) > 0.5 else { return }
+                                                    legacyNavigationBarHeight.wrappedValue = height
+                                                }
+                                            })
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
         } else {
             content
         }
@@ -7365,6 +7388,8 @@ struct MinisLegacyTranscript: View, Equatable {
     let readOnly: Bool
     let chatSearch: ChatSearchController?
     let groupSoul: GroupSoulIdentity?
+    let navigationUnderlap: Bool
+    let navigationUnderlapHeight: CGFloat
     private struct Inputs: Equatable {
         let messages: UInt64
         let snapshots: UInt64
@@ -7381,12 +7406,15 @@ struct MinisLegacyTranscript: View, Equatable {
 
     @MainActor
     init(vm: AIChatViewModel, bottomInset: CGFloat, readOnly: Bool = false,
-         chatSearch: ChatSearchController? = nil, groupSoul: GroupSoulIdentity? = nil) {
+         chatSearch: ChatSearchController? = nil, groupSoul: GroupSoulIdentity? = nil,
+         navigationUnderlap: Bool = false, navigationUnderlapHeight: CGFloat = 0) {
         self.vm = vm
         self.bottomInset = bottomInset
         self.readOnly = readOnly
         self.chatSearch = chatSearch
         self.groupSoul = groupSoul
+        self.navigationUnderlap = navigationUnderlap
+        self.navigationUnderlapHeight = navigationUnderlapHeight
         inputs = Inputs(messages: vm.legacyMessageListRevision, snapshots: vm.legacyToolSnapshotRevision,
                         anchorRequest: vm.latestSessionAnchorRequest, sessionID: vm.sessionId,
                         processing: vm.isProcessing, compacting: vm.isCompacting,
@@ -7396,7 +7424,9 @@ struct MinisLegacyTranscript: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.vm === rhs.vm && lhs.bottomInset == rhs.bottomInset && lhs.readOnly == rhs.readOnly
-            && lhs.chatSearch === rhs.chatSearch && lhs.groupSoul == rhs.groupSoul && lhs.inputs == rhs.inputs
+            && lhs.chatSearch === rhs.chatSearch && lhs.groupSoul == rhs.groupSoul
+            && lhs.navigationUnderlap == rhs.navigationUnderlap
+            && lhs.navigationUnderlapHeight == rhs.navigationUnderlapHeight && lhs.inputs == rhs.inputs
     }
     @State private var searchNavigationGeneration = 0
     @State private var toolDetail: MinisLegacyToolDetailTarget?
@@ -7519,7 +7549,10 @@ struct MinisLegacyTranscript: View, Equatable {
                                 .background(MinisLegacyPageRowMarker(id: message.id, anchors: pageAnchors))
                                 .id(message.id)
                         }
-                        Color.clear.frame(height: 32)
+                        // The legacy viewport underlaps the navigation blur.
+                        // Keep the oldest edge below the bar while allowing
+                        // intermediate messages to actually pass behind it.
+                        Color.clear.frame(height: 32 + (navigationUnderlap ? max(0, navigationUnderlapHeight) : 0))
                     }
                     .frame(width: max(0, viewport.size.width - 36), alignment: .leading)
                     .padding(.horizontal, 18)

@@ -457,14 +457,44 @@ struct MinisPressFeedbackStyle: ButtonStyle {
     }
 }
 
+/// A real UIKit blur host for surfaces presented in a separate popover or
+/// overlay window. SwiftUI Material can fall back to an opaque host on iOS 15;
+/// this keeps the visual-effect layer explicit while preserving accessibility
+/// fallbacks.
+struct MinisVisualEffectBackdrop: UIViewRepresentable {
+    let style: UIBlurEffect.Style
+    let fallbackColor: UIColor
+    let solid: Bool
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView()
+        update(view)
+        return view
+    }
+
+    func updateUIView(_ view: UIVisualEffectView, context: Context) {
+        update(view)
+    }
+
+    private func update(_ view: UIVisualEffectView) {
+        view.effect = solid ? nil : UIBlurEffect(style: style)
+        view.backgroundColor = solid ? fallbackColor : .clear
+        view.isOpaque = solid
+    }
+}
+
 /// iOS 15 has no toolbarBackground. Style the owning page's item only;
 /// never change the shared navigation bar, its delegate, or its buttons.
 struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
     let solid: Bool
+    var onNavigationBarHeight: ((CGFloat) -> Void)? = nil
 
-    func makeUIViewController(context: Context) -> BackdropController { BackdropController() }
+    func makeUIViewController(context: Context) -> BackdropController {
+        BackdropController()
+    }
     func updateUIViewController(_ controller: BackdropController, context: Context) {
         controller.solid = solid
+        controller.onNavigationBarHeight = onNavigationBarHeight
         controller.applyIfAttached()
     }
     static func dismantleUIViewController(_ controller: BackdropController, coordinator: ()) {
@@ -473,8 +503,10 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
 
     final class BackdropController: UIViewController {
         var solid = false
+        var onNavigationBarHeight: ((CGFloat) -> Void)?
         private weak var item: UINavigationItem?
         private var lastSolid: Bool?
+        private var lastReportedNavigationBarHeight: CGFloat = -1
         private typealias Slot = ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>
         private var overrides: [(Slot, UINavigationBarAppearance?, UINavigationBarAppearance)] = []
 
@@ -492,6 +524,15 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             applyIfAttached()
         }
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            guard let nav = navigationController else { return }
+            let height = nav.navigationBar.bounds.height
+            guard height.isFinite, height > 0, abs(height - lastReportedNavigationBarHeight) > 0.5 else { return }
+            lastReportedNavigationBarHeight = height
+            onNavigationBarHeight?(height)
+        }
+
         func restore() {
             if let item = item {
                 for (slot, original, applied) in overrides where item[keyPath: slot] === applied {
@@ -509,20 +550,30 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 owner = candidate.parent
             }
             guard let target = owner?.navigationItem else { return }
-            guard item !== target || lastSolid != solid else { return }
+            if item === target, lastSolid == solid, !overrides.isEmpty,
+               overrides.allSatisfy({ target[keyPath: $0.0] === $0.2 }) { return }
             restore()
             item = target
             lastSolid = solid
-            let slots: [Slot] = [\.standardAppearance, \.scrollEdgeAppearance,
-                                 \.compactAppearance, \.compactScrollEdgeAppearance]
-            for slot in slots {
+            let bar = nav.navigationBar
+            let standard = bar.standardAppearance
+            let scrollEdge = bar.scrollEdgeAppearance ?? standard
+            // Snapshot the four UIKit fallbacks before writing any item slot.
+            // The only overrides below are to the background, not title/button styles.
+            let fallbacks: [(Slot, UINavigationBarAppearance)] = [
+                (\.standardAppearance, standard),
+                (\.scrollEdgeAppearance, scrollEdge),
+                (\.compactAppearance, bar.compactAppearance ?? target.standardAppearance ?? standard),
+                (\.compactScrollEdgeAppearance, bar.compactScrollEdgeAppearance ?? scrollEdge),
+            ]
+            for (slot, fallback) in fallbacks {
                 let original = target[keyPath: slot]
-                let base = original ?? nav.navigationBar.standardAppearance
+                let base = original ?? fallback
                 guard let style = base.copy() as? UINavigationBarAppearance else { continue }
-                style.backgroundImage = nil
-                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemChromeMaterial)
+                // Reset inherited chrome before layering the thinner blur.
+                style.configureWithTransparentBackground()
+                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
                 style.backgroundColor = solid ? .secondarySystemBackground : .clear
-                style.shadowImage = nil
                 style.shadowColor = .clear
                 target[keyPath: slot] = style
                 if let installed = target[keyPath: slot] {
@@ -575,18 +626,55 @@ struct MinisToolbarMenuItem {
         controller.modalPresentationStyle = .popover
         let usableWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
         let usableHeight = window.bounds.height - window.safeAreaInsets.top - window.safeAreaInsets.bottom
-        let rowHeight = max(44, UIFontMetrics(forTextStyle: .body).scaledValue(for: 44, compatibleWith: source.traitCollection))
-        controller.preferredContentSize = CGSize(width: min(340, max(1, usableWidth - 24)),
-                                                 height: min(CGFloat(items.count) * rowHeight + 16, max(1, usableHeight - 96)))
+        let accessibleSize = source.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let maximumWidth: CGFloat = accessibleSize ? 288 : 226
+        let rowHeight = max(44, UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 44, compatibleWith: source.traitCollection))
+        let height = min(CGFloat(items.count) * rowHeight + 8, max(1, min(280, usableHeight * 0.56)))
+        controller.preferredContentSize = CGSize(width: min(maximumWidth, max(1, usableWidth - 24)), height: height)
         guard let popover = controller.popoverPresentationController else { return }
         popover.delegate = controller
         popover.sourceView = source
         popover.sourceRect = source.bounds
         popover.permittedArrowDirections = [.up, .down]
+        // Keep UIKit's placement and dismissal, but not its backing surface.
+        // The panel is the only material layer and samples the presenting page.
+        popover.popoverBackgroundViewClass = ClearPopoverBackdrop.self
         popover.backgroundColor = .clear
         controller.view.backgroundColor = .clear
+        controller.view.isOpaque = false
         controller.view.accessibilityViewIsModal = true
         presenter.present(controller, animated: true)
+    }
+
+    /// An empty UIKit backdrop — placement still reserves a small gap to the
+    /// anchor, but the SwiftUI card owns all drawing (no second tint or arrow).
+    private final class ClearPopoverBackdrop: UIPopoverBackgroundView {
+        private var offset: CGFloat = 0
+        private var direction: UIPopoverArrowDirection = .unknown
+
+        override var arrowOffset: CGFloat {
+            get { offset }
+            set { offset = newValue }
+        }
+        override var arrowDirection: UIPopoverArrowDirection {
+            get { direction }
+            set { direction = newValue }
+        }
+        override class func arrowBase() -> CGFloat { 12 }
+        override class func arrowHeight() -> CGFloat { 6 }
+        override class func contentViewInsets() -> UIEdgeInsets { .zero }
+        override class var wantsDefaultContentAppearance: Bool { false }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isOpaque = false
+            backgroundColor = .clear
+        }
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            isOpaque = false
+            backgroundColor = .clear
+        }
     }
 
     private final class MenuHost: UIHostingController<MinisToolbarMenuPanel>, UIPopoverPresentationControllerDelegate {
@@ -598,50 +686,54 @@ struct MinisToolbarMenuItem {
 private struct MinisToolbarMenuPanel: View {
     let items: [MinisToolbarMenuItem]
     let choose: ((() -> Void)?) -> Void
-    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let fill = reduceTransparency || contrast == .increased
-            ? AnyShapeStyle(Color(UIColor.secondarySystemBackground)) : AnyShapeStyle(Material.regular)
-        return ScrollView {
-            VStack(spacing: 0) {
-                ForEach(items.indices, id: \.self) { index in
-                    let item = items[index]
-                    let disabled = item.attributes.contains(.disabled)
-                    let role: ButtonRole? = item.attributes.contains(.destructive) ? .destructive : nil
-                    Button(role: role) { choose(item.action) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: item.icon)
-                                .font(.body)
-                                .frame(width: 26)
-                                .accessibilityHidden(true)
-                            Text(verbatim: item.title)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if item.checked {
-                                Image(systemName: "checkmark")
-                                    .font(.footnote.weight(.semibold))
+        let solid = reduceTransparency || contrast == .increased
+        return ZStack {
+            MinisVisualEffectBackdrop(style: .systemUltraThinMaterial,
+                                      fallbackColor: UIColor.secondarySystemBackground,
+                                      solid: solid)
+                .clipShape(shape)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(items.indices, id: \.self) { index in
+                        let item = items[index]
+                        let disabled = item.attributes.contains(.disabled)
+                        let role: ButtonRole? = item.attributes.contains(.destructive) ? .destructive : nil
+                        Button(role: role) { choose(item.action) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.icon)
+                                    .font(.body)
+                                    .frame(width: 26)
                                     .accessibilityHidden(true)
+                                Text(verbatim: item.title)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if item.checked {
+                                    Image(systemName: "checkmark")
+                                        .font(.footnote.weight(.semibold))
+                                        .accessibilityHidden(true)
+                                }
                             }
+                            .font(.subheadline)
+                            .foregroundStyle(disabled ? Color.secondary : (item.attributes.contains(.destructive) ? Color.red : Color.primary))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .frame(minHeight: max(44, rowHeight))
+                            .contentShape(Rectangle())
                         }
-                        .font(.body)
-                        .foregroundStyle(disabled ? Color.secondary : (item.attributes.contains(.destructive) ? Color.red : Color.primary))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: max(44, rowHeight))
-                        .contentShape(Rectangle())
+                        .buttonStyle(MinisPressFeedbackStyle())
+                        .disabled(disabled)
+                        .accessibilityAddTraits(item.checked ? .isSelected : [])
                     }
-                    .buttonStyle(MinisPressFeedbackStyle())
-                    .disabled(disabled)
-                    .accessibilityAddTraits(item.checked ? .isSelected : [])
                 }
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 8)
         }
-        .background(shape.fill(fill))
         .clipShape(shape)
         .accessibilityAction(.escape) { choose(nil) }
     }

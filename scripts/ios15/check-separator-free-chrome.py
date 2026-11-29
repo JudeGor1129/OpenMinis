@@ -39,11 +39,14 @@ panel = span(chrome, 'private struct MinisToolbarMenuPanel:', 'struct MinisToolb
 assert 'ScrollView' in panel and 'VStack(spacing: 0)' in panel
 assert 'Divider()' not in panel and 'List {' not in panel
 assert all(feature in panel for feature in (
-    'Material.regular', 'accessibilityReduceTransparency', 'contrast == .increased',
-    'secondarySystemBackground', 'max(44, rowHeight)', '.destructive',
+    'MinisVisualEffectBackdrop', 'systemUltraThinMaterial', 'accessibilityReduceTransparency',
+    'contrast == .increased', 'secondarySystemBackground', 'max(44, rowHeight)', '.destructive',
     '.disabled(disabled)', '.accessibilityAction(.escape)'))
 presentation = span(chrome, '@MainActor enum MinisToolbarMenu', 'private struct MinisToolbarMenuPanel:')
 assert '.popover' in presentation and 'popover.backgroundColor = .clear' in presentation
+assert 'popover.popoverBackgroundViewClass = ClearPopoverBackdrop.self' in presentation
+assert 'wantsDefaultContentAppearance: Bool { false }' in presentation
+assert 'accessibleSize ? 288 : 226' in presentation and 'min(280, usableHeight * 0.56)' in presentation
 assert 'controller.dismiss(animated: true)' in presentation and 'let visibleWindow = source?.window' in presentation
 
 menu = span(chat, 'private struct ChatTrailingMenuButton:', '// MARK: - Move To Session Sheet')
@@ -67,9 +70,18 @@ assert 'owner?.navigationItem' in nav and 'target[keyPath: slot] = style' in nav
 assert 'item[keyPath: slot] === applied' in nav and 'solid ? nil : UIBlurEffect' in nav
 assert not any(f'nav.navigationBar.{slot} =' in nav for slot in (
     'standardAppearance', 'scrollEdgeAppearance', 'compactAppearance', 'compactScrollEdgeAppearance', 'delegate'))
-assert 'NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset, frosted: true)' in chat
+assert 'NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset,' in chat
+assert 'legacyNavigationBarHeight: $legacyNavigationBarHeight' in chat
+assert 'configureWithTransparentBackground()' in nav and '.systemUltraThinMaterial' in nav
+assert 'onNavigationBarHeight' in nav and 'viewDidLayoutSubviews' in nav
+assert 'navigationUnderlap: true' in chat and 'navigationUnderlapHeight: legacyNavigationBarHeight' in chat
 composer = span(chat, 'private struct ComposerSurface:', '/// [T-ios-context-usage-hint]')
 assert all(style in composer for style in ('accessibilityReduceTransparency', 'contrast == .increased',
-    'Material.regular', 'ChatColors.inputBg', '.glassEffect(.regular, in: shape)'))
-assert '.modifier(ComposerSurface())' in chat and 'SiriFlowBorder(' in chat
-print('PASS source: native list policy, single frost panel, menu actions and gates, page-scoped nav material, composer accessibility fallback.')
+    'MinisVisualEffectBackdrop', 'systemUltraThinMaterial', 'ChatColors.inputBg', '.glassEffect(.regular, in: shape)'))
+input_bar = span(chat, 'private var inputBar: some View {', '/// Single overlay containing whichever input popup')
+assert '.background(alignment: .bottom)' in input_bar and '.frame(height: 8)' in input_bar
+assert '.init(color: ChatColors.background, location: 0.8)' not in input_bar
+assert '.modifier(ComposerSurface())' in input_bar and 'SiriFlowBorder(' in input_bar
+assert 'presenter.present(controller, animated: true)' in presentation
+assert 'controller.dismiss(animated: true)' in presentation
+print('PASS source: native list policy, single frost panel, preserved popover animation, page-scoped nav material and legacy underlap.')
