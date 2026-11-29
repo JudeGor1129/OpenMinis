@@ -25,6 +25,11 @@ struct ScrollCaptureBufferTests {
         buffer.recordBadgeChange(state: 7, at: 1000.020)
         buffer.recordBadgeChange(state: 1, at: 1000.031)
         buffer.recordBadgeChange(state: 0, at: 1000.032)
+        buffer.recordHomeScroll(at: 1000.040, reason: .pan, phase: .dragging, gestureID: 7,
+                                panState: 2, isDragging: true, isDecelerating: false,
+                                contentOffset: CGPoint(x: 1, y: 22), contentSize: CGSize(width: 300, height: 900),
+                                boundsHeight: 500, adjustedInsetTop: 59, adjustedInsetBottom: 20,
+                                task: HomeTaskState(taskRunning: true, activeTaskCount: 1, runningSlotCount: 1, suspendedTaskCount: 0))
 
         let report = buffer.finish(at: 1000.110, reason: .manual)
         precondition(report.frames.count == 3 && report.droppedFrames == 1)
@@ -41,6 +46,8 @@ struct ScrollCaptureBufferTests {
         requireNear(report.intervals[1].startMs, 22)
         requireNear(report.intervals[1].durationMs, 38)
         precondition(report.badgeEvents.count == 1 && report.badgeEvents[0].state == 1 && report.droppedBadgeEvents == 1)
+        precondition(report.homeScrollSamples.count == 1 && report.homeScrollSamples[0].phase == .dragging)
+        precondition(report.homeScrollSamples[0].gestureID == 7 && report.homeScrollSamples[0].task.taskRunning)
         requireNear(report.durationMs, 110)
 
         var next = ScrollCaptureBuffer(captureID: 2, startedAt: 1001)
@@ -50,13 +57,13 @@ struct ScrollCaptureBufferTests {
         let restarted = next.finish(at: 1001.020, reason: .appInactive)
         precondition(restarted.intervals.isEmpty && restarted.frames[0].callbackIntervalMs == nil)
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
-        precondition(Set(json.keys) == Set(["formatVersion", "clock", "maximumDurationMs", "frameCapacity",
-                                         "intervalCapacity", "badgeEventCapacity", "stopReason", "durationMs",
-                                         "frames", "intervals", "badgeEvents", "droppedFrames", "droppedIntervals", "droppedBadgeEvents"]))
-        precondition(json["formatVersion"] as? Int == 1 && json["stopReason"] as? String == "manual")
+        precondition(Set(json.keys) == Set(["formatVersion", "clock", "maximumDurationMs", "frameCapacity", "intervalCapacity", "badgeEventCapacity", "homeScrollCapacity", "stopReason", "durationMs",
+                                         "frames", "intervals", "badgeEvents", "homeScrollSamples", "droppedFrames", "droppedIntervals", "droppedBadgeEvents", "droppedHomeScrollSamples"]))
+        precondition(json["formatVersion"] as? Int == 2 && json["stopReason"] as? String == "manual")
         precondition(json["clock"] as? String == "CACurrentMediaTime_ms_since_capture_start")
         precondition(json["frameCapacity"] as? Int == 3 && json["intervalCapacity"] as? Int == 2)
-        precondition(json["badgeEventCapacity"] as? Int == 1 && json["maximumDurationMs"] as? Double == 60_000)
+        precondition(json["badgeEventCapacity"] as? Int == 1 && json["homeScrollCapacity"] as? Int == 8192)
+        precondition(json["maximumDurationMs"] as? Double == 60_000)
         print("PASS: cadence, relative timing, nested probes, caps, invalid values, stale tokens and JSON schema")
     }
 }

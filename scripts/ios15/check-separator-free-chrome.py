@@ -39,14 +39,14 @@ panel = span(chrome, 'private struct MinisToolbarMenuPanel:', 'struct MinisToolb
 assert 'ScrollView' in panel and 'VStack(spacing: 0)' in panel
 assert 'Divider()' not in panel and 'List {' not in panel
 assert all(feature in panel for feature in (
-    'MinisVisualEffectBackdrop', 'systemUltraThinMaterial', 'accessibilityReduceTransparency',
-    'contrast == .increased', 'secondarySystemBackground', 'max(44, rowHeight)', '.destructive',
+    'Material.regular', 'accessibilityReduceTransparency', 'contrast == .increased',
+    'secondarySystemBackground', 'max(44, rowHeight)', '.destructive',
     '.disabled(disabled)', '.accessibilityAction(.escape)'))
 presentation = span(chrome, '@MainActor enum MinisToolbarMenu', 'private struct MinisToolbarMenuPanel:')
 assert '.popover' in presentation and 'popover.backgroundColor = .clear' in presentation
-assert 'popover.popoverBackgroundViewClass = ClearPopoverBackdrop.self' in presentation
-assert 'wantsDefaultContentAppearance: Bool { false }' in presentation
-assert 'accessibleSize ? 288 : 226' in presentation and 'min(280, usableHeight * 0.56)' in presentation
+assert 'popover.popoverBackgroundViewClass' not in presentation
+assert 'controller.view.layer.shadowOpacity = 0' in presentation
+assert 'accessibleSize ? 288 : 226' in presentation and 'fullHeight' in presentation
 assert 'controller.dismiss(animated: true)' in presentation and 'let visibleWindow = source?.window' in presentation
 
 menu = span(chat, 'private struct ChatTrailingMenuButton:', '// MARK: - Move To Session Sheet')

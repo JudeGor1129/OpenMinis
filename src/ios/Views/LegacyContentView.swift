@@ -257,6 +257,22 @@ private struct LegacyContentView: View {
                 }
             }
             .listStyle(PlainListStyle())
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            .background {
+                LegacyHomeScrollProbe(taskState: {
+                    let active = SessionActivityTracker.shared.activeSessions.count
+                    let running = SessionConcurrencyManager.shared.runningSessions.count
+                    let suspended = SessionConcurrencyManager.shared.suspendedSessions.count
+                    return HomeTaskState(taskRunning: active > 0,
+                                         activeTaskCount: Int32(active),
+                                         runningSlotCount: Int32(running),
+                                         suspendedTaskCount: Int32(suspended))
+                })
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            #endif
             .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {

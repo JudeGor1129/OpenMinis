@@ -15,11 +15,13 @@ args = parser.parse_args()
 if (args.binary is None) != (args.enabled is None):
     parser.error('--binary and --enabled must be supplied together')
 if args.binary is not None:
-    present = b'receiveScrollCaptureFrame:\0' in args.binary.read_bytes()
+    raw = args.binary.read_bytes()
+    present = b'receiveScrollCaptureFrame:\0' in raw
+    home_present = b'receiveHomeScrollProbePan:\0' in raw
     expected = args.enabled == '1'
-    if present != expected:
-        raise SystemExit(f'Manual scroll diagnostics marker present={present}, expected={expected}')
-    print(f'PASS: linked manual scroll diagnostics marker present={present}')
+    if present != expected or home_present != expected:
+        raise SystemExit(f'Manual scroll markers present={present}/{home_present}, expected={expected}')
+    print(f'PASS: linked manual scroll diagnostics markers present={present}/{home_present}')
     raise SystemExit(0)
 
 flag = 'MINIS_MANUAL_SCROLL_DIAGNOSTICS'
@@ -33,6 +35,10 @@ assert 'preferredFrameRateRange =' not in ui and 'preferredFramesPerSecond =' no
 assert 'capture.start()' in ui and 'capture.stop()' in ui and '.fileExporter(' in ui
 assert 'JSONEncoder().encode(report)' in ui and 'Task.detached(priority: .utility)' in ui
 assert 'os_signpost' not in ui and 'Thread.isMainThread' in ui
+assert 'LegacyHomeScrollProbe' in ui and 'HomeScrollProbeCoordinator' in ui
+assert 'isDragging' in ui and 'isDecelerating' in ui and 'contentOffset' in ui
+assert 'receiveScrollCaptureFrame:' in ui and 'receiveHomeScrollProbePan:' in ui
+assert 'homeScrollSamples' in source.read_text() and 'formatVersion = 2' in source.read_text()
 assert 'public var frame' not in ui
 for path in ('LegacyContentView.swift', 'ContentView.swift'):
     home = (root / 'src/ios/Views' / path).read_text()

@@ -24,6 +24,27 @@ enum ScrollCaptureStop: String, Encodable, Sendable {
     case appInactive = "app_inactive"
 }
 
+enum HomeScrollPhase: String, Encodable, Sendable {
+    case idle
+    case dragging
+    case decelerating
+    case settling
+}
+
+enum HomeScrollSampleReason: String, Encodable, Sendable {
+    case attach
+    case frame
+    case pan
+    case detach
+}
+
+struct HomeTaskState: Encodable, Sendable {
+    let taskRunning: Bool
+    let activeTaskCount: Int32
+    let runningSlotCount: Int32
+    let suspendedTaskCount: Int32
+}
+
 struct ScrollCaptureReport: Encodable, Sendable {
     struct Frame: Encodable, Sendable {
         let atMs: Double
@@ -44,20 +65,41 @@ struct ScrollCaptureReport: Encodable, Sendable {
         let state: Int32
     }
 
-    let formatVersion = 1
+    struct HomeScrollSample: Encodable, Sendable {
+        let atMs: Double
+        let reason: HomeScrollSampleReason
+        let phase: HomeScrollPhase
+        let gestureID: UInt64?
+        let panState: Int32
+        let isDragging: Bool
+        let isDecelerating: Bool
+        let contentOffsetX: Double
+        let contentOffsetY: Double
+        let contentSizeWidth: Double
+        let contentSizeHeight: Double
+        let boundsHeight: Double
+        let adjustedInsetTop: Double
+        let adjustedInsetBottom: Double
+        let task: HomeTaskState
+    }
+
+    let formatVersion = 2
     let clock = "CACurrentMediaTime_ms_since_capture_start"
     let maximumDurationMs: Double
     let frameCapacity: Int
     let intervalCapacity: Int
     let badgeEventCapacity: Int
+    let homeScrollCapacity: Int
     let stopReason: ScrollCaptureStop
     let durationMs: Double
     let frames: [Frame]
     let intervals: [Interval]
     let badgeEvents: [BadgeEvent]
+    let homeScrollSamples: [HomeScrollSample]
     let droppedFrames: Int
     let droppedIntervals: Int
     let droppedBadgeEvents: Int
+    let droppedHomeScrollSamples: Int
 }
 
 struct ScrollCaptureToken: Sendable {
@@ -76,25 +118,30 @@ struct ScrollCaptureBuffer {
     private let frameLimit: Int
     private let intervalLimit: Int
     private let badgeLimit: Int
+    private let homeScrollLimit: Int
     private var previousCallback: Double?
     private var previousDisplayTimestamp: Double?
     private var frames: [ScrollCaptureReport.Frame] = []
     private var intervals: [ScrollCaptureReport.Interval] = []
     private var badgeEvents: [ScrollCaptureReport.BadgeEvent] = []
+    private var homeScrollSamples: [ScrollCaptureReport.HomeScrollSample] = []
     private var droppedFrames = 0
     private var droppedIntervals = 0
     private var droppedBadgeEvents = 0
+    private var droppedHomeScrollSamples = 0
 
     init(captureID: UInt64, startedAt: Double, frameLimit: Int = 8192,
-         intervalLimit: Int = 32768, badgeLimit: Int = 1024) {
+         intervalLimit: Int = 32768, badgeLimit: Int = 1024, homeScrollLimit: Int = 8192) {
         self.captureID = captureID
         self.startedAt = startedAt
         self.frameLimit = frameLimit
         self.intervalLimit = intervalLimit
         self.badgeLimit = badgeLimit
+        self.homeScrollLimit = homeScrollLimit
         frames.reserveCapacity(frameLimit)
         intervals.reserveCapacity(intervalLimit)
         badgeEvents.reserveCapacity(badgeLimit)
+        homeScrollSamples.reserveCapacity(homeScrollLimit)
     }
 
     func hasExpired(at now: Double) -> Bool { now - startedAt >= Self.maximumSeconds }
@@ -136,13 +183,36 @@ struct ScrollCaptureBuffer {
         badgeEvents.append(.init(atMs: (now - startedAt) * 1000, state: state))
     }
 
+    mutating func recordHomeScroll(at now: Double, reason: HomeScrollSampleReason,
+                                   phase: HomeScrollPhase, gestureID: UInt64?, panState: Int32,
+                                   isDragging: Bool, isDecelerating: Bool,
+                                   contentOffset: CGPoint, contentSize: CGSize, boundsHeight: CGFloat,
+                                   adjustedInsetTop: CGFloat, adjustedInsetBottom: CGFloat,
+                                   task: HomeTaskState) {
+        guard now.isFinite, now >= startedAt,
+              contentOffset.x.isFinite, contentOffset.y.isFinite,
+              contentSize.width.isFinite, contentSize.height.isFinite,
+              boundsHeight.isFinite, adjustedInsetTop.isFinite, adjustedInsetBottom.isFinite else { return }
+        guard homeScrollSamples.count < homeScrollLimit else { droppedHomeScrollSamples += 1; return }
+        homeScrollSamples.append(.init(
+            atMs: (now - startedAt) * 1000, reason: reason, phase: phase, gestureID: gestureID,
+            panState: panState, isDragging: isDragging, isDecelerating: isDecelerating,
+            contentOffsetX: Double(contentOffset.x), contentOffsetY: Double(contentOffset.y),
+            contentSizeWidth: Double(contentSize.width), contentSizeHeight: Double(contentSize.height),
+            boundsHeight: Double(boundsHeight), adjustedInsetTop: Double(adjustedInsetTop),
+            adjustedInsetBottom: Double(adjustedInsetBottom), task: task))
+    }
+
     func finish(at now: Double, reason: ScrollCaptureStop) -> ScrollCaptureReport {
         ScrollCaptureReport(maximumDurationMs: Self.maximumSeconds * 1000,
-                            frameCapacity: frameLimit, intervalCapacity: intervalLimit, badgeEventCapacity: badgeLimit,
+                            frameCapacity: frameLimit, intervalCapacity: intervalLimit,
+                            badgeEventCapacity: badgeLimit, homeScrollCapacity: homeScrollLimit,
                             stopReason: reason, durationMs: max(0, now - startedAt) * 1000,
                             frames: frames, intervals: intervals, badgeEvents: badgeEvents,
+                            homeScrollSamples: homeScrollSamples,
                             droppedFrames: droppedFrames, droppedIntervals: droppedIntervals,
-                            droppedBadgeEvents: droppedBadgeEvents)
+                            droppedBadgeEvents: droppedBadgeEvents,
+                            droppedHomeScrollSamples: droppedHomeScrollSamples)
     }
 }
 #endif

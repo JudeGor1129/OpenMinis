@@ -14,6 +14,7 @@ final class ManualScrollCapture: NSObject, ObservableObject {
     private var buffer: ScrollCaptureBuffer?
     private var displayLink: CADisplayLink?
     private var inactiveObservers: [NSObjectProtocol] = []
+    private weak var homeProbe: HomeScrollProbeCoordinator?
 
     private override init() { super.init() }
 
@@ -22,6 +23,7 @@ final class ManualScrollCapture: NSObject, ObservableObject {
         guard !isRecording, UIApplication.shared.applicationState == .active else { return false }
         captureID &+= 1
         buffer = ScrollCaptureBuffer(captureID: captureID, startedAt: CACurrentMediaTime())
+        homeProbe?.resume()
         inactiveObservers = [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.stop(reason: .appInactive) }
@@ -41,6 +43,7 @@ final class ManualScrollCapture: NSObject, ObservableObject {
         let stoppedAt = CACurrentMediaTime()
         displayLink?.invalidate()
         displayLink = nil
+        homeProbe?.unbind()
         for observer in inactiveObservers { NotificationCenter.default.removeObserver(observer) }
         inactiveObservers.removeAll()
         report = finished.finish(at: stoppedAt, reason: reason)
@@ -57,6 +60,29 @@ final class ManualScrollCapture: NSObject, ObservableObject {
             return
         }
         buffer?.appendFrame(at: now, timestamp: link.timestamp, target: link.targetTimestamp)
+        homeProbe?.sample(at: now, reason: .frame)
+    }
+
+    func attachHomeProbe(_ probe: HomeScrollProbeCoordinator) {
+        homeProbe = probe
+        probe.capture = self
+    }
+
+    func detachHomeProbe(_ probe: HomeScrollProbeCoordinator) {
+        guard homeProbe === probe else { return }
+        probe.capture = nil
+        homeProbe = nil
+    }
+
+    func recordHomeScroll(at now: Double, reason: HomeScrollSampleReason, phase: HomeScrollPhase,
+                         gestureID: UInt64?, panState: Int32, isDragging: Bool, isDecelerating: Bool,
+                         contentOffset: CGPoint, contentSize: CGSize, boundsHeight: CGFloat,
+                         adjustedInsetTop: CGFloat, adjustedInsetBottom: CGFloat, task: HomeTaskState) {
+        buffer?.recordHomeScroll(at: now, reason: reason, phase: phase, gestureID: gestureID,
+                                 panState: panState, isDragging: isDragging, isDecelerating: isDecelerating,
+                                 contentOffset: contentOffset, contentSize: contentSize, boundsHeight: boundsHeight,
+                                 adjustedInsetTop: adjustedInsetTop, adjustedInsetBottom: adjustedInsetBottom,
+                                 task: task)
     }
 
     func begin(_ probe: ScrollProbe, visibility: Int32) -> ScrollCaptureToken? {
@@ -69,6 +95,128 @@ final class ManualScrollCapture: NSObject, ObservableObject {
 
     func badgeChanged(to state: Int32) {
         buffer?.recordBadgeChange(state: state, at: CACurrentMediaTime())
+    }
+}
+
+@MainActor
+final class HomeScrollProbeCoordinator: NSObject {
+    weak var capture: ManualScrollCapture?
+    var taskState: () -> HomeTaskState = { .init(taskRunning: false, activeTaskCount: 0, runningSlotCount: 0, suspendedTaskCount: 0) }
+    private weak var scrollView: UIScrollView?
+    private weak var hostView: UIView?
+    private var gestureID: UInt64?
+    private var nextGestureID: UInt64 = 0
+    private var terminalAt: Double?
+
+    func bind(from view: UIView) {
+        guard scrollView == nil || scrollView?.window !== view.window else { return }
+        unbind()
+        hostView = view
+        let candidate = findScrollView(from: view)
+        guard let candidate else { return }
+        scrollView = candidate
+        candidate.panGestureRecognizer.addTarget(self, action: #selector(panChanged(_:)))
+        sample(at: CACurrentMediaTime(), reason: .attach)
+    }
+
+    func resume() {
+        if let hostView { bind(from: hostView) }
+    }
+
+    func unbind() {
+        if let scrollView { scrollView.panGestureRecognizer.removeTarget(self, action: #selector(panChanged(_:))) }
+        scrollView = nil
+        gestureID = nil
+    }
+
+    private func findScrollView(from view: UIView) -> UIScrollView? {
+        var node: UIView? = view
+        while let current = node {
+            if let scroll = current as? UIScrollView { return scroll }
+            node = current.superview
+        }
+        func descend(_ current: UIView, depth: Int) -> UIScrollView? {
+            guard depth < 5 else { return nil }
+            for child in current.subviews {
+                if let scroll = child as? UIScrollView { return scroll }
+                if let found = descend(child, depth: depth + 1) { return found }
+            }
+            return nil
+        }
+        return descend(view, depth: 0)
+    }
+
+    @objc(receiveHomeScrollProbePan:)
+    private func panChanged(_ pan: UIPanGestureRecognizer) {
+        let now = CACurrentMediaTime()
+        if pan.state == .began {
+            nextGestureID &+= 1
+            gestureID = nextGestureID
+            terminalAt = nil
+        } else if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+            terminalAt = now
+        }
+        sample(at: now, reason: .pan)
+    }
+
+    func sample(at now: Double, reason: HomeScrollSampleReason) {
+        guard let scroll = scrollView, scroll.window != nil else { return }
+        let phase: HomeScrollPhase
+        if scroll.isDragging || scroll.isTracking {
+            phase = .dragging
+        } else if scroll.isDecelerating {
+            phase = .decelerating
+        } else if let terminalAt, now - terminalAt < 0.25 {
+            phase = .settling
+        } else {
+            phase = .idle
+        }
+        capture?.recordHomeScroll(at: now, reason: reason, phase: phase, gestureID: gestureID,
+                                  panState: Int32(panState(scroll.panGestureRecognizer.state)),
+                                  isDragging: scroll.isDragging, isDecelerating: scroll.isDecelerating,
+                                  contentOffset: scroll.contentOffset, contentSize: scroll.contentSize,
+                                  boundsHeight: scroll.bounds.height,
+                                  adjustedInsetTop: scroll.adjustedContentInset.top,
+                                  adjustedInsetBottom: scroll.adjustedContentInset.bottom,
+                                  task: taskState())
+        if phase == .idle { gestureID = nil }
+    }
+
+    private func panState(_ state: UIGestureRecognizer.State) -> Int { state.rawValue }
+}
+
+struct LegacyHomeScrollProbe: UIViewRepresentable {
+    let taskState: () -> HomeTaskState
+
+    @MainActor func makeCoordinator() -> HomeScrollProbeCoordinator {
+        let coordinator = HomeScrollProbeCoordinator()
+        coordinator.taskState = taskState
+        ManualScrollCapture.shared.attachHomeProbe(coordinator)
+        return coordinator
+    }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        context.coordinator.taskState = taskState
+        view.coordinator = context.coordinator
+        context.coordinator.bind(from: view)
+    }
+
+    final class ProbeView: UIView {
+        weak var coordinator: HomeScrollProbeCoordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let coordinator = self.coordinator else { return }
+                if self.window == nil { coordinator.unbind() }
+                else { coordinator.bind(from: self) }
+            }
+        }
     }
 }
 

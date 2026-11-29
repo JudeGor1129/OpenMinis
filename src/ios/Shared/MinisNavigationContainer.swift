@@ -629,52 +629,26 @@ struct MinisToolbarMenuItem {
         let accessibleSize = source.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let maximumWidth: CGFloat = accessibleSize ? 288 : 226
         let rowHeight = max(44, UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 44, compatibleWith: source.traitCollection))
-        let height = min(CGFloat(items.count) * rowHeight + 8, max(1, min(280, usableHeight * 0.56)))
+        // Let UIKit animate the panel using its original popover geometry.
+        // The full item stack is requested; UIKit clips only when the screen
+        // cannot fit it, while the SwiftUI ScrollView remains the fallback.
+        let fullHeight = CGFloat(items.count) * rowHeight + 8
+        let height = min(fullHeight, max(1, usableHeight - 96))
         controller.preferredContentSize = CGSize(width: min(maximumWidth, max(1, usableWidth - 24)), height: height)
         guard let popover = controller.popoverPresentationController else { return }
         popover.delegate = controller
         popover.sourceView = source
         popover.sourceRect = source.bounds
         popover.permittedArrowDirections = [.up, .down]
-        // Keep UIKit's placement and dismissal, but not its backing surface.
-        // The panel is the only material layer and samples the presenting page.
-        popover.popoverBackgroundViewClass = ClearPopoverBackdrop.self
+        // Do not install a custom UIPopoverBackgroundView: it changes the
+        // system popover transition and was the source of the black halo.
         popover.backgroundColor = .clear
         controller.view.backgroundColor = .clear
         controller.view.isOpaque = false
+        controller.view.layer.shadowColor = UIColor.clear.cgColor
+        controller.view.layer.shadowOpacity = 0
         controller.view.accessibilityViewIsModal = true
         presenter.present(controller, animated: true)
-    }
-
-    /// An empty UIKit backdrop — placement still reserves a small gap to the
-    /// anchor, but the SwiftUI card owns all drawing (no second tint or arrow).
-    private final class ClearPopoverBackdrop: UIPopoverBackgroundView {
-        private var offset: CGFloat = 0
-        private var direction: UIPopoverArrowDirection = .unknown
-
-        override var arrowOffset: CGFloat {
-            get { offset }
-            set { offset = newValue }
-        }
-        override var arrowDirection: UIPopoverArrowDirection {
-            get { direction }
-            set { direction = newValue }
-        }
-        override class func arrowBase() -> CGFloat { 12 }
-        override class func arrowHeight() -> CGFloat { 6 }
-        override class func contentViewInsets() -> UIEdgeInsets { .zero }
-        override class var wantsDefaultContentAppearance: Bool { false }
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isOpaque = false
-            backgroundColor = .clear
-        }
-        required init?(coder: NSCoder) {
-            super.init(coder: coder)
-            isOpaque = false
-            backgroundColor = .clear
-        }
     }
 
     private final class MenuHost: UIHostingController<MinisToolbarMenuPanel>, UIPopoverPresentationControllerDelegate {
@@ -692,48 +666,44 @@ private struct MinisToolbarMenuPanel: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let solid = reduceTransparency || contrast == .increased
-        return ZStack {
-            MinisVisualEffectBackdrop(style: .systemUltraThinMaterial,
-                                      fallbackColor: UIColor.secondarySystemBackground,
-                                      solid: solid)
-                .clipShape(shape)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(items.indices, id: \.self) { index in
-                        let item = items[index]
-                        let disabled = item.attributes.contains(.disabled)
-                        let role: ButtonRole? = item.attributes.contains(.destructive) ? .destructive : nil
-                        Button(role: role) { choose(item.action) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: item.icon)
-                                    .font(.body)
-                                    .frame(width: 26)
+        let fill = reduceTransparency || contrast == .increased
+            ? AnyShapeStyle(Color(UIColor.secondarySystemBackground)) : AnyShapeStyle(Material.regular)
+        return ScrollView {
+            VStack(spacing: 0) {
+                ForEach(items.indices, id: \.self) { index in
+                    let item = items[index]
+                    let disabled = item.attributes.contains(.disabled)
+                    let role: ButtonRole? = item.attributes.contains(.destructive) ? .destructive : nil
+                    Button(role: role) { choose(item.action) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: item.icon)
+                                .font(.body)
+                                .frame(width: 26)
+                                .accessibilityHidden(true)
+                            Text(verbatim: item.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if item.checked {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.semibold))
                                     .accessibilityHidden(true)
-                                Text(verbatim: item.title)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if item.checked {
-                                    Image(systemName: "checkmark")
-                                        .font(.footnote.weight(.semibold))
-                                        .accessibilityHidden(true)
-                                }
                             }
-                            .font(.subheadline)
-                            .foregroundStyle(disabled ? Color.secondary : (item.attributes.contains(.destructive) ? Color.red : Color.primary))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .frame(minHeight: max(44, rowHeight))
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(MinisPressFeedbackStyle())
-                        .disabled(disabled)
-                        .accessibilityAddTraits(item.checked ? .isSelected : [])
+                        .font(.body)
+                        .foregroundStyle(disabled ? Color.secondary : (item.attributes.contains(.destructive) ? Color.red : Color.primary))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: max(44, rowHeight))
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(MinisPressFeedbackStyle())
+                    .disabled(disabled)
+                    .accessibilityAddTraits(item.checked ? .isSelected : [])
                 }
-                .padding(.vertical, 4)
             }
+            .padding(.vertical, 8)
         }
+        .background(shape.fill(fill))
         .clipShape(shape)
         .accessibilityAction(.escape) { choose(nil) }
     }
