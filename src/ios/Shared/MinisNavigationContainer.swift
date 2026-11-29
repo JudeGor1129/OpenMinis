@@ -450,6 +450,14 @@ extension View {
 /// platform press treatment. Geometry only changes while the finger is down.
 struct MinisPressFeedbackStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        LegacyScrollTrace.measure(.homePressFeedback) { styled(configuration) }
+        #else
+        styled(configuration)
+        #endif
+    }
+
+    private func styled(_ configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.82 : 1)

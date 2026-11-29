@@ -744,6 +744,14 @@ private struct LegacySessionRow: View {
     }
 
     var body: some View {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+        LegacyScrollTrace.measure(.homeRowBody) { tracedBody }
+        #else
+        tracedBody
+        #endif
+    }
+
+    @ViewBuilder private var tracedBody: some View {
         Group {
             if selectionMode {
                 Button {
@@ -766,7 +774,13 @@ private struct LegacySessionRow: View {
                 } label: { rowLabel }
             }
         }
-        .contextMenu { contextActions }
+        .contextMenu {
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
+            LegacyScrollTrace.measure(.homeContextMenuBuild) { contextActions }
+            #else
+            contextActions
+            #endif
+        }
         .sheet(isPresented: $editing) {
             SessionEditSheet(session: session) { title, category in
                 Task { @MainActor in
