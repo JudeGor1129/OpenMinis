@@ -490,7 +490,7 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
 
     private func update(_ view: UIVisualEffectView) {
         view.effect = solid ? nil : UIBlurEffect(style: style)
-        view.backgroundColor = solid ? fallbackColor : UIColor.clear.withAlphaComponent(tintOpacity)
+        view.backgroundColor = solid ? fallbackColor : fallbackColor.withAlphaComponent(tintOpacity)
         view.alpha = solid ? 1 : max(0.35, min(1, backdropAlpha))
         view.isOpaque = false
         view.clipsToBounds = true
@@ -627,24 +627,26 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 customBackdropBar = bar
             }
             let overlay: UIVisualEffectView
-            if let existing = customBackdrop, existing.superview === bar {
+            let container = bar.subviews.first { String(describing: type(of: $0)).contains("BarBackground") } ?? bar
+            if let existing = customBackdrop, existing.superview === container {
                 overlay = existing
             } else {
+                customBackdrop?.removeFromSuperview()
                 let created = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
                 created.isUserInteractionEnabled = false
                 created.isAccessibilityElement = false
                 created.translatesAutoresizingMaskIntoConstraints = false
-                bar.insertSubview(created, at: 0)
+                container.insertSubview(created, at: 0)
                 NSLayoutConstraint.activate([
-                    created.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-                    created.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-                    created.topAnchor.constraint(equalTo: bar.topAnchor),
-                    created.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+                    created.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    created.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    created.topAnchor.constraint(equalTo: container.topAnchor),
+                    created.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 ])
                 customBackdrop = created
                 overlay = created
             }
-            overlay.alpha = 0.55
+            overlay.alpha = 0.85
         }
     }
 }
@@ -665,7 +667,7 @@ struct MinisToolbarMenuItem {
         var choosing = false
     }
 
-    static func present(from source: UIView, items: [MinisToolbarMenuItem]) {
+    static func present(from source: UIView, items: [MinisToolbarMenuItem], solidBackground: Bool = false) {
         guard let window = source.window, var presenter = window.rootViewController,
               window.windowScene?.activationState == .foregroundActive, !items.isEmpty else { return }
         while let presented = presenter.presentedViewController {
@@ -675,7 +677,7 @@ struct MinisToolbarMenuItem {
         }
         guard presenter.viewIfLoaded?.window === window else { return }
         let reference = PanelReference()
-        let panel = MinisToolbarMenuPanel(items: items) { [weak source, weak window] action in
+        let panel = MinisToolbarMenuPanel(items: items, solidBackground: solidBackground) { [weak source, weak window] action in
             guard let controller = reference.controller, !controller.isBeingDismissed,
                   !controller.isBeingPresented,
                   !reference.choosing else { return }
@@ -704,7 +706,7 @@ struct MinisToolbarMenuItem {
         popover.delegate = controller
         popover.sourceView = source
         popover.sourceRect = source.bounds
-        popover.permittedArrowDirections = []
+        popover.permittedArrowDirections = [.up, .down]
         // Keep the system popover transition, but remove its arrow and
         // chrome; the SwiftUI card draws the only visible surface.
         popover.backgroundColor = .clear
@@ -756,6 +758,7 @@ struct MinisToolbarMenuItem {
 
 private struct MinisToolbarMenuPanel: View {
     let items: [MinisToolbarMenuItem]
+    let solidBackground: Bool
     let choose: ((() -> Void)?) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -763,7 +766,7 @@ private struct MinisToolbarMenuPanel: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let fill = reduceTransparency || contrast == .increased
+        let fill = solidBackground || reduceTransparency || contrast == .increased
             ? AnyShapeStyle(Color(UIColor.secondarySystemBackground)) : AnyShapeStyle(Material.regular)
         return ScrollView {
             VStack(spacing: 0) {
@@ -810,18 +813,23 @@ private struct MinisToolbarMenuPanel: View {
 struct MinisToolbarMenuTrigger: UIViewRepresentable {
     let image: UIImage?
     let accessibilityTitle: String
+    var solidBackground: Bool = false
     let items: () -> [MinisToolbarMenuItem]
 
     @MainActor final class Coordinator: NSObject {
         var items: () -> [MinisToolbarMenuItem]
-        init(items: @escaping () -> [MinisToolbarMenuItem]) { self.items = items }
+        var solidBackground: Bool
+        init(items: @escaping () -> [MinisToolbarMenuItem], solidBackground: Bool) {
+            self.items = items
+            self.solidBackground = solidBackground
+        }
 
         @objc func open(_ sender: UIButton) {
-            MinisToolbarMenu.present(from: sender, items: items())
+            MinisToolbarMenu.present(from: sender, items: items(), solidBackground: solidBackground)
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(items: items) }
+    func makeCoordinator() -> Coordinator { Coordinator(items: items, solidBackground: solidBackground) }
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
@@ -831,6 +839,7 @@ struct MinisToolbarMenuTrigger: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.items = items
+        context.coordinator.solidBackground = solidBackground
         button.setImage(image, for: .normal)
         button.accessibilityLabel = accessibilityTitle
     }

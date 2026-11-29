@@ -257,6 +257,15 @@ private struct LegacyContentView: View {
                 }
             }
             .listStyle(PlainListStyle())
+            .background {
+                // HIG: the home screen is content, not a floating layer.
+                // Keep its navigation bar opaque; only the chat page opts
+                // into the thin material treatment.
+                MinisLegacyBarBackdrop(solid: true)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
             .background {
                 LegacyHomeScrollProbe(taskState: {
@@ -294,7 +303,8 @@ private struct LegacyContentView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     MinisToolbarMenuTrigger(
                         image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
-                        accessibilityTitle: AppLocalized("Tools")
+                        accessibilityTitle: AppLocalized("Tools"),
+                        solidBackground: true
                     ) {
                         var items = [
                             MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },

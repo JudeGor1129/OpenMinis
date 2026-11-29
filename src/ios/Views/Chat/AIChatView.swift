@@ -5331,10 +5331,10 @@ private struct ComposerSurface: ViewModifier {
                         shape.fill(ChatColors.inputBg)
                     } else {
                         MinisVisualEffectBackdrop(style: .systemUltraThinMaterial,
-                                                  fallbackColor: .clear,
+                                                  fallbackColor: UIColor.systemBackground,
                                                   solid: false,
-                                                  tintOpacity: 0.02,
-                                                  backdropAlpha: 0.55)
+                                                  tintOpacity: 0.10,
+                                                  backdropAlpha: 0.85)
                             .clipShape(shape)
                     }
                 }

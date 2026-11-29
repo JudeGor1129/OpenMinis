@@ -4046,7 +4046,7 @@ struct ModernContentView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             if !isSelecting {
-                MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools")) {
+                MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools"), solidBackground: true) {
                     var items = [
                         MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showTerminal = true },
                         MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { activeToolSheet = .rootfsManagement },

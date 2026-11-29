@@ -44,7 +44,8 @@ assert all(feature in panel for feature in (
     '.disabled(disabled)', '.accessibilityAction(.escape)'))
 presentation = span(chrome, '@MainActor enum MinisToolbarMenu', 'private struct MinisToolbarMenuPanel:')
 assert '.popover' in presentation and 'popover.backgroundColor = .clear' in presentation
-assert 'popover.permittedArrowDirections = []' in presentation
+assert 'popover.permittedArrowDirections = [.up, .down]' in presentation
+assert 'solidBackground' in presentation
 assert 'popover.popoverBackgroundViewClass' not in presentation
 assert 'stripSystemPopoverChrome' in presentation
 assert 'controller.view.layer.shadowOpacity = 0' in presentation
@@ -70,7 +71,7 @@ assert 'guard !isReadOnly, let sid = vm.sessionId, OpenMinisPrivilegedHelperPack
 nav = span(chrome, 'struct MinisLegacyBarBackdrop:', '// Only the home Tools')
 assert 'owner?.navigationItem' in nav and 'target[keyPath: slot] = style' in nav
 assert 'item[keyPath: slot] === applied' in nav
-assert 'installBackdrop(on: bar)' in nav and 'overlay.alpha = 0.55' in nav
+assert 'installBackdrop(on: bar)' in nav and 'overlay.alpha = 0.85' in nav
 assert not any(f'nav.navigationBar.{slot} =' in nav for slot in (
     'standardAppearance', 'scrollEdgeAppearance', 'compactAppearance', 'compactScrollEdgeAppearance', 'delegate'))
 assert 'NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset,' in chat
@@ -81,7 +82,7 @@ assert 'navigationUnderlap: true' in chat and 'navigationUnderlapHeight: legacyN
 composer = span(chat, 'private struct ComposerSurface:', '/// [T-ios-context-usage-hint]')
 assert all(style in composer for style in ('accessibilityReduceTransparency', 'contrast == .increased',
     'MinisVisualEffectBackdrop', 'systemUltraThinMaterial', 'ChatColors.inputBg', '.glassEffect(.regular, in: shape)'))
-assert 'backdropAlpha: 0.55' in composer
+assert 'backdropAlpha: 0.85' in composer
 input_bar = span(chat, 'private var inputBar: some View {', '/// Single overlay containing whichever input popup')
 assert '.background(alignment: .bottom)' in input_bar and '.frame(height: 8)' in input_bar
 assert '.init(color: ChatColors.background, location: 0.8)' not in input_bar
