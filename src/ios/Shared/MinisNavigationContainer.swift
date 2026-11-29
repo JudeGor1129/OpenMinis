@@ -457,7 +457,23 @@ struct MinisPressFeedbackStyle: ButtonStyle {
         #endif
     }
 
+    /// Only home call sites opt in; toolbar menus keep their original feedback.
+    var homeScrollTarget = false
+
+    @ViewBuilder
     private func styled(_ configuration: Configuration) -> some View {
+        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+        if homeScrollTarget {
+            configuration.label
+        } else {
+            feedback(configuration)
+        }
+        #else
+        feedback(configuration)
+        #endif
+    }
+
+    private func feedback(_ configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.82 : 1)
@@ -504,7 +520,10 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
     var onNavigationBarHeight: ((CGFloat) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> BackdropController {
-        BackdropController()
+        let controller = BackdropController()
+        controller.solid = solid
+        controller.onNavigationBarHeight = onNavigationBarHeight
+        return controller
     }
     func updateUIViewController(_ controller: BackdropController, context: Context) {
         controller.solid = solid
@@ -512,7 +531,7 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
         controller.applyIfAttached()
     }
     static func dismantleUIViewController(_ controller: BackdropController, coordinator: ()) {
-        controller.restore()
+        controller.detach()
     }
 
     final class BackdropController: UIViewController {
@@ -520,10 +539,9 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
         var onNavigationBarHeight: ((CGFloat) -> Void)?
         private weak var item: UINavigationItem?
         private var lastSolid: Bool?
-        private var originalTranslucent: Bool?
-        private weak var customBackdrop: UIVisualEffectView?
-        private weak var customBackdropBar: UINavigationBar?
         private var lastReportedNavigationBarHeight: CGFloat = -1
+        private var refreshQueued = false
+        private var attached = false
         private typealias Slot = ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>
         private var overrides: [(Slot, UINavigationBarAppearance?, UINavigationBarAppearance)] = []
 
@@ -533,42 +551,70 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             anchor.isAccessibilityElement = false
             view = anchor
         }
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            attached = parent != nil
+            if attached {
+                applyIfAttached()
+                queueAppearanceRefresh()
+            } else {
+                restore()
+            }
+        }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             applyIfAttached()
+            queueAppearanceRefresh()
+            transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
+                self?.applyIfAttached()
+                self?.reportNavigationBarHeight()
+            }
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             applyIfAttached()
+            queueAppearanceRefresh()
         }
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
+            applyIfAttached()
+            reportNavigationBarHeight()
+        }
+        private func reportNavigationBarHeight() {
             guard let nav = navigationController else { return }
             let height = nav.navigationBar.bounds.height
             guard height.isFinite, height > 0, abs(height - lastReportedNavigationBarHeight) > 0.5 else { return }
             lastReportedNavigationBarHeight = height
             onNavigationBarHeight?(height)
         }
+        func queueAppearanceRefresh() {
+            guard attached, !refreshQueued else { return }
+            refreshQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshQueued = false
+                guard self.attached else { return }
+                self.applyIfAttached()
+                self.reportNavigationBarHeight()
+            }
+        }
 
+        func detach() {
+            attached = false
+            restore()
+        }
         func restore() {
             if let item = item {
                 for (slot, original, applied) in overrides where item[keyPath: slot] === applied {
                     item[keyPath: slot] = original
                 }
             }
-            if let nav = navigationController, let originalTranslucent {
-                nav.navigationBar.isTranslucent = originalTranslucent
-            }
-            customBackdrop?.removeFromSuperview()
-            customBackdrop = nil
-            customBackdropBar = nil
             overrides.removeAll()
             item = nil
             lastSolid = nil
-            originalTranslucent = nil
         }
         func applyIfAttached() {
-            guard let nav = navigationController else { return }
+            guard attached, let nav = navigationController else { return }
             var owner = parent
             while let candidate = owner, !nav.viewControllers.contains(where: { $0 === candidate }) {
                 owner = candidate.parent
@@ -580,8 +626,6 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             item = target
             lastSolid = solid
             let bar = nav.navigationBar
-            if originalTranslucent == nil { originalTranslucent = bar.isTranslucent }
-            bar.isTranslucent = !solid
             let standard = bar.standardAppearance
             let scrollEdge = bar.scrollEdgeAppearance ?? standard
             // Snapshot the four UIKit fallbacks before writing any item slot.
@@ -596,57 +640,21 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 let original = target[keyPath: slot]
                 let base = original ?? fallback
                 guard let style = base.copy() as? UINavigationBarAppearance else { continue }
-                // Fully clear the system chrome; our own effect view below
-                // carries the blur so its opacity can be tuned without
-                // touching titles or buttons.
-                style.configureWithTransparentBackground()
-                style.backgroundEffect = nil
-                style.backgroundColor = .clear
+                // Let UIKit own the bar and status-area material from the
+                // first layout. A child effect placed in UIKit's private bar
+                // background can be hidden or replaced during a push.
+                // Only the page item's background changes; text stays opaque.
+                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
+                style.backgroundColor = solid ? .secondarySystemBackground
+                    : UIColor.secondarySystemBackground.withAlphaComponent(0.10)
+                style.backgroundImage = nil
                 style.shadowColor = .clear
+                style.shadowImage = nil
                 target[keyPath: slot] = style
                 if let installed = target[keyPath: slot] {
                     overrides.append((slot, original, installed))
                 }
             }
-            installBackdrop(on: bar)
-        }
-
-        /// UIKit's own bar material is either present or fully absent. This
-        /// overlay keeps text opaque while letting the chat content show
-        /// through more than `.systemUltraThinMaterial` alone allows.
-        private func installBackdrop(on bar: UINavigationBar) {
-            if solid {
-                customBackdrop?.removeFromSuperview()
-                customBackdrop = nil
-                customBackdropBar = nil
-                return
-            }
-            if customBackdropBar !== bar {
-                customBackdrop?.removeFromSuperview()
-                customBackdrop = nil
-                customBackdropBar = bar
-            }
-            let overlay: UIVisualEffectView
-            let container = bar.subviews.first { String(describing: type(of: $0)).contains("BarBackground") } ?? bar
-            if let existing = customBackdrop, existing.superview === container {
-                overlay = existing
-            } else {
-                customBackdrop?.removeFromSuperview()
-                let created = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-                created.isUserInteractionEnabled = false
-                created.isAccessibilityElement = false
-                created.translatesAutoresizingMaskIntoConstraints = false
-                container.insertSubview(created, at: 0)
-                NSLayoutConstraint.activate([
-                    created.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                    created.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                    created.topAnchor.constraint(equalTo: container.topAnchor),
-                    created.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                ])
-                customBackdrop = created
-                overlay = created
-            }
-            overlay.alpha = 0.85
         }
     }
 }
@@ -732,26 +740,69 @@ struct MinisToolbarMenuItem {
             stripSystemPopoverChrome()
         }
 
-        /// The arrow is gone via `permittedArrowDirections = []`; this removes
-        /// the remaining popover backdrop/shadow so the card has no halo.
-        private func stripSystemPopoverChrome() {
-            guard let container = presentationController?.containerView else { return }
-            container.layer.shadowOpacity = 0
-            container.layer.shadowColor = UIColor.clear.cgColor
-            func visit(_ candidate: UIView) {
-                if String(describing: type(of: candidate)).contains("PopoverBackground") {
-                    candidate.layer.shadowOpacity = 0
-                    candidate.layer.shadowColor = UIColor.clear.cgColor
-                    candidate.backgroundColor = .clear
-                    if let effect = candidate as? UIVisualEffectView { effect.effect = nil }
-                    for child in candidate.subviews {
-                        child.backgroundColor = .clear
-                        if let nested = child as? UIVisualEffectView { nested.effect = nil }
-                    }
-                }
-                for child in candidate.subviews { visit(child) }
+        // Clip drawing to the hosted card without changing sourceRect, arrow
+        // directions, wrapper frames or UIKit's original transition geometry.
+        // Clearing a backdrop color alone leaves UIKit's arrow image visible.
+        private let cardMask = CAShapeLayer()
+        private weak var maskedSurface: UIView?
+        private var previousMask: CALayer?
+        private var previousShadowOpacity: Float = 0
+        private var previousShadowColor: CGColor?
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            stripSystemPopoverChrome()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            restoreSurfaceMask()
+        }
+
+        private func restoreSurfaceMask() {
+            if let surface = maskedSurface, surface.layer.mask === cardMask {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                surface.layer.mask = previousMask
+                surface.layer.shadowOpacity = previousShadowOpacity
+                surface.layer.shadowColor = previousShadowColor
+                CATransaction.commit()
             }
-            visit(container)
+            maskedSurface = nil
+            previousMask = nil
+            previousShadowColor = nil
+        }
+
+        private func stripSystemPopoverChrome() {
+            guard let container = presentationController?.containerView,
+                  view.window != nil, !view.bounds.isEmpty else { return }
+            var surface = view!
+            while let ancestor = surface.superview, ancestor !== container {
+                surface = ancestor
+            }
+            guard surface.superview === container else { return }
+            // Never mask the whole presentation container: its other children
+            // can include transition snapshots and outside-tap handling views.
+            guard surface !== view else { return }
+            let contentRect = view.convert(view.bounds, to: surface)
+            guard !contentRect.isNull, !contentRect.isEmpty,
+                  contentRect.minX.isFinite, contentRect.minY.isFinite,
+                  contentRect.width.isFinite, contentRect.height.isFinite else { return }
+            if maskedSurface !== surface {
+                restoreSurfaceMask()
+                maskedSurface = surface
+                previousMask = surface.layer.mask
+                previousShadowOpacity = surface.layer.shadowOpacity
+                previousShadowColor = surface.layer.shadowColor
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cardMask.frame = surface.bounds
+            cardMask.path = UIBezierPath(roundedRect: contentRect, cornerRadius: 16).cgPath
+            surface.layer.mask = cardMask
+            surface.layer.shadowOpacity = 0
+            surface.layer.shadowColor = UIColor.clear.cgColor
+            CATransaction.commit()
         }
     }
 }

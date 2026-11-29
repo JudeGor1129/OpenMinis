@@ -305,6 +305,9 @@ struct ManualScrollDiagnosticsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("从这里手动开始和停止。开始后回到列表试滑，再打开本页停止。单次最多 60 秒，切离 App 会自动停止。")
                         .foregroundStyle(.secondary)
+                    Text(verbatim: HomeScrollExperiment.label)
+                        .font(.subheadline)
+                        .accessibilityIdentifier(HomeScrollExperiment.binaryMarker)
                     Text(capture.isRecording ? "采样中" : "未采样")
                         .font(.headline)
                     if capture.isRecording {
@@ -339,7 +342,7 @@ struct ManualScrollDiagnosticsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
             }
             .fileExporter(isPresented: $showExporter, document: document, contentType: .json,
-                          defaultFilename: "Minis-SlideTrace") { result in
+                          defaultFilename: "Minis-SlideTrace-" + HomeScrollExperiment.mode) { result in
                 document = nil
                 switch result {
                 case .success: statusMessage = "报告已保存。"

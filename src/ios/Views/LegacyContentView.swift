@@ -182,11 +182,13 @@ private struct LegacyContentView: View {
                         Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
                     }
                     .listRowSeparator(.hidden)
+                    #if !MINIS_MANUAL_SCROLL_DIAGNOSTICS || !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
                     .contextMenu {
                         Button { creatingGroup = true } label: {
                             Label("新建分组", systemImage: "folder.badge.plus")
                         }
                     }
+                    #endif
                     if groupsExpanded {
                         // Every interactive element must be its OWN List row.
                         // A single row holding a VStack of buttons + links lets
@@ -582,13 +584,13 @@ private struct DisclosuredGroupHeader: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(MinisPressFeedbackStyle())
+            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
             // Sibling of the toggle, not inside its label: a Button nested in
             // another Button's label swallows the inner tap.
             Button(action: onManage) {
                 Image(systemName: "ellipsis.circle")
             }
-            .buttonStyle(MinisPressFeedbackStyle())
+            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
         }
     }
 }
@@ -773,17 +775,18 @@ private struct LegacySessionRow: View {
                         rowLabel
                     }
                 }
-                .buttonStyle(MinisPressFeedbackStyle())
+                .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
             } else if let onOpen {
                 // Sheet-hosted row: hand the push back to the home stack.
                 Button { onOpen(session.id) } label: { rowLabel }
-                    .buttonStyle(MinisPressFeedbackStyle())
+                    .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
             } else {
                 NavigationLink {
                     LegacySessionDestination(sessionID: session.id)
                 } label: { rowLabel }
             }
         }
+        #if !MINIS_MANUAL_SCROLL_DIAGNOSTICS || !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
         .contextMenu {
             #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
             LegacyScrollTrace.measure(.homeContextMenuBuild) { contextActions }
@@ -791,6 +794,7 @@ private struct LegacySessionRow: View {
             contextActions
             #endif
         }
+        #endif
         .sheet(isPresented: $editing) {
             SessionEditSheet(session: session) { title, category in
                 Task { @MainActor in

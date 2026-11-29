@@ -1,6 +1,27 @@
 #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
 import Foundation
 
+// Fixed compile-time provenance: no session names, IDs or content.
+enum HomeScrollExperiment {
+    #if MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+    static let mode = "no-interactions"
+    static let binaryMarker = "MinisHomeScrollMode=no-interactions"
+    static let label = "首页长按菜单与按压效果关闭"
+    #elseif MINIS_HOME_SCROLL_NO_CONTEXT_MENU
+    static let mode = "no-context"
+    static let binaryMarker = "MinisHomeScrollMode=no-context"
+    static let label = "首页长按菜单关闭，按压效果保留"
+    #elseif MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+    static let mode = "no-feedback"
+    static let binaryMarker = "MinisHomeScrollMode=no-feedback"
+    static let label = "首页按压效果关闭，长按菜单保留"
+    #else
+    static let mode = "baseline"
+    static let binaryMarker = "MinisHomeScrollMode=baseline"
+    static let label = "原始交互（对照）"
+    #endif
+}
+
 // Only fixed labels and numeric measurements can enter a report.
 enum ScrollProbe: String, Encodable, Sendable {
     case homeSnapshotApply = "HomeSnapshotApply"
@@ -86,7 +107,8 @@ struct ScrollCaptureReport: Encodable, Sendable {
         let task: HomeTaskState
     }
 
-    let formatVersion = 3
+    let formatVersion = 4
+    let homeInteractionMode = HomeScrollExperiment.mode
     let clock = "CACurrentMediaTime_ms_since_capture_start"
     let maximumDurationMs: Double
     let frameCapacity: Int

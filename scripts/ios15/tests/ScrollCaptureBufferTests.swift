@@ -57,9 +57,19 @@ struct ScrollCaptureBufferTests {
         let restarted = next.finish(at: 1001.020, reason: .appInactive)
         precondition(restarted.intervals.isEmpty && restarted.frames[0].callbackIntervalMs == nil)
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
-        precondition(Set(json.keys) == Set(["formatVersion", "clock", "maximumDurationMs", "frameCapacity", "intervalCapacity", "badgeEventCapacity", "homeScrollCapacity", "stopReason", "durationMs",
+        precondition(Set(json.keys) == Set(["formatVersion", "homeInteractionMode", "clock", "maximumDurationMs", "frameCapacity", "intervalCapacity", "badgeEventCapacity", "homeScrollCapacity", "stopReason", "durationMs",
                                          "frames", "intervals", "badgeEvents", "homeScrollSamples", "homeProbeBound", "droppedFrames", "droppedIntervals", "droppedBadgeEvents", "droppedHomeScrollSamples"]))
-        precondition(json["formatVersion"] as? Int == 3 && json["stopReason"] as? String == "manual")
+        precondition(json["formatVersion"] as? Int == 4 && json["stopReason"] as? String == "manual")
+        #if MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+        let expectedMode = "no-interactions"
+        #elseif MINIS_HOME_SCROLL_NO_CONTEXT_MENU
+        let expectedMode = "no-context"
+        #elseif MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+        let expectedMode = "no-feedback"
+        #else
+        let expectedMode = "baseline"
+        #endif
+        precondition(json["homeInteractionMode"] as? String == expectedMode)
         precondition(json["homeProbeBound"] as? Bool == true)
         precondition(json["clock"] as? String == "CACurrentMediaTime_ms_since_capture_start")
         precondition(json["frameCapacity"] as? Int == 3 && json["intervalCapacity"] as? Int == 2)

@@ -29,4 +29,12 @@ xcrun --sdk iphoneos swiftc -typecheck \
   src/ios/Diagnostics/ScrollCaptureBuffer.swift \
   src/ios/Diagnostics/ManualScrollDiagnostics.swift
 printf 'PASS: diagnostic recorder and export panel type-check for arm64 iOS 15.0.\n'
+xcrun --sdk iphoneos swiftc -typecheck \
+  -target arm64-apple-ios15.0 -sdk "$SDK" \
+  -D MINIS_MANUAL_SCROLL_DIAGNOSTICS \
+  -D MINIS_HOME_SCROLL_NO_CONTEXT_MENU -D MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK \
+  src/ios/Shared/MinisNavigationContainer.swift \
+  src/ios/Diagnostics/ScrollCaptureBuffer.swift \
+  src/ios/Diagnostics/ManualScrollDiagnostics.swift
+printf 'PASS: diagnostic home-interaction bypass type-checks for arm64 iOS 15.0.\n'
 printf 'NOTE: full app callers, presentation semantics, and runtime behavior are not validated here.\n'

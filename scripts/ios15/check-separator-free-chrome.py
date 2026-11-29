@@ -71,12 +71,29 @@ assert 'guard !isReadOnly, let sid = vm.sessionId, OpenMinisPrivilegedHelperPack
 nav = span(chrome, 'struct MinisLegacyBarBackdrop:', '// Only the home Tools')
 assert 'owner?.navigationItem' in nav and 'target[keyPath: slot] = style' in nav
 assert 'item[keyPath: slot] === applied' in nav
-assert 'installBackdrop(on: bar)' in nav and 'overlay.alpha = 0.85' in nav
+assert 'UIBlurEffect(style: .systemUltraThinMaterial)' in nav
+assert 'style.backgroundColor = solid ? .secondarySystemBackground' in nav
+assert 'withAlphaComponent(0.10)' in nav
+assert 'customBackdrop' not in nav and 'BarBackground' not in nav
+assert 'isTranslucent =' not in nav
+assert 'queueAppearanceRefresh()' in nav and 'transitionCoordinator?.animate(' in nav
+assert 'override func didMove(toParent' in nav and 'guard self.attached else' in nav
+layout = span(nav, 'override func viewDidLayoutSubviews()', 'private func reportNavigationBarHeight()')
+assert 'applyIfAttached()' in layout
 assert not any(f'nav.navigationBar.{slot} =' in nav for slot in (
     'standardAppearance', 'scrollEdgeAppearance', 'compactAppearance', 'compactScrollEdgeAppearance', 'delegate'))
 assert 'NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset,' in chat
 assert 'legacyNavigationBarHeight: $legacyNavigationBarHeight' in chat
-assert 'configureWithTransparentBackground()' in nav and '.systemUltraThinMaterial' in nav
+assert '.systemUltraThinMaterial' in nav
+assert 'popover.sourceRect = source.bounds' in presentation
+assert 'popover.sourceView = source' in presentation
+assert 'view.convert(view.bounds, to: surface)' in presentation
+assert 'surface.layer.mask = cardMask' in presentation
+assert 'CATransaction.setDisableActions(true)' in presentation
+assert 'restoreSurfaceMask()' in presentation
+assert not any(mutation in presentation for mutation in (
+    'permittedArrowDirections = []', 'source.frame =', 'source.bounds =',
+    'container.frame =', 'surface.frame =', 'view.transform ='))
 assert 'onNavigationBarHeight' in nav and 'viewDidLayoutSubviews' in nav
 assert 'navigationUnderlap: true' in chat and 'navigationUnderlapHeight: legacyNavigationBarHeight' in chat
 composer = span(chat, 'private struct ComposerSurface:', '/// [T-ios-context-usage-hint]')
