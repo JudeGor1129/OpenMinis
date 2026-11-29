@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ObjectiveC
 import FileProvider
 import UserNotifications
@@ -128,6 +129,10 @@ struct MinisApp: App {
         //
         // `install` is idempotent, so the later onAppLaunch() call is a no-op.
         CrashSignalHandler.install()
+        // Hide native List/Form row hairlines app-wide. Explicit semantic
+        // separators (such as message content) remain controlled by their views.
+        UITableView.appearance().separatorStyle = .none
+        UITableView.appearance().separatorColor = .clear
         // [T-auto-grouping-default-on] Auto-grouping ships ON. `bool(forKey:)`
         // returns false for an unregistered key, so the default has to be
         // registered here rather than expressed at the (multiple) read sites —

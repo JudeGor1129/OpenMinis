@@ -3443,6 +3443,7 @@ struct ModernContentView: View {
                             selectableRow(session)
                                 .id("select-\(session.id)")
                                 .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
                         } else {
                             erasedSessionRow(session, group: group)
                         }
@@ -3462,6 +3463,7 @@ struct ModernContentView: View {
                             .textCase(nil)
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
 
         }
@@ -3525,6 +3527,7 @@ struct ModernContentView: View {
                             selectableRow(session)
                                 .id("select-\(session.id)")
                                 .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
                         } else {
                             SessionRow(
                                 session: session,
@@ -3654,6 +3657,7 @@ struct ModernContentView: View {
                             .textCase(nil)
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
 
         }
@@ -4035,55 +4039,20 @@ struct ModernContentView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             if !isSelecting {
-                Menu {
-                    Button {
-                        showTerminal = true
-                    } label: {
-                        Label("Shell Terminal", systemImage: "terminal")
-                    }
-                    Button {
-                        activeToolSheet = .rootfsManagement
-                    } label: {
-                        Label("Rootfs Management", systemImage: "externaldrive")
-                    }
-                    Divider()
-                    Button {
-                        activeToolSheet = .browser
-                    } label: {
-                        Label("Open Browser", systemImage: "globe")
-                    }
-                    Button {
-                        activeToolSheet = .browserManagement
-                    } label: {
-                        Label("Browser Settings", systemImage: "globe.badge.chevron.backward")
-                    }
+                MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools")) {
+                    var items = [
+                        MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showTerminal = true },
+                        MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { activeToolSheet = .rootfsManagement },
+                        MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { activeToolSheet = .browser },
+                        MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { activeToolSheet = .browserManagement }
+                    ]
                     #if DEBUG
-                    Divider()
-                    // [debug] Keep Screen Awake — disables auto-lock while the app
-                    // is foregrounded. Tap toggles; a checkmark shows the current
-                    // state. Memory-only (not persisted). DEBUG builds only.
-                    Button {
+                    items.append(MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) {
                         keepScreenAwake.toggle()
                         UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
-                    } label: {
-                        Label("Keep Screen Awake", systemImage: keepScreenAwake ? "checkmark.circle.fill" : "sun.max")
-                    }
+                    })
                     #endif
-                } label: {
-                    // [T-ios-mac-toolbar-image-intrinsic] TerminalCircle is a
-                    // 200x200 bitmap. SwiftUI's `.frame` only constrains the
-                    // SwiftUI view; when this label is bridged to a
-                    // UIBarButtonItem (Mac / iPad navigation bar) UIKit builds
-                    // the button from the IMAGE's intrinsic size, so it came out
-                    // 200pt wide and squeezed the `.principal` title down to
-                    // 60pt (measured on a 416pt sidebar navbar: gear 44 + this
-                    // item 212 + sidebar toggle 44, leaving 60 for the title,
-                    // which truncated the SOUL name to "Minif..."). Every other
-                    // toolbar item uses an SF Symbol, whose intrinsic size is
-                    // already correct — which is why only this one broke.
-                    // A pre-scaled UIImage makes the intrinsic size 24pt at the
-                    // source, independent of SwiftUI layout.
-                    Image(uiImage: Self.terminalCircleIcon)
+                    return items
                 }
             }
         }

@@ -159,6 +159,7 @@ private struct LegacyContentView: View {
                     } label: {
                         Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
                     }
+                    .listRowSeparator(.hidden)
                     .contextMenu {
                         Button { creatingGroup = true } label: {
                             Label("新建分组", systemImage: "folder.badge.plus")
@@ -178,15 +179,18 @@ private struct LegacyContentView: View {
                                 onToggle: { toggleGroup(folder.id) },
                                 onManage: { managingFolder = folder }
                             )
+                            .listRowSeparator(.hidden)
                             if expandedGroups.contains(folder.id) {
                                 Button { startDraft(in: folder.id) } label: {
                                     Label("开始新会话", systemImage: "plus.bubble")
                                 }
+                                .listRowSeparator(.hidden)
                                 let members = sessionRows.grouped[folder.id] ?? []
                                 if members.isEmpty {
                                     Text("组内暂无会话")
                                         .font(.footnote)
                                         .foregroundColor(.secondary)
+                                        .listRowSeparator(.hidden)
                                 }
                                 ForEach(members) { entry in
                                     LegacySessionRow(
@@ -196,11 +200,13 @@ private struct LegacyContentView: View {
                                         onChange: reload,
                                         showsActivity: true
                                     )
+                                    .listRowSeparator(.hidden)
                                 }
                             }
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
                 if sessionRows.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "bubble.left.and.bubble.right")
@@ -214,6 +220,7 @@ private struct LegacyContentView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 36)
+                    .listRowSeparator(.hidden)
                 } else {
                     ForEach(sessionRows.ungrouped) { entry in
                         LegacySessionRow(
@@ -223,6 +230,7 @@ private struct LegacyContentView: View {
                             onChange: reload,
                             showsActivity: true
                         )
+                        .listRowSeparator(.hidden)
                     }
                 }
             }
@@ -247,25 +255,19 @@ private struct LegacyContentView: View {
                     .accessibilityLabel("Settings")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button { showingTerminal = true } label: {
-                            Label("Shell Terminal", systemImage: "terminal")
-                        }
-                        Button { showingRootfs = true } label: {
-                            Label("Rootfs Management", systemImage: "externaldrive")
-                        }
-                        Divider()
-                        Button { showingBrowser = true } label: {
-                            Label("Open Browser", systemImage: "globe")
-                        }
-                        Button { showingBrowserSettings = true } label: {
-                            Label("Browser Settings", systemImage: "globe")
-                        }
-                        Toggle("Keep Screen Awake", isOn: $keepScreenAwake)
-                    } label: {
-                        Image(systemName: "terminal")
+                    MinisToolbarMenuTrigger(
+                        image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+                        accessibilityTitle: AppLocalized("Tools")
+                    ) {
+                        [
+                            MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },
+                            MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { showingRootfs = true },
+                            MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { showingBrowser = true },
+                            MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { showingBrowserSettings = true },
+                            MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) { keepScreenAwake.toggle() }
+                        ]
                     }
-                    .accessibilityLabel("Tools")
+                    .frame(width: 44, height: 44)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { startDraft() } label: {

@@ -456,3 +456,228 @@ struct MinisPressFeedbackStyle: ButtonStyle {
             .animation(MinisMotion.feedback, value: configuration.isPressed)
     }
 }
+
+/// iOS 15 has no toolbarBackground. Style the owning page's item only;
+/// never change the shared navigation bar, its delegate, or its buttons.
+struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
+    let solid: Bool
+
+    func makeUIViewController(context: Context) -> BackdropController { BackdropController() }
+    func updateUIViewController(_ controller: BackdropController, context: Context) {
+        controller.solid = solid
+        controller.applyIfAttached()
+    }
+    static func dismantleUIViewController(_ controller: BackdropController, coordinator: ()) {
+        controller.restore()
+    }
+
+    final class BackdropController: UIViewController {
+        var solid = false
+        private weak var item: UINavigationItem?
+        private var lastSolid: Bool?
+        private typealias Slot = ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>
+        private var overrides: [(Slot, UINavigationBarAppearance?, UINavigationBarAppearance)] = []
+
+        override func loadView() {
+            let anchor = UIView()
+            anchor.isUserInteractionEnabled = false
+            anchor.isAccessibilityElement = false
+            view = anchor
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyIfAttached()
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            applyIfAttached()
+        }
+        func restore() {
+            if let item = item {
+                for (slot, original, applied) in overrides where item[keyPath: slot] === applied {
+                    item[keyPath: slot] = original
+                }
+            }
+            overrides.removeAll()
+            item = nil
+            lastSolid = nil
+        }
+        func applyIfAttached() {
+            guard let nav = navigationController else { return }
+            var owner = parent
+            while let candidate = owner, !nav.viewControllers.contains(where: { $0 === candidate }) {
+                owner = candidate.parent
+            }
+            guard let target = owner?.navigationItem else { return }
+            guard item !== target || lastSolid != solid else { return }
+            restore()
+            item = target
+            lastSolid = solid
+            let slots: [Slot] = [\.standardAppearance, \.scrollEdgeAppearance,
+                                 \.compactAppearance, \.compactScrollEdgeAppearance]
+            for slot in slots {
+                let original = target[keyPath: slot]
+                let base = original ?? nav.navigationBar.standardAppearance
+                guard let style = base.copy() as? UINavigationBarAppearance else { continue }
+                style.backgroundImage = nil
+                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemChromeMaterial)
+                style.backgroundColor = solid ? .secondarySystemBackground : .clear
+                style.shadowImage = nil
+                style.shadowColor = .clear
+                target[keyPath: slot] = style
+                if let installed = target[keyPath: slot] {
+                    overrides.append((slot, original, installed))
+                }
+            }
+        }
+    }
+}
+
+// Only the home Tools and chat More buttons use this separator-free action panel.
+// UIKit owns anchoring, outside-tap dismissal and rotation; no window or timer is retained.
+struct MinisToolbarMenuItem {
+    let title: String
+    let icon: String
+    var attributes: UIMenuElement.Attributes = []
+    var checked = false
+    var action: () -> Void
+}
+
+@MainActor enum MinisToolbarMenu {
+    private final class PanelReference {
+        weak var controller: UIViewController?
+        var choosing = false
+    }
+
+    static func present(from source: UIView, items: [MinisToolbarMenuItem]) {
+        guard let window = source.window, var presenter = window.rootViewController,
+              window.windowScene?.activationState == .foregroundActive, !items.isEmpty else { return }
+        while let presented = presenter.presentedViewController {
+            guard !presented.isBeingDismissed, !presented.isBeingPresented,
+                  !(presented is UIHostingController<MinisToolbarMenuPanel>) else { return }
+            presenter = presented
+        }
+        guard presenter.viewIfLoaded?.window === window else { return }
+        let reference = PanelReference()
+        let panel = MinisToolbarMenuPanel(items: items) { [weak source, weak window] action in
+            guard let controller = reference.controller, !controller.isBeingDismissed,
+                  !controller.isBeingPresented,
+                  !reference.choosing else { return }
+            reference.choosing = true
+            controller.dismiss(animated: true) { [weak source, weak window] in
+                guard let visibleWindow = source?.window, visibleWindow === window,
+                      visibleWindow.windowScene?.activationState == .foregroundActive else { return }
+                action?()
+            }
+        }
+        let controller = MenuHost(rootView: panel)
+        reference.controller = controller
+        controller.modalPresentationStyle = .popover
+        let usableWidth = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
+        let usableHeight = window.bounds.height - window.safeAreaInsets.top - window.safeAreaInsets.bottom
+        let rowHeight = max(44, UIFontMetrics(forTextStyle: .body).scaledValue(for: 44, compatibleWith: source.traitCollection))
+        controller.preferredContentSize = CGSize(width: min(340, max(1, usableWidth - 24)),
+                                                 height: min(CGFloat(items.count) * rowHeight + 16, max(1, usableHeight - 96)))
+        guard let popover = controller.popoverPresentationController else { return }
+        popover.delegate = controller
+        popover.sourceView = source
+        popover.sourceRect = source.bounds
+        popover.permittedArrowDirections = [.up, .down]
+        popover.backgroundColor = .clear
+        controller.view.backgroundColor = .clear
+        controller.view.accessibilityViewIsModal = true
+        presenter.present(controller, animated: true)
+    }
+
+    private final class MenuHost: UIHostingController<MinisToolbarMenuPanel>, UIPopoverPresentationControllerDelegate {
+        func adaptivePresentationStyle(for controller: UIPresentationController,
+                                       traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
+    }
+}
+
+private struct MinisToolbarMenuPanel: View {
+    let items: [MinisToolbarMenuItem]
+    let choose: ((() -> Void)?) -> Void
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let fill = reduceTransparency || contrast == .increased
+            ? AnyShapeStyle(Color(UIColor.secondarySystemBackground)) : AnyShapeStyle(Material.regular)
+        return ScrollView {
+            VStack(spacing: 0) {
+                ForEach(items.indices, id: \.self) { index in
+                    let item = items[index]
+                    let disabled = item.attributes.contains(.disabled)
+                    let role: ButtonRole? = item.attributes.contains(.destructive) ? .destructive : nil
+                    Button(role: role) { choose(item.action) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: item.icon)
+                                .font(.body)
+                                .frame(width: 26)
+                                .accessibilityHidden(true)
+                            Text(verbatim: item.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if item.checked {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.semibold))
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .font(.body)
+                        .foregroundStyle(disabled ? Color.secondary : (item.attributes.contains(.destructive) ? Color.red : Color.primary))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: max(44, rowHeight))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MinisPressFeedbackStyle())
+                    .disabled(disabled)
+                    .accessibilityAddTraits(item.checked ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .background(shape.fill(fill))
+        .clipShape(shape)
+        .accessibilityAction(.escape) { choose(nil) }
+    }
+}
+
+/// The button itself anchors the popover, including when hosted in an iOS 15 toolbar.
+struct MinisToolbarMenuTrigger: UIViewRepresentable {
+    let image: UIImage?
+    let accessibilityTitle: String
+    let items: () -> [MinisToolbarMenuItem]
+
+    @MainActor final class Coordinator: NSObject {
+        var items: () -> [MinisToolbarMenuItem]
+        init(items: @escaping () -> [MinisToolbarMenuItem]) { self.items = items }
+
+        @objc func open(_ sender: UIButton) {
+            MinisToolbarMenu.present(from: sender, items: items())
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(items: items) }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.open(_:)), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.items = items
+        button.setImage(image, for: .normal)
+        button.accessibilityLabel = accessibilityTitle
+    }
+
+    @available(iOS 16.0, *)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
+}

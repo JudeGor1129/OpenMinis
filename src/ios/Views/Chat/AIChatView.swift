@@ -828,7 +828,7 @@ struct AIChatView: View {
             }
         }
         .environment(\.chatSessionId, vm.sessionId)
-        .modifier(NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset))
+        .modifier(NavBarStyleModifier(topSafeAreaInset: $topSafeAreaInset, frosted: true))
         .navigationBarTitleDisplayMode(.inline)
         // [T-ios-navbar-toolbar-host] The ENTIRE toolbar now lives inside an
         // equatable-gated host child. Root cause of the mid-streaming "..."
@@ -2083,18 +2083,8 @@ struct AIChatView: View {
 
     @ViewBuilder
     private var trailingMenu: some View {
-        // [T-ios-navbar-uikit-menu] FINAL: UIKit-owned button+menu. The
-        // SwiftUI route is exhausted — with .equatable() the toolbar host
-        // provably stopped ALL ToolbarContent rebuilds (device log
-        // 2026-07-18 01:33: toolbarHostEval=1 across an entire session)
-        // and the open menu STILL refreshed on tool-render/streaming
-        // passes: SwiftUI's toolbar bridge re-pushes bar items on host
-        // updates unconditionally, independent of content diffing. Only a
-        // persistent UIKit anchor (the UIButton instance survives SwiftUI
-        // updates; the presented UIMenu hangs off it) is immune — user-
-        // verified to stop the refresh on 2026-07-17. sizeThatFits reports
-        // the intrinsic icon size so the system wraps it in the same round
-        // glass as a plain toolbar icon (fixes the earlier capsule).
+        // Keep the UIKit toolbar anchor stable while the conversation streams.
+        // The popover is presented only on tap and never rebuilt per token.
         ChatTrailingMenuButton(
             onShareSession: { showsChatShare = true },
             onSearchSession: beginSessionSearch,
@@ -2102,6 +2092,7 @@ struct AIChatView: View {
                 manualScreenAwake.toggle()
                 UIApplication.shared.isIdleTimerDisabled = manualScreenAwake
             },
+            screenAwake: manualScreenAwake,
             messagesEmpty: vm.messages.isEmpty,
             hasSession: vm.sessionId != nil,
             isForcePulling: isForcePulling,
@@ -2298,6 +2289,7 @@ struct AIChatView: View {
     private var chatToolbarKey: ChatToolbarKey {
         ChatToolbarKey(
             navTitle: navTitleKey,
+            screenAwake: manualScreenAwake,
             messagesEmpty: vm.messages.isEmpty,
             hasSession: vm.sessionId != nil,
             isForcePulling: isForcePulling,
@@ -5298,10 +5290,12 @@ struct FloatingCircleButtonSurface: ViewModifier {
 ///
 /// The two hand-rolled shadows are dropped on the glass path (Liquid Glass
 /// renders its own edge and shadow; stacking the old ones reads as a dark halo —
-/// the same finding as the FAB conversion). The sub-26 branch keeps the original
-/// fill and BOTH shadows byte-for-byte, including the dark-mode-only top shadow
-/// that lifts the bar off the message list.
+/// the same finding as the FAB conversion). Before iOS 26, keep the existing
+/// shape and shadows, with an adaptive material behind the input controls.
 private struct ComposerSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 20, style: .continuous)
     }
@@ -5312,8 +5306,10 @@ private struct ComposerSurface: ViewModifier {
                 .glassEffect(.regular, in: shape)
                 .clipShape(shape)
         } else {
+            let fill = reduceTransparency || contrast == .increased
+                ? AnyShapeStyle(ChatColors.inputBg) : AnyShapeStyle(Material.regular)
             content
-                .background(shape.fill(ChatColors.inputBg))
+                .background(shape.fill(fill))
                 .clipShape(shape)
                 .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 2)
                 .shadow(color: Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.5) : UIColor(white: 0, alpha: 0) }), radius: 8, x: 0, y: -4)
@@ -5655,7 +5651,18 @@ struct NavBarStyleModifier: ViewModifier {
     /// would use it deliberately prefers a constant (see slashPickerTopReserve),
     /// so on the transcript page the overlay is pure cost. The main chat keeps
     /// it (default true) rather than change behaviour that is not implicated.
-    var measuresSafeArea: Bool = true
+    let measuresSafeArea: Bool
+    let frosted: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(topSafeAreaInset: Binding<CGFloat>, measuresSafeArea: Bool = true, frosted: Bool = false) {
+        _topSafeAreaInset = topSafeAreaInset
+        self.measuresSafeArea = measuresSafeArea
+        self.frosted = frosted
+    }
+
+    private var solidBackdrop: Bool { reduceTransparency || contrast == .increased }
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
@@ -5671,17 +5678,18 @@ struct NavBarStyleModifier: ViewModifier {
                 // declares "there should be a backdrop"; the material is still
                 // produced by glass sampling — which does not render in a
                 // foreground window on macOS 27, leaving the bar fully
-                // transparent. Pin an opaque colour here instead (the same one
-                // the iOS 16–18 branch below uses). The message list is a
+                // transparent. Keep the opaque workaround for this platform.
+                // The message list is a
                 // UIKit-hosted UICollectionView, so the modifier's
                 // scrollEdgeEffectHidden is a no-op for it; what does the work
                 // here is toolbarBackground. No change needed in
                 // MessageListViewController.
                 .modifier(MacOS27OpaqueNavigationBar(background: ChatColors.background))
         } else if #available(iOS 16.0, *) {
-            // iOS 16–25: opaque navbar background
+            let backdrop = frosted && !solidBackdrop
+                ? AnyShapeStyle(Material.regular) : AnyShapeStyle(ChatColors.background)
             content
-                .toolbarBackground(ChatColors.background, for: .navigationBar)
+                .toolbarBackground(backdrop, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
                 .overlay(alignment: .top) {
                     if measuresSafeArea {
@@ -5700,14 +5708,18 @@ struct NavBarStyleModifier: ViewModifier {
                             .frame(height: 0)
                     }
                 }
+        } else if frosted {
+            content.background {
+                MinisLegacyBarBackdrop(solid: solidBackdrop)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         } else {
-            // iOS 15 uses the system navigation-bar appearance. Avoid global
-            // UINavigationBar.appearance changes that would leak into sheets.
             content
         }
     }
 }
-
 
 // MARK: - Chat Trailing "…" Menu
 
@@ -5794,6 +5806,7 @@ private struct NavTitleKey: Equatable {
 /// ToolbarContent builder — never re-runs.
 private struct ChatToolbarKey: Equatable {
     let navTitle: NavTitleKey
+    let screenAwake: Bool
     let messagesEmpty: Bool
     let hasSession: Bool
     let isForcePulling: Bool
@@ -5817,7 +5830,7 @@ private struct ChatToolbarKey: Equatable {
 /// inputs — its body (the ToolbarContent builder) only re-runs when something
 /// the toolbar actually shows changes. Streaming ticks leave the key equal,
 /// the builder never re-runs, the bridge gets no new ToolbarContent to push,
-/// and the OPEN native SwiftUI Menu stays untouched. Content closures are
+/// and the open action panel stays untouched. Content closures are
 /// recreated by every parent pass (excluded from ==, same pattern as
 /// EquatableByValue/ChatTrailingMenu) so a key change always renders through
 /// the freshest parent state.
@@ -5926,8 +5939,6 @@ private struct ChatTrailingMenu: View, Equatable {
                 Label(AppLocalized("New Chat"), systemImage: "square.and.pencil")
             }
 
-            Divider()
-
             // [T-chat-menu-compact-entry] Compact above Clear Chat.
             Button { onCompact() } label: {
                 Label(AppLocalized("Compact Messages"), systemImage: "arrow.down.right.and.arrow.up.left")
@@ -5938,8 +5949,6 @@ private struct ChatTrailingMenu: View, Equatable {
                 Label(AppLocalized("Clear Chat"), systemImage: "trash")
             }
             .disabled(messagesEmpty)
-
-            Divider()
 
             // iCloud sync actions: iOS 17+ (v2 sync engine) AND the user's
             // iCloud Sync toggle on.
@@ -5954,7 +5963,6 @@ private struct ChatTrailingMenu: View, Equatable {
                 }
                 .disabled(!hasSession || isForcePulling)
 
-                Divider()
             }
 
             Button { onOpenTerminal() } label: {
@@ -5972,8 +5980,6 @@ private struct ChatTrailingMenu: View, Equatable {
             Button { onBrowseFiles() } label: {
                 Label(AppLocalized("Browse Chat Files"), systemImage: "folder")
             }
-
-            Divider()
 
             Button { onSkills() } label: {
                 Label(AppLocalized("Skills in Session"), systemImage: "puzzlepiece.extension")
@@ -6001,11 +6007,7 @@ private struct ChatTrailingMenu: View, Equatable {
             }
             .disabled(!sessionAccessAvailable)
 
-            // [T-codex-fast-mode-menu-group] Model-control toggles in their
-            // own divider-separated section (mirrors the UIKit buildMenu).
             if showEnhancedCacheToggle || showFastModeToggle {
-                Divider()
-
                 if showEnhancedCacheToggle {
                     Toggle(isOn: Binding(
                         get: { enhancedCacheEnabled },
@@ -6025,15 +6027,11 @@ private struct ChatTrailingMenu: View, Equatable {
                 }
             }
 
-            Divider()
-
             Button { onTokenUsage() } label: {
                 Label(AppLocalized("Token Usage"), systemImage: "number")
             }
 
             #if DEBUG
-            Divider()
-
             Button { onCopyRequests() } label: {
                 let n = LastAPIRequestBody.shared.getAll().count
                 Label("Copy Requests (\(n))", systemImage: "arrow.up.doc")
@@ -6054,17 +6052,12 @@ private struct ChatTrailingMenu: View, Equatable {
     }
 }
 
-/// [T-ios-navbar-uikit-menu] PROVEN FALLBACK, currently unused: swaps in for
-/// ChatTrailingMenu at the trailingMenu call site if the ChatToolbarHost
-/// approach ever regresses. Verified on-device (2026-07-17) to stop the
-/// mid-stream menu refresh; its remaining flaw was appearance (no native
-/// round glass chrome — mitigated here by sizeThatFits reporting the
-/// button's intrinsic size so the system container wraps it like a plain
-/// toolbar icon).
+/// Stable UIKit anchor for the separator-free chat action panel.
 private struct ChatTrailingMenuButton: UIViewRepresentable {
     let onShareSession: () -> Void
     let onSearchSession: () -> Void
     let onToggleSessionAwake: () -> Void
+    let screenAwake: Bool
     let messagesEmpty: Bool
     let hasSession: Bool
     let isForcePulling: Bool
@@ -6102,40 +6095,28 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     let onCopySessionData: () -> Void
     let onSessionAccess: () -> Void
 
-    /// The displayed-state snapshot — the ONLY trigger for a menu rebuild.
-    struct Key: Equatable {
-        let messagesEmpty: Bool
-        let hasSession: Bool
-        let isForcePulling: Bool
-        let iCloudSyncEnabled: Bool
-        let memoryEnabled: Bool
-        let speakEnabled: Bool
-        let showEnhancedCacheToggle: Bool
-        let enhancedCacheEnabled: Bool
-        let showFastModeToggle: Bool
-        let fastModeEnabled: Bool
-        let sessionAccessMode: SessionSystemAccessMode
-    let sessionAccessAvailable: Bool
-    let permissionSessionID: String?
-    }
-
-    private var key: Key {
-        Key(messagesEmpty: messagesEmpty, hasSession: hasSession,
-            isForcePulling: isForcePulling, iCloudSyncEnabled: iCloudSyncEnabled,
-            memoryEnabled: memoryEnabled, speakEnabled: speakEnabled,
-            showEnhancedCacheToggle: showEnhancedCacheToggle,
-            enhancedCacheEnabled: enhancedCacheEnabled,
-            showFastModeToggle: showFastModeToggle,
-            fastModeEnabled: fastModeEnabled,
-            sessionAccessMode: sessionAccessMode,
-            sessionAccessAvailable: sessionAccessAvailable,
-            permissionSessionID: permissionSessionID)
-    }
-
-    final class Coordinator {
-        var lastKey: Key?
+    /// Stable UIKit target; created once with the toolbar button, not per token.
+    @MainActor final class Coordinator: NSObject {
         var parent: ChatTrailingMenuButton
         init(parent: ChatTrailingMenuButton) { self.parent = parent }
+
+        @objc func openMenu(_ button: UIButton) {
+            let sessionID = parent.permissionSessionID
+            let items = parent.menuItems().map { item in
+                let title = item.title
+                let icon = item.icon
+                var snapshot = item
+                snapshot.action = { [weak self] in
+                    guard let self, self.parent.permissionSessionID == sessionID,
+                          let current = self.parent.menuItems().first(where: {
+                              $0.title == title && $0.icon == icon
+                          }), !current.attributes.contains(.disabled) else { return }
+                    current.action()
+                }
+                return snapshot
+            }
+            MinisToolbarMenu.present(from: button, items: items)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -6153,8 +6134,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     /// built with `setImage` carries no UIButtonConfiguration padding, so the
     /// hittable box is roughly the glyph itself.
     ///
-    /// Overriding `point(inside:)` grows only the hit test. Nothing about
-    /// layout, the glass chrome, or the menu anchor changes.
+    /// Overriding `point(inside:)` grows only the hit test. The popover remains anchored to the original bounds.
     final class HitPaddedButton: UIButton {
         static let minimumTouchSize: CGFloat = 44
 
@@ -6168,12 +6148,12 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     func makeUIView(context: Context) -> UIButton {
         let button = HitPaddedButton(type: .system)
         let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-        button.setImage(UIImage(systemName: "ellipsis", withConfiguration: cfg), for: .normal)
+        let glyph: String
+        if #available(iOS 26, *) { glyph = "ellipsis" } else { glyph = "ellipsis.circle" }
+        button.setImage(UIImage(systemName: glyph, withConfiguration: cfg), for: .normal)
         button.tintColor = UIColor(ChatColors.primaryText)
-        button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = AppLocalized("More options")
-        button.menu = Self.buildMenu(key: key, coordinator: context.coordinator)
-        context.coordinator.lastKey = key
+        button.addTarget(context.coordinator, action: #selector(Coordinator.openMenu(_:)), for: .touchUpInside)
         return button
     }
 
@@ -6187,137 +6167,60 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        // Closures capture view state -- refresh them every pass so actions
-        // always see the latest values (excluded from the rebuild decision,
-        // exactly like ChatTrailingMenu's ==).
         context.coordinator.parent = self
-        guard context.coordinator.lastKey != key else { return }
-        context.coordinator.lastKey = key
-        button.menu = Self.buildMenu(key: key, coordinator: context.coordinator)
     }
 
-    private static func buildMenu(key: Key, coordinator: Coordinator) -> UIMenu {
-        var groups: [UIMenuElement] = []
-        groups.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: AppLocalized("Share Conversation"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                coordinator.parent.onShareSession()
-            },
-            UIAction(title: AppLocalized("Search in Conversation"), image: UIImage(systemName: "magnifyingglass")) { _ in
-                coordinator.parent.onSearchSession()
-            },
-            UIAction(title: AppLocalized("Keep Screen Awake"), image: UIImage(systemName: "sun.max")) { _ in
-                coordinator.parent.onToggleSessionAwake()
-            }
-        ]))
-
-        groups.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: AppLocalized("New Chat"),
-                     image: UIImage(systemName: "square.and.pencil")) { _ in coordinator.parent.onNewChat() },
-        ]))
-
-        // [T-chat-menu-compact-entry] Compact sits ABOVE Clear Chat in its own
-        // group with the destructive clear; the iCloud actions moved to a
-        // separate inline group so a divider lands between Clear Chat and the
-        // sync rows (user-requested layout).
-        groups.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: AppLocalized("Compact Messages"),
-                     image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
-                     attributes: key.messagesEmpty ? [.disabled] : []) { _ in coordinator.parent.onCompact() },
-            UIAction(title: AppLocalized("Clear Chat"),
-                     image: UIImage(systemName: "trash"),
-                     attributes: key.messagesEmpty ? [.destructive, .disabled] : [.destructive]) { _ in coordinator.parent.onClearChat() },
-        ]))
-
-        // Same gate as before: iOS 17+ (v2 sync engine) AND the user's
-        // iCloud Sync toggle on.
-        if #available(iOS 17.0, *), key.iCloudSyncEnabled {
-            let disabled: UIMenuElement.Attributes = (!key.hasSession || key.isForcePulling) ? [.disabled] : []
-            groups.append(UIMenu(options: .displayInline, children: [
-                UIAction(title: AppLocalized("Force iCloud Sync"),
-                         image: UIImage(systemName: "icloud.and.arrow.up"),
-                         attributes: disabled) { _ in coordinator.parent.onForceSync() },
-                UIAction(title: AppLocalized("Force Pull Messages"),
-                         image: UIImage(systemName: "icloud.and.arrow.down"),
-                         attributes: disabled) { _ in coordinator.parent.onForcePull() },
-            ]))
-        }
-
-        groups.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: AppLocalized("Open Terminal"),
-                     image: UIImage(systemName: "terminal")) { _ in coordinator.parent.onOpenTerminal() },
-            UIAction(title: "编译器",
-                     image: UIImage(systemName: "hammer")) { _ in coordinator.parent.onOpenCompiler() },
-            UIAction(title: AppLocalized("Open Browser"),
-                     image: UIImage(systemName: "globe")) { _ in coordinator.parent.onOpenBrowser() },
-            UIAction(title: AppLocalized("Browse Chat Files"),
-                     image: UIImage(systemName: "folder")) { _ in coordinator.parent.onBrowseFiles() },
-        ]))
-
-        var sessionGroup: [UIMenuElement] = [
-            UIAction(title: AppLocalized("Skills in Session"),
-                     image: UIImage(systemName: "puzzlepiece.extension")) { _ in coordinator.parent.onSkills() },
-            UIAction(title: AppLocalized("MCPs in Session"),
-                     image: UIImage(systemName: "wrench.and.screwdriver")) { _ in coordinator.parent.onMCPs() },
+    private func menuItems() -> [MinisToolbarMenuItem] {
+        var items = [
+            MinisToolbarMenuItem(title: AppLocalized("Share Conversation"), icon: "square.and.arrow.up", action: onShareSession),
+            MinisToolbarMenuItem(title: AppLocalized("Search in Conversation"), icon: "magnifyingglass", action: onSearchSession),
+            MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: screenAwake, action: onToggleSessionAwake),
+            MinisToolbarMenuItem(title: AppLocalized("New Chat"), icon: "square.and.pencil", action: onNewChat),
+            MinisToolbarMenuItem(title: AppLocalized("Compact Messages"), icon: "arrow.down.right.and.arrow.up.left",
+                                 attributes: messagesEmpty ? [.disabled] : [], action: onCompact),
+            MinisToolbarMenuItem(title: AppLocalized("Clear Chat"), icon: "trash",
+                                 attributes: messagesEmpty ? [.destructive, .disabled] : [.destructive], action: onClearChat)
         ]
-        if key.memoryEnabled {
-            sessionGroup.append(UIAction(title: AppLocalized("Memories in Session"),
-                                         image: UIImage(systemName: "brain.head.profile")) { _ in coordinator.parent.onMemories() })
+        if #available(iOS 17.0, *), iCloudSyncEnabled {
+            let disabled: UIMenuElement.Attributes = (!hasSession || isForcePulling) ? [.disabled] : []
+            items.append(MinisToolbarMenuItem(title: AppLocalized("Force iCloud Sync"), icon: "icloud.and.arrow.up",
+                                              attributes: disabled, action: onForceSync))
+            items.append(MinisToolbarMenuItem(title: AppLocalized("Force Pull Messages"), icon: "icloud.and.arrow.down",
+                                              attributes: disabled, action: onForcePull))
         }
-        sessionGroup.append(UIAction(title: AppLocalized("Speak Responses"),
-                                     image: UIImage(systemName: "speaker.wave.2"),
-                                     state: key.speakEnabled ? .on : .off) { _ in
-            coordinator.parent.setSpeakEnabled(!key.speakEnabled)
+        items += [
+            MinisToolbarMenuItem(title: AppLocalized("Open Terminal"), icon: "terminal", action: onOpenTerminal),
+            MinisToolbarMenuItem(title: "编译器", icon: "hammer", action: onOpenCompiler),
+            MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe", action: onOpenBrowser),
+            MinisToolbarMenuItem(title: AppLocalized("Browse Chat Files"), icon: "folder", action: onBrowseFiles),
+            MinisToolbarMenuItem(title: AppLocalized("Skills in Session"), icon: "puzzlepiece.extension", action: onSkills),
+            MinisToolbarMenuItem(title: AppLocalized("MCPs in Session"), icon: "wrench.and.screwdriver", action: onMCPs)
+        ]
+        if memoryEnabled {
+            items.append(MinisToolbarMenuItem(title: AppLocalized("Memories in Session"), icon: "brain.head.profile", action: onMemories))
+        }
+        items.append(MinisToolbarMenuItem(title: AppLocalized("Speak Responses"), icon: "speaker.wave.2", checked: speakEnabled) {
+            setSpeakEnabled(!speakEnabled)
         })
-        sessionGroup.append(UIAction(title: "本会话权限：\(key.sessionAccessMode.title)",
-                                     image: UIImage(systemName: key.sessionAccessMode.icon),
-                                     attributes: key.sessionAccessAvailable ? [] : [.disabled]) { _ in
-            coordinator.parent.onSessionAccess()
-        })
-        groups.append(UIMenu(options: .displayInline, children: sessionGroup))
-
-        // [T-codex-fast-mode-menu-group] Model-control toggles (they shape how
-        // the MODEL is invoked, unlike the session-scoped rows above) live in
-        // their own inline group so dividers separate them on both sides.
-        var modelControlGroup: [UIMenuElement] = []
-        if key.showEnhancedCacheToggle {
-            modelControlGroup.append(UIAction(title: AppLocalized("Enhanced Cache"),
-                                              image: UIImage(systemName: "clock.arrow.circlepath"),
-                                              state: key.enhancedCacheEnabled ? .on : .off) { _ in
-                coordinator.parent.setEnhancedCache(!key.enhancedCacheEnabled)
+        items.append(MinisToolbarMenuItem(title: "本会话权限：\(sessionAccessMode.title)", icon: sessionAccessMode.icon,
+                                          attributes: sessionAccessAvailable ? [] : [.disabled], action: onSessionAccess))
+        if showEnhancedCacheToggle {
+            items.append(MinisToolbarMenuItem(title: AppLocalized("Enhanced Cache"), icon: "clock.arrow.circlepath", checked: enhancedCacheEnabled) {
+                setEnhancedCache(!enhancedCacheEnabled)
             })
         }
-        // [T-codex-fast-mode] Only for Codex OAuth models. Injects
-        // service_tier=priority (the wire value codex_cli_rs sends for its
-        // Fast mode) into Codex requests while enabled; 2x credit burn.
-        if key.showFastModeToggle {
-            modelControlGroup.append(UIAction(title: AppLocalized("Enable Fast Mode"),
-                                              image: UIImage(systemName: "bolt.fill"),
-                                              state: key.fastModeEnabled ? .on : .off) { _ in
-                coordinator.parent.setFastMode(!key.fastModeEnabled)
+        if showFastModeToggle {
+            items.append(MinisToolbarMenuItem(title: AppLocalized("Enable Fast Mode"), icon: "bolt.fill", checked: fastModeEnabled) {
+                setFastMode(!fastModeEnabled)
             })
         }
-        if !modelControlGroup.isEmpty {
-            groups.append(UIMenu(options: .displayInline, children: modelControlGroup))
-        }
-
-        var tailGroup: [UIMenuElement] = [
-            UIAction(title: AppLocalized("Token Usage"),
-                     image: UIImage(systemName: "number")) { _ in coordinator.parent.onTokenUsage() },
-        ]
+        items.append(MinisToolbarMenuItem(title: AppLocalized("Token Usage"), icon: "number", action: onTokenUsage))
         #if DEBUG
-        tailGroup.append(UIDeferredMenuElement.uncached { completion in
-            let n = LastAPIRequestBody.shared.getAll().count
-            completion([
-                UIAction(title: "Copy Requests (\(n))",
-                         image: UIImage(systemName: "arrow.up.doc")) { _ in coordinator.parent.onCopyRequests() },
-                UIAction(title: "Copy Session Data",
-                         image: UIImage(systemName: "tray.and.arrow.up")) { _ in coordinator.parent.onCopySessionData() },
-            ])
-        })
+        let count = LastAPIRequestBody.shared.getAll().count
+        items.append(MinisToolbarMenuItem(title: "Copy Requests (\(count))", icon: "arrow.up.doc", action: onCopyRequests))
+        items.append(MinisToolbarMenuItem(title: "Copy Session Data", icon: "tray.and.arrow.up", action: onCopySessionData))
         #endif
-        groups.append(UIMenu(options: .displayInline, children: tailGroup))
-
-        return UIMenu(children: groups)
+        return items
     }
 }
 
