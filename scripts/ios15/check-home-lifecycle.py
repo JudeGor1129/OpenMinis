@@ -59,6 +59,12 @@ check('selectionMode: $selectionMode' in member_rows and 'selectedSessions: $sel
       and '@State private var selectionMode = false' in home and 'if selectionMode' in navigation
       and 'Button("Done") { selectionMode = false; selectedSessions.removeAll() }' in home,
       'grouped row opens by default; only explicit Select changes it and Done restores navigation')
+detail = function(legacy, 'private struct LegacyGroupDetailView:')
+selection_toolbar = function(detail, '.toolbar {')
+check(selection_toolbar.index('ToolbarItem(') < selection_toolbar.index('if selectionMode'),
+      'group selection condition stays inside ToolbarItem for iOS 15')
+check('Button("Done") { selectionMode = false; selected.removeAll() }' in selection_toolbar,
+      'group detail Done exits selection and clears selected rows')
 check('memberCount: sessionRows.grouped[folder.id]?.count ?? 0' in home,'collapsed group counts retained')
 badge = legacy.split('private struct LegacySessionActivityBadge:', 1)[1].split('// A two-line list subtitle', 1)[0]
 check('LegacySessionActivitySnapshot' not in home and 'showsActivity: true' in home,
@@ -98,6 +104,26 @@ swift=shutil.which('swiftc')
 if swift is None:
     print('UNAVAILABLE: Swift behavior tests; source checks are NOT runtime evidence.',flush=True)
     raise SystemExit(1 if args.require_swift else 0)
+# #410 passed the shared navigation checks but failed in the full app:
+# ToolbarContentBuilder.buildIf requires iOS 16. Compile the actual group
+# toolbar against iOS 15 before native dependencies, not a hand-copied caller.
+xcrun = shutil.which('xcrun')
+if xcrun is None:
+    if args.require_swift:
+        raise SystemExit('iOS SDK required for extracted group toolbar type-check')
+    print('UNAVAILABLE: xcrun; extracted iOS 15 group toolbar not type-checked.', flush=True)
+else:
+    sdk = subprocess.check_output([xcrun, '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    fixture = ('import SwiftUI\nprivate struct GroupSelectionToolbarCompileProbe: View {\n'
+               '    @State private var selectionMode = false\n'
+               '    @State private var selected: Set<String> = []\n'
+               '    var body: some View { Text("Group")\n' + selection_toolbar + '\n    }\n}\n')
+    with tempfile.TemporaryDirectory(prefix='minis-group-toolbar-') as folder:
+        probe = Path(folder) / 'GroupSelectionToolbarCompileProbe.swift'
+        probe.write_text(fixture)
+        subprocess.run([xcrun, '--sdk', 'iphoneos', 'swiftc', '-typecheck', '-swift-version', '5',
+                        '-target', 'arm64-apple-ios15.0', '-sdk', sdk, str(probe)], check=True, timeout=90)
+    print('PASS: actual group selection toolbar type-checks for arm64 iOS 15.0.', flush=True)
 preview = function(legacy,'private func legacySessionListPreview(')
 store = (ROOT/'src/ios/Agent/Chat/ChatStore.swift').read_text()
 session = function(store,'struct ChatSession:')

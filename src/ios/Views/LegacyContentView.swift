@@ -1138,8 +1138,8 @@ private struct LegacyGroupDetailView: View {
         }
         .navigationTitle(folder.name)
         .toolbar {
-            if selectionMode {
-                ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if selectionMode {
                     Button("Done") { selectionMode = false; selected.removeAll() }
                 }
             }
