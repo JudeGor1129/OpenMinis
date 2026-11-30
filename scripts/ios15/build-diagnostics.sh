@@ -9,10 +9,11 @@ case "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" in
   *) echo 'error: MINIS_MANUAL_SCROLL_DIAGNOSTICS must be 0 or 1' >&2; exit 2 ;;
 esac
 
-# Only manual diagnostic builds may change home interactions. Ordinary Release
-# always retains both features, even if the wrong workflow input is supplied.
-home_mode="${MINIS_HOME_SCROLL_MODE:-baseline}"
+# Production always uses tap actions and keeps the underlying operations.
+# Only manual diagnostic builds may select the old comparison paths.
+home_mode="${MINIS_HOME_SCROLL_MODE:-tap-actions}"
 case "$home_mode" in
+  tap-actions) swift_conditions+=' MINIS_HOME_SCROLL_TAP_ACTIONS' ;;
   baseline) ;;
   no-context|no-feedback|no-interactions)
     [[ "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" == 1 ]] || {

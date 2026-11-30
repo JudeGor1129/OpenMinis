@@ -21,8 +21,33 @@ def function(text, signature):
 home=legacy.split('private struct LegacyContentView: View {',1)[1].split('\nprivate struct ',1)[0]
 observer=app.split('.onChange(of: scenePhase) { newPhase in',1)[1].split('// MARK: - Lifecycle Logging',1)[0]
 queued=observer.index('DispatchQueue.main.async {')
-check(home.count('Label("新建分组", systemImage: "folder.badge.plus")')==1,'one home creation entry, in retained context menu')
-check('.contextMenu' in home and 'creatingGroup = true' in home and '.sheet(isPresented: $creatingGroup' in home,'long-press creation and existing sheet retained')
+check('Button { creatingGroup = true } label:' in home and '.accessibilityLabel(Text("新建分组"))' in home,
+      'new group has a visible standalone tap target')
+check('.buttonStyle(.plain)' in home and '.sheet(isPresented: $creatingGroup' in home,
+      'create control avoids automatic List button routing and reuses the existing sheet')
+check('#if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS' in home,
+      'legacy group context menu exists only in diagnostic comparison builds')
+row = function(legacy, 'private struct LegacySessionRow:')
+navigation = function(row, '@ViewBuilder private var navigationControl:')
+check('NavigationLink {' in navigation and 'else if let onOpen' in navigation and 'if selectionMode' in navigation,
+      'primary row keeps separate navigation, sheet opening and explicit selection paths')
+check('MinisToolbarMenuTrigger(' not in navigation and 'MinisToolbarMenuTrigger(' in row
+      and 'accessibilityTitle: AppLocalized("More")' in row,
+      'row actions use a sibling UIKit tap target, not a nested link-label button')
+chrome = (ROOT/'src/ios/Shared/MinisNavigationContainer.swift').read_text()
+check('contextID: session.id' in row and 'self.contextID == expectedID' in chrome
+      and 'context.coordinator.contextID = contextID' in chrome,
+      'menu action refuses a reused row with a different session identity')
+actions = function(row, 'private var actionItems:')
+for label in ('Export','Edit Title & Category','Regenerate Title','Duplicate Session','Move to Group','Select','Report Content','Delete'):
+    check(f'AppLocalized("{label}")' in actions, 'tap menu retains '+label)
+check('toggleSessionPin(session.id)' in actions and 'session.isPinned ? "Unpin" : "Pin"' in actions,
+      'pin toggle uses the original store action')
+check('attributes: [.destructive]) { confirmingDelete = true }' in actions and '.alert("Delete Conversation?"' in row
+      and 'Button("Cancel", role: .cancel)' in row,
+      'delete action still requires the original confirmation')
+check(actions.count('guard !busy else { return }') == 2 and actions.count('attributes: busy ? [.disabled] : []') == 2,
+      'duplicate and regenerate keep disabled state and recheck busy when invoked')
 check('所有会话都已归入分组；展开分组即可查看。' not in home,'redundant all-filed explanation removed')
 entries = function(legacy,'private struct LegacySessionListEntry:')
 snapshot = function(legacy,'private struct LegacySessionListSnapshot:')
@@ -30,8 +55,10 @@ member_rows = function(home,'ForEach(members) { entry in')
 check('var id: String { session.id }' in entries and 'if let' not in member_rows
       and member_rows.count('LegacySessionRow(') == 1 and 'entry: entry' in member_rows,
       'grouped List has exactly one row per stable session ID')
-check('selectionMode: .constant(false)' in member_rows and 'selectedSessions: .constant([])' in member_rows,
-      'grouped row opens instead of selecting')
+check('selectionMode: $selectionMode' in member_rows and 'selectedSessions: $selectedSessions' in member_rows
+      and '@State private var selectionMode = false' in home and 'if selectionMode' in navigation
+      and 'Button("Done") { selectionMode = false; selectedSessions.removeAll() }' in home,
+      'grouped row opens by default; only explicit Select changes it and Done restores navigation')
 check('memberCount: sessionRows.grouped[folder.id]?.count ?? 0' in home,'collapsed group counts retained')
 badge = legacy.split('private struct LegacySessionActivityBadge:', 1)[1].split('// A two-line list subtitle', 1)[0]
 check('LegacySessionActivitySnapshot' not in home and 'showsActivity: true' in home,

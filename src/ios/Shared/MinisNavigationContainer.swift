@@ -539,6 +539,13 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
         var onNavigationBarHeight: ((CGFloat) -> Void)?
         private weak var item: UINavigationItem?
         private var lastSolid: Bool?
+        private var lastExternalFrost: Bool?
+        private weak var frostSurface: FrostSurface?
+        // One public, app-owned surface per navigation controller. Ownership
+        // transfers to the visible page; a departing page cannot remove it.
+        private final class FrostSurface: UIVisualEffectView {
+            weak var owner: BackdropController?
+        }
         private var lastReportedNavigationBarHeight: CGFloat = -1
         private var refreshQueued = false
         private var attached = false
@@ -558,6 +565,7 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 applyIfAttached()
                 queueAppearanceRefresh()
             } else {
+                removeOwnedFrost()
                 restore()
             }
         }
@@ -574,6 +582,10 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             applyIfAttached()
             queueAppearanceRefresh()
+        }
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            removeOwnedFrost()
         }
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
@@ -601,8 +613,76 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
 
         func detach() {
             attached = false
+            removeOwnedFrost()
             restore()
         }
+        private func removeOwnedFrost() {
+            if let surface = frostSurface, surface.owner === self {
+                surface.owner = nil
+                surface.removeFromSuperview()
+            }
+            frostSurface = nil
+        }
+
+        // All constraints use public UIKit anchors, outside the navigation
+        // bar's implementation. They track status-area and bar height changes
+        // without depending on this zero-sized representable's layout.
+        private func prepareFrost(on nav: UINavigationController, page: UIViewController) -> Bool {
+            guard nav.topViewController === page else {
+                removeOwnedFrost()
+                return false
+            }
+            let bar = nav.navigationBar
+            let host = nav.view!
+            guard viewIfLoaded?.window != nil, bar.superview === host,
+                  !nav.isNavigationBarHidden else {
+                removeOwnedFrost()
+                return false
+            }
+            let surfaces = host.subviews.compactMap { $0 as? FrostSurface }
+            if solid {
+                for surface in surfaces {
+                    surface.owner = nil
+                    surface.removeFromSuperview()
+                }
+                frostSurface = nil
+                return false
+            }
+            let surface: FrostSurface
+            if let existing = surfaces.first {
+                surface = existing
+            } else {
+                surface = FrostSurface(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+                surface.translatesAutoresizingMaskIntoConstraints = false
+                surface.isUserInteractionEnabled = false
+                surface.isAccessibilityElement = false
+                surface.accessibilityElementsHidden = true
+                surface.backgroundColor = .clear
+                host.insertSubview(surface, belowSubview: bar)
+                NSLayoutConstraint.activate([
+                    surface.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                    surface.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                    surface.topAnchor.constraint(equalTo: host.topAnchor),
+                    surface.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+                ])
+            }
+            for extra in surfaces where extra !== surface {
+                extra.owner = nil
+                extra.removeFromSuperview()
+            }
+            surface.owner = self
+            frostSurface = surface
+            surface.alpha = 0.85
+            // A navigation transition may reorder content. Keep only our own
+            // surface immediately behind the bar, never change the bar alpha.
+            if let barIndex = host.subviews.firstIndex(of: bar),
+               let surfaceIndex = host.subviews.firstIndex(of: surface),
+               surfaceIndex != barIndex - 1 {
+                host.insertSubview(surface, belowSubview: bar)
+            }
+            return true
+        }
+
         func restore() {
             if let item = item {
                 for (slot, original, applied) in overrides where item[keyPath: slot] === applied {
@@ -612,6 +692,7 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             overrides.removeAll()
             item = nil
             lastSolid = nil
+            lastExternalFrost = nil
         }
         func applyIfAttached() {
             guard attached, let nav = navigationController else { return }
@@ -619,12 +700,15 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
             while let candidate = owner, !nav.viewControllers.contains(where: { $0 === candidate }) {
                 owner = candidate.parent
             }
-            guard let target = owner?.navigationItem else { return }
-            if item === target, lastSolid == solid, !overrides.isEmpty,
+            guard let page = owner else { return }
+            let target = page.navigationItem
+            let externalFrost = prepareFrost(on: nav, page: page)
+            if item === target, lastSolid == solid, lastExternalFrost == externalFrost, !overrides.isEmpty,
                overrides.allSatisfy({ target[keyPath: $0.0] === $0.2 }) { return }
             restore()
             item = target
             lastSolid = solid
+            lastExternalFrost = externalFrost
             let bar = nav.navigationBar
             let standard = bar.standardAppearance
             let scrollEdge = bar.scrollEdgeAppearance ?? standard
@@ -640,13 +724,11 @@ struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {
                 let original = target[keyPath: slot]
                 let base = original ?? fallback
                 guard let style = base.copy() as? UINavigationBarAppearance else { continue }
-                // Let UIKit own the bar and status-area material from the
-                // first layout. A child effect placed in UIKit's private bar
-                // background can be hidden or replaced during a push.
-                // Only the page item's background changes; text stays opaque.
-                style.backgroundEffect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
-                style.backgroundColor = solid ? .secondarySystemBackground
-                    : UIColor.secondarySystemBackground.withAlphaComponent(0.10)
+                // Only this page's background changes. The public container
+                // surface supplies the tuned frost; use native material only
+                // if that host is unavailable, without double-stacking blur.
+                style.backgroundEffect = solid || externalFrost ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
+                style.backgroundColor = solid ? .secondarySystemBackground : .clear
                 style.backgroundImage = nil
                 style.shadowColor = .clear
                 style.shadowImage = nil
@@ -865,22 +947,43 @@ struct MinisToolbarMenuTrigger: UIViewRepresentable {
     let image: UIImage?
     let accessibilityTitle: String
     var solidBackground: Bool = false
+    /// List rows supply their stable identity; toolbar callers can omit it.
+    var contextID: String? = nil
     let items: () -> [MinisToolbarMenuItem]
 
     @MainActor final class Coordinator: NSObject {
         var items: () -> [MinisToolbarMenuItem]
         var solidBackground: Bool
+        var contextID: String?
         init(items: @escaping () -> [MinisToolbarMenuItem], solidBackground: Bool) {
             self.items = items
             self.solidBackground = solidBackground
         }
 
         @objc func open(_ sender: UIButton) {
-            MinisToolbarMenu.present(from: sender, items: items(), solidBackground: solidBackground)
+            let expectedID = contextID
+            let guardedItems = items().map { item -> MinisToolbarMenuItem in
+                var guarded = item
+                guarded.action = { [weak self] in
+                    guard let self, self.contextID == expectedID else { return }
+                    item.action()
+                }
+                return guarded
+            }
+            MinisToolbarMenu.present(from: sender, items: guardedItems, solidBackground: solidBackground)
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(items: items, solidBackground: solidBackground) }
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator(items: items, solidBackground: solidBackground)
+        coordinator.contextID = contextID
+        return coordinator
+    }
+
+    static func dismantleUIView(_ button: UIButton, coordinator: Coordinator) {
+        coordinator.contextID = nil
+        button.removeTarget(coordinator, action: #selector(Coordinator.open(_:)), for: .touchUpInside)
+    }
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
@@ -891,6 +994,7 @@ struct MinisToolbarMenuTrigger: UIViewRepresentable {
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.items = items
         context.coordinator.solidBackground = solidBackground
+        context.coordinator.contextID = contextID
         button.setImage(image, for: .normal)
         button.accessibilityLabel = accessibilityTitle
     }

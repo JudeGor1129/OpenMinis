@@ -22,7 +22,8 @@ check('PetChatNavigation.shared.route = .init(sessionId: target.id)' in router,'
 check('guard resolutionID == requestID' in router,'late async resolutions cannot overwrite newer taps')
 check('請' not in router and '请先在该分组中开始一个新会话' in router,'empty group has visible guidance')
 start=legacy.index('Label("会话分组"')
-check('.contextMenu' in legacy[start:start+480] and 'creatingGroup = true' in legacy[start:start+480], 'iOS15 home group row gains New Group menu')
+home = legacy.split('private struct LegacyContentView:',1)[1].split('private struct DisclosuredGroupHeader:',1)[0]
+check('Button { creatingGroup = true } label:' in home and '.accessibilityLabel(Text("新建分组"))' in home, 'iOS15 home group row exposes New Group tap control')
 check('LegacyGroupNameSheet(title: "新建分组"' in legacy,'iOS15 existing create sheet reused')
 for name,text in [('legacy',legacy),('modern',modern)]:
     check('.onReceive(petNavigation.$route)' in text,f'{name} subscribes to buffered route')

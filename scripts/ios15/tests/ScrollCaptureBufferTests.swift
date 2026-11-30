@@ -60,7 +60,9 @@ struct ScrollCaptureBufferTests {
         precondition(Set(json.keys) == Set(["formatVersion", "homeInteractionMode", "clock", "maximumDurationMs", "frameCapacity", "intervalCapacity", "badgeEventCapacity", "homeScrollCapacity", "stopReason", "durationMs",
                                          "frames", "intervals", "badgeEvents", "homeScrollSamples", "homeProbeBound", "droppedFrames", "droppedIntervals", "droppedBadgeEvents", "droppedHomeScrollSamples"]))
         precondition(json["formatVersion"] as? Int == 4 && json["stopReason"] as? String == "manual")
-        #if MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+        #if MINIS_HOME_SCROLL_TAP_ACTIONS
+        let expectedMode = "tap-actions"
+        #elseif MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
         let expectedMode = "no-interactions"
         #elseif MINIS_HOME_SCROLL_NO_CONTEXT_MENU
         let expectedMode = "no-context"

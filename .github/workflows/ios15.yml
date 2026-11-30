@@ -35,8 +35,9 @@ on:
       home_scroll_mode:
         description: 'Manual diagnostic branch only: home interaction comparison'
         type: choice
-        default: baseline
+        default: tap-actions
         options:
+          - tap-actions
           - baseline
           - no-context
           - no-feedback
@@ -47,7 +48,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ios15-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'baseline' }}
+  group: ios15-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'tap-actions' }}
   cancel-in-progress: true
 
 jobs:
@@ -117,7 +118,7 @@ jobs:
       ISH_COMMIT: ${{ github.event_name == 'push' && 'e6521d9cfe9cd48f19917fc3b23aea622ba358b4' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
       MINIS_MANUAL_SCROLL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/ios15-ui-scroll-diagnostics' && '1' || '0' }}
-      MINIS_HOME_SCROLL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'baseline' }}
+      MINIS_HOME_SCROLL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'tap-actions' }}
       IOS_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4

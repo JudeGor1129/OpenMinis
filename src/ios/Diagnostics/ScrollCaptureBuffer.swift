@@ -3,7 +3,11 @@ import Foundation
 
 // Fixed compile-time provenance: no session names, IDs or content.
 enum HomeScrollExperiment {
-    #if MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
+    #if MINIS_HOME_SCROLL_TAP_ACTIONS
+    static let mode = "tap-actions"
+    static let binaryMarker = "MinisHomeScrollMode=tap-actions"
+    static let label = "首页点按操作，保留按压效果"
+    #elseif MINIS_HOME_SCROLL_NO_CONTEXT_MENU && MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK
     static let mode = "no-interactions"
     static let binaryMarker = "MinisHomeScrollMode=no-interactions"
     static let label = "首页长按菜单与按压效果关闭"

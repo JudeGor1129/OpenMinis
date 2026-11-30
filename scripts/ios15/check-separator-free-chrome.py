@@ -27,7 +27,9 @@ for row in ('Label("会话分组"', 'onManage: { managingFolder = folder }',
             '.padding(.vertical, 36)'):
     next_lines = '\n'.join(home_list.split(row, 1)[1].splitlines()[:6])
     assert '.listRowSeparator(.hidden)' in next_lines, row
-assert home_list.count('.listRowSeparator(.hidden)') == 7
+assert home_list.count('.listRowSeparator(.hidden)') == 8
+create_row = span(home_list, 'HStack(spacing: 12) {', 'if groupsExpanded {\n                        // Every')
+assert '.accessibilityLabel(Text("新建分组"))' in create_row and '.listRowSeparator(.hidden)' in create_row
 assert '.listSectionSeparator(.hidden)' in home_list
 assert modern.count('.listSectionSeparator(.hidden)') >= 2
 for screen in (home, modern):
@@ -69,11 +71,18 @@ assert 'onClearChat: { showClearChatConfirm = true }' in chat
 assert 'guard !isReadOnly, let sid = vm.sessionId, OpenMinisPrivilegedHelperPackaged() else { return }' in chat
 
 nav = span(chrome, 'struct MinisLegacyBarBackdrop:', '// Only the home Tools')
-assert 'owner?.navigationItem' in nav and 'target[keyPath: slot] = style' in nav
+assert 'let target = page.navigationItem' in nav and 'target[keyPath: slot] = style' in nav
 assert 'item[keyPath: slot] === applied' in nav
 assert 'UIBlurEffect(style: .systemUltraThinMaterial)' in nav
 assert 'style.backgroundColor = solid ? .secondarySystemBackground' in nav
-assert 'withAlphaComponent(0.10)' in nav
+assert 'solid ? .secondarySystemBackground : .clear' in nav
+assert 'surface.alpha = 0.85' in nav and 'surface.backgroundColor = .clear' in nav
+assert 'nav.topViewController === page' in nav and 'surface.owner === self' in nav
+assert 'host.insertSubview(surface, belowSubview: bar)' in nav
+assert 'surface.topAnchor.constraint(equalTo: host.topAnchor)' in nav
+assert 'surface.bottomAnchor.constraint(equalTo: bar.bottomAnchor)' in nav
+assert 'surface.isUserInteractionEnabled = false' in nav and 'surface.accessibilityElementsHidden = true' in nav
+assert 'solid || externalFrost ? nil' in nav
 assert 'customBackdrop' not in nav and 'BarBackground' not in nav
 assert 'isTranslucent =' not in nav
 assert 'queueAppearanceRefresh()' in nav and 'transitionCoordinator?.animate(' in nav

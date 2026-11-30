@@ -21,11 +21,14 @@
 
 ## 首页交互对照
 
-只在手动诊断分支的 workflow_dispatch 中选择 `home_scroll_mode`，默认 `baseline`。构建脚本拒绝在非诊断版本使用实验模式。所有模式沿用同一 Release 优化、iSH/AOJIT 和材质代码，不修改刷新率、列表结构或任务调度。
+当前默认 `home_scroll_mode=tap-actions`：iOS 15 首页不挂载整行长按菜单，分组入口右侧点新建按钮，会话右侧点更多按钮；保留按压反馈、原编辑/导出/移动/选择/删除确认逻辑，普通 Release 同样使用点按入口。旧模式只在手动诊断分支用于对照，构建脚本拒绝在非诊断版本使用关闭功能的实验模式。
+
+#407 baseline 与 #408 no-context 的提交相同（`dda01b8`），用户真机反馈「408不卡顿了，407还是卡」。这强支持首页 contextMenu 挂载相关路径影响该场景，但尚无 UIKit 调用栈，也未分离两处菜单各自贡献；不需继续关闭按压反馈。新点按版本仍需单独验证流畅度和功能。
 
 | 模式 | 首页长按菜单 | 首页自定义按压效果 |
 | --- | --- | --- |
-| `baseline` | 保留 | 保留 |
+| `tap-actions`（默认） | 改为独立点按入口 | 保留 |
+| `baseline`（旧诊断） | 保留 | 保留 |
 | `no-context` | 暂时移除 | 保留 |
 | `no-feedback` | 保留 | 暂时移除 |
 | `no-interactions` | 暂时移除 | 暂时移除 |
@@ -39,5 +42,6 @@
 ## #405 之后的界面验收
 
 - 两个工具菜单继续使用原 `sourceView/sourceRect`、up/down 放置方向和原生 animated present/dismiss；只在菜单专属 surface 裁掉卡片外的箭头/阴影，不移动系统 frame。检查首次展开、关闭、长菜单滚动、旋转和 VoiceOver Escape。
-- iOS 15 首页用明确实色页级 appearance；聊天四种 appearance 用原生超薄材质和轻底色，不向 UIKit 私有背景插入效果层，不写共享 `isTranslucent`。检查冷启动首次进入即生效、右滑取消/完成、再次进入、状态栏区域、明暗和降低透明度/增强对比度；文字按钮不淡化，原消息位置不跳。
+- iOS 15 首页保持实色页级 appearance。会话顶部以图2通透感为目标：公开 `nav.view` 里只放一层 ultraThin `UIVisualEffectView`，alpha=0.85、无白色底色，Auto Layout 覆盖容器顶部到导航栏底部；标题按钮不调 alpha。每个导航控制器共用一份背景，弱 owner，仅 top page 取用，退出/拆卸只移除自己拥有的背景。不可挂载时回退原生超薄材质，降低透明度/增强对比度用实色。没有私有 BarBackground 插入或共享 `isTranslucent` 写入。
+- 需真机检查冷启动首次进入、右滑取消/完成、连续进退、旋转与状态栏覆盖；两张参考图的消息偏移不同，不宣称参数已精确复刻。原内容 underlap/导航高度 spacer 和滚动定位保持不变。
 - 源码守卫及语法解析不代替真实 Swift 类型编译、Release 构建或上述真机验收。

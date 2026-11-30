@@ -175,6 +175,9 @@ private struct LegacyContentView: View {
         NavigationView {
             List {
                 Section {
+                    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS
+                    // The old interaction survives only as an explicit diagnostic
+                    // control. Production never attaches a row context menu.
                     Button {
                         withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
                         if groupsExpanded { reloadFolders() }
@@ -182,12 +185,32 @@ private struct LegacyContentView: View {
                         Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
                     }
                     .listRowSeparator(.hidden)
-                    #if !MINIS_MANUAL_SCROLL_DIAGNOSTICS || !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
+                    #if !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
                     .contextMenu {
                         Button { creatingGroup = true } label: {
                             Label("新建分组", systemImage: "folder.badge.plus")
                         }
                     }
+                    #endif
+                    #else
+                    HStack(spacing: 12) {
+                        Button {
+                            withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
+                            if groupsExpanded { reloadFolders() }
+                        } label: {
+                            Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Button { creatingGroup = true } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("新建分组"))
+                    }
+                    .listRowSeparator(.hidden)
                     #endif
                     if groupsExpanded {
                         // Every interactive element must be its OWN List row.
@@ -219,8 +242,8 @@ private struct LegacyContentView: View {
                                 ForEach(members) { entry in
                                     LegacySessionRow(
                                         entry: entry,
-                                        selectionMode: .constant(false),
-                                        selectedSessions: .constant([]),
+                                        selectionMode: $selectionMode,
+                                        selectedSessions: $selectedSessions,
                                         onChange: reload,
                                         showsActivity: true
                                     )
@@ -765,36 +788,29 @@ private struct LegacySessionRow: View {
 
     @ViewBuilder private var tracedBody: some View {
         Group {
-            if selectionMode {
-                Button {
-                    if selectedSessions.contains(session.id) { selectedSessions.remove(session.id) }
-                    else { selectedSessions.insert(session.id) }
-                } label: {
-                    HStack {
-                        Image(systemName: selectedSessions.contains(session.id) ? "checkmark.circle.fill" : "circle")
-                        rowLabel
-                    }
+            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS
+            navigationControl
+            #if !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
+                .contextMenu {
+                    LegacyScrollTrace.measure(.homeContextMenuBuild) { contextActions }
                 }
-                .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
-            } else if let onOpen {
-                // Sheet-hosted row: hand the push back to the home stack.
-                Button { onOpen(session.id) } label: { rowLabel }
-                    .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
-            } else {
-                NavigationLink {
-                    LegacySessionDestination(sessionID: session.id)
-                } label: { rowLabel }
-            }
-        }
-        #if !MINIS_MANUAL_SCROLL_DIAGNOSTICS || !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
-        .contextMenu {
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-            LegacyScrollTrace.measure(.homeContextMenuBuild) { contextActions }
+            #endif
             #else
-            contextActions
+            HStack(spacing: 8) {
+                navigationControl
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // A sibling UIKit control, never a Button inside a link label.
+                // Touching the row still navigates; only this 44pt target opens
+                // actions. No long-press interaction is attached to the row.
+                MinisToolbarMenuTrigger(
+                    image: UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)),
+                    accessibilityTitle: AppLocalized("More"),
+                    contextID: session.id
+                ) { actionItems }
+                .frame(width: 44, height: 44)
+            }
             #endif
         }
-        #endif
         .sheet(isPresented: $editing) {
             SessionEditSheet(session: session) { title, category in
                 Task { @MainActor in
@@ -812,6 +828,29 @@ private struct LegacySessionRow: View {
         .alert("Operation Failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: { Text(failure ?? "") }
+    }
+
+    @ViewBuilder private var navigationControl: some View {
+        if selectionMode {
+            Button {
+                if selectedSessions.contains(session.id) { selectedSessions.remove(session.id) }
+                else { selectedSessions.insert(session.id) }
+            } label: {
+                HStack {
+                    Image(systemName: selectedSessions.contains(session.id) ? "checkmark.circle.fill" : "circle")
+                    rowLabel
+                }
+            }
+            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+        } else if let onOpen {
+            // Sheet-hosted row returns the push to the home navigation stack.
+            Button { onOpen(session.id) } label: { rowLabel }
+                .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+        } else {
+            NavigationLink {
+                LegacySessionDestination(sessionID: session.id)
+            } label: { rowLabel }
+        }
     }
 
     private var rowLabel: some View {
@@ -850,24 +889,45 @@ private struct LegacySessionRow: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var contextActions: some View {
-        Button {
-            Task { @MainActor in
-                _ = await ChatStore.shared.toggleSessionPin(session.id)
-                onChange()
-            }
-        } label: { Label(session.isPinned ? "Unpin" : "Pin", systemImage: "pin") }
-        Button { exportSession() } label: { Label("Export", systemImage: "square.and.arrow.up") }
-        Button { editing = true } label: { Label("Edit Title & Category", systemImage: "square.and.pencil") }
-        Button { regenerateTitle() } label: { Label("Regenerate Title", systemImage: "arrow.triangle.2.circlepath") }
-            .disabled(busy)
-        Button { duplicateSession() } label: { Label("Duplicate Session", systemImage: "plus.square.on.square") }
-            .disabled(busy)
-        Button { choosingFolder = true } label: { Label("Move to Group", systemImage: "folder") }
-        Button { selectionMode = true; selectedSessions = [session.id] } label: { Label("Select", systemImage: "checkmark.circle") }
-        Button { reportContent() } label: { Label("Report Content", systemImage: "exclamationmark.bubble") }
-        Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete", systemImage: "trash") }
+    private var actionItems: [MinisToolbarMenuItem] {
+        [
+            MinisToolbarMenuItem(title: AppLocalized(session.isPinned ? "Unpin" : "Pin"), icon: "pin") {
+                Task { @MainActor in
+                    _ = await ChatStore.shared.toggleSessionPin(session.id)
+                    onChange()
+                }
+            },
+            MinisToolbarMenuItem(title: AppLocalized("Export"), icon: "square.and.arrow.up") { exportSession() },
+            MinisToolbarMenuItem(title: AppLocalized("Edit Title & Category"), icon: "square.and.pencil") { editing = true },
+            MinisToolbarMenuItem(title: AppLocalized("Regenerate Title"), icon: "arrow.triangle.2.circlepath", attributes: busy ? [.disabled] : []) {
+                guard !busy else { return }
+                regenerateTitle()
+            },
+            MinisToolbarMenuItem(title: AppLocalized("Duplicate Session"), icon: "plus.square.on.square", attributes: busy ? [.disabled] : []) {
+                guard !busy else { return }
+                duplicateSession()
+            },
+            MinisToolbarMenuItem(title: AppLocalized("Move to Group"), icon: "folder") { choosingFolder = true },
+            MinisToolbarMenuItem(title: AppLocalized("Select"), icon: "checkmark.circle") {
+                selectionMode = true
+                selectedSessions = [session.id]
+            },
+            MinisToolbarMenuItem(title: AppLocalized("Report Content"), icon: "exclamationmark.bubble") { reportContent() },
+            MinisToolbarMenuItem(title: AppLocalized("Delete"), icon: "trash", attributes: [.destructive]) { confirmingDelete = true }
+        ]
     }
+
+    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS && !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
+    private var contextActions: some View {
+        ForEach(actionItems.indices, id: \.self) { index in
+            let item = actionItems[index]
+            Button(role: item.attributes.contains(.destructive) ? .destructive : nil) { item.action() } label: {
+                Label { Text(verbatim: item.title) } icon: { Image(systemName: item.icon) }
+            }
+            .disabled(item.attributes.contains(.disabled))
+        }
+    }
+    #endif
 
     private var folderPicker: some View {
         MinisNavigationContainer {
@@ -986,7 +1046,7 @@ private struct LegacyGroupManagerView: View {
     var body: some View {
         List {
             Button { creating = true } label: { Label("新建分组", systemImage: "folder.badge.plus") }
-            if folders.isEmpty { Text("暂无分组，点上方新建。长按会话可选择移动到分组。") }
+            if folders.isEmpty { Text("暂无分组，点上方新建。点会话右侧更多按钮可移动到分组。") }
             ForEach(folders) { folder in
                 NavigationLink(destination: LegacyGroupDetailView(folder: folder)) {
                     Label(folder.name, systemImage: folder.icon ?? "folder")
@@ -1064,14 +1124,12 @@ private struct LegacyGroupDetailView: View {
             Section("组内会话") {
                 if sessions.isEmpty { Text("暂无会话；可以添加已有会话。") }
                 ForEach(sessions) { session in
-                    // selectionMode stays read-only here: the sheet's list is
-                    // not a multi-select surface, and a live binding would
-                    // turn every tap into a checkbox toggle instead of opening
-                    // the chat. `onOpen` hands the push to the home stack.
+                    // Normal taps open the chat on the home stack. Selection
+                    // begins only via the explicit row action and Done exits it.
                     LegacySessionRow(
                         entry: LegacySessionListEntry(session: session),
-                        selectionMode: .constant(false),
-                        selectedSessions: .constant([]),
+                        selectionMode: $selectionMode,
+                        selectedSessions: $selected,
                         onChange: reload,
                         onOpen: onOpenSession
                     )
@@ -1079,6 +1137,13 @@ private struct LegacyGroupDetailView: View {
             }
         }
         .navigationTitle(folder.name)
+        .toolbar {
+            if selectionMode {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Done") { selectionMode = false; selected.removeAll() }
+                }
+            }
+        }
         .onAppear(perform: reload)
         .sheet(isPresented: $configuring, onDismiss: reload) { MinisGroupConfigurationView(folder: folder) }
         .sheet(isPresented: $moving, onDismiss: reload) { LegacyGroupSessionPicker(folderID: folder.id) }
