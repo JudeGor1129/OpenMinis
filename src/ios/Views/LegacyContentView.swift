@@ -257,42 +257,41 @@ private struct LegacyContentView: View {
             .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    if selectionMode {
-                        Button("Done") { selectionMode = false; selectedSessions.removeAll() }
+                    MinisToolbarCapsule {
+                        if selectionMode {
+                            Button("Done") { selectionMode = false; selectedSessions.removeAll() }
+                                .lineLimit(1)
+                        }
+                        Button(action: reload) {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Refresh conversations")
+                        Button { showingSettings = true } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel("Settings")
                     }
-                }
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(action: reload) {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Refresh conversations")
-                }
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { showingSettings = true } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("Settings")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    MinisToolbarMenuTrigger(
-                        image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
-                        accessibilityTitle: AppLocalized("Tools")
-                    ) {
-                        return [
-                            MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },
-                            MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { showingRootfs = true },
-                            MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { showingBrowser = true },
-                            MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { showingBrowserSettings = true },
-                            MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) { keepScreenAwake.toggle() }
-                        ]
+                    MinisToolbarCapsule {
+                        MinisToolbarMenuTrigger(
+                            image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+                            accessibilityTitle: AppLocalized("Tools")
+                        ) {
+                            return [
+                                MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },
+                                MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { showingRootfs = true },
+                                MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { showingBrowser = true },
+                                MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { showingBrowserSettings = true },
+                                MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) { keepScreenAwake.toggle() }
+                            ]
+                        }
+                        .modifier(MinisToolbarCapsuleIconSlot())
+                        Button { startDraft() } label: {
+                            Image(systemName: "square.and.pencil")
+                        }
+                        .accessibilityLabel("New conversation")
                     }
-                    .frame(width: 44, height: 44)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { startDraft() } label: {
-                        Image(systemName: "square.and.pencil")
-                    }
-                    .accessibilityLabel("New conversation")
                 }
             }
             .background(

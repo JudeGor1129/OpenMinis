@@ -270,6 +270,7 @@ struct AIChatView: View {
     @ObservedObject private var fontSettings = FontSettings.shared
     @ObservedObject private var deepLink = DeepLinkCoordinator.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var inputFocused: Bool = false
     @State private var inputHasSelection: Bool = false
     @State private var inputIsScrollable: Bool = false
@@ -836,6 +837,7 @@ struct AIChatView: View {
                                        legacyNavigationBarHeight: $legacyNavigationBarHeight,
                                        frosted: true))
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(horizontalSizeClass == .compact)
         // [T-ios-navbar-toolbar-host] The ENTIRE toolbar now lives inside an
         // equatable-gated host child. Root cause of the mid-streaming "..."
         // menu refresh (4th attempt, this one from instrumentation): with
@@ -858,6 +860,15 @@ struct AIChatView: View {
         .background(
             ChatToolbarHost(key: chatToolbarKey, title: {
                 chatNavPrincipalContent
+            }, leading: {
+                if horizontalSizeClass == .compact {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 17, weight: .semibold))
+                            .modifier(MinisToolbarCircleSurface())
+                    }
+                    .accessibilityLabel(AppLocalized("Back"))
+                }
             }, trailing: {
                 trailingMenu
             })
@@ -2289,9 +2300,9 @@ struct AIChatView: View {
         }
     }
 
-    /// [T-ios-navbar-toolbar-host] Everything the toolbar DISPLAYS (principal
-    /// title + trailing menu), snapshotted as one Equatable key gating the
-    /// whole ToolbarContent rebuild.
+    /// [T-ios-navbar-toolbar-host] Inputs displayed by the principal title,
+    /// compact-width back button and trailing menu, snapshotted as one Equatable
+    /// key gating the whole ToolbarContent rebuild.
     private var chatToolbarKey: ChatToolbarKey {
         ChatToolbarKey(
             navTitle: navTitleKey,
@@ -2308,7 +2319,8 @@ struct AIChatView: View {
             fastModeEnabled: codexFastModeEnabled,
             sessionAccessMode: sessionAccessStore.mode(for: vm.sessionId),
             sessionAccessAvailable: !isReadOnly && vm.sessionId != nil && OpenMinisPrivilegedHelperPackaged(),
-            permissionSessionID: vm.sessionId
+            permissionSessionID: vm.sessionId,
+            showsBackButton: horizontalSizeClass == .compact
         )
     }
 
@@ -5850,6 +5862,7 @@ private struct ChatToolbarKey: Equatable {
     let sessionAccessMode: SessionSystemAccessMode
     let sessionAccessAvailable: Bool
     let permissionSessionID: String?
+    let showsBackButton: Bool
 }
 
 /// [T-ios-navbar-toolbar-host] Zero-footprint host that owns the navigation
@@ -5863,9 +5876,10 @@ private struct ChatToolbarKey: Equatable {
 /// recreated by every parent pass (excluded from ==, same pattern as
 /// EquatableByValue/ChatTrailingMenu) so a key change always renders through
 /// the freshest parent state.
-private struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
+private struct ChatToolbarHost<Title: View, Leading: View, Trailing: View>: View, Equatable {
     let key: ChatToolbarKey
     @ViewBuilder let title: () -> Title
+    @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -5878,6 +5892,7 @@ private struct ChatToolbarHost<Title: View, Trailing: View>: View, Equatable {
             .allowsHitTesting(false)
             .toolbar {
                 ToolbarItem(placement: .principal) { title() }
+                ToolbarItem(placement: .navigationBarLeading) { leading() }
                 ToolbarItem(placement: .navigationBarTrailing) { trailing() }
             }
     }
@@ -6154,17 +6169,13 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     /// padded out to the 44x44pt HIG minimum while its LAYOUT size stays the
     /// bare icon.
     ///
-    /// The two have to differ here. `sizeThatFits` deliberately reports
-    /// `intrinsicContentSize` so the toolbar proposes an icon-sized footprint
-    /// and wraps the button in the same round glass as any other toolbar icon
-    /// — returning anything larger brings back the stretched-capsule
-    /// regression of 2026-07-17. But that leaves a genuinely tiny target: the
-    /// `ellipsis` glyph at 14pt is a very short symbol, and a `.system` button
-    /// built with `setImage` carries no UIButtonConfiguration padding, so the
-    /// hittable box is roughly the glyph itself.
+    /// On iOS 26 the system supplies the toolbar glass. Earlier versions opt
+    /// into an app-owned circular material and report a 44pt layout target,
+    /// rather than stretching that circle across the toolbar proposal.
     ///
-    /// Overriding `point(inside:)` grows only the hit test. The popover remains anchored to the original bounds.
-    final class HitPaddedButton: UIButton {
+    /// The hit test remains at least 44pt on every version. The popover stays
+    /// anchored to the button's actual bounds.
+    final class HitPaddedButton: MinisToolbarCapsuleButton {
         static let minimumTouchSize: CGFloat = 44
 
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -6176,6 +6187,11 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = HitPaddedButton(type: .system)
+        if #available(iOS 26.0, *) {
+            // The system supplies the native toolbar glass on this OS.
+        } else {
+            button.usesToolbarCapsule = true
+        }
         let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         let glyph: String
         if #available(iOS 26, *) { glyph = "ellipsis" } else { glyph = "ellipsis.circle" }

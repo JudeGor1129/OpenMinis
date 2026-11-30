@@ -489,6 +489,143 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
     }
 }
 
+// MARK: - Toolbar capsules (iOS 15–25)
+
+/// One material per group rather than one blur per home icon. iOS 26 keeps its
+/// native toolbar glass so the custom surface never stacks over the system one.
+struct MinisToolbarCapsule<Content: View>: View {
+    private let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            HStack(spacing: 0) { content }
+        } else {
+            HStack(spacing: 0) { content }
+                .buttonStyle(MinisToolbarCapsuleButtonStyle())
+                .foregroundStyle(.primary)
+                .background(MinisToolbarCapsuleBackdrop().padding(4))
+        }
+    }
+}
+
+struct MinisToolbarCapsuleIconSlot: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content }
+        else { content.frame(width: 44, height: 44) }
+    }
+}
+
+struct MinisToolbarCircleSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.frame(width: 44, height: 44)
+        } else {
+            content.frame(width: 44, height: 44)
+                .background(MinisToolbarCapsuleBackdrop().padding(4))
+        }
+    }
+}
+
+private struct MinisToolbarCapsuleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .padding(.horizontal, 4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+    }
+}
+
+private struct MinisToolbarCapsuleBackdrop: UIViewRepresentable {
+    func makeUIView(context: Context) -> MinisToolbarCapsuleMaterialView {
+        MinisToolbarCapsuleMaterialView()
+    }
+    func updateUIView(_ view: MinisToolbarCapsuleMaterialView, context: Context) {
+        view.updateMaterial()
+    }
+}
+
+/// A dynamic, accessibility-aware glass surface for custom toolbar controls.
+final class MinisToolbarCapsuleMaterialView: UIVisualEffectView {
+    override init(effect: UIVisualEffect? = nil) {
+        super.init(effect: effect)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        isOpaque = false
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+        NotificationCenter.default.addObserver(self, selector: #selector(reduceTransparencyChanged(_:)),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        updateMaterial()
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateMaterial()
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateMaterial()
+    }
+    @objc private func reduceTransparencyChanged(_ notification: Notification) {
+        updateMaterial()
+    }
+    func updateMaterial() {
+        let solid = UIAccessibility.isReduceTransparencyEnabled || traitCollection.accessibilityContrast == .high
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if solid {
+            effect = nil
+            backgroundColor = .secondarySystemBackground
+            contentView.backgroundColor = .clear
+        } else {
+            if effect == nil { effect = UIBlurEffect(style: .systemUltraThinMaterial) }
+            backgroundColor = .clear
+            contentView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(dark ? 0.12 : 0.06)
+        }
+        layer.borderWidth = solid ? 1 : 0.65
+        layer.borderColor = UIColor.label.resolvedColor(with: traitCollection)
+            .withAlphaComponent(solid ? 0.5 : (dark ? 0.26 : 0.12)).cgColor
+    }
+}
+
+/// Opt-in so row More anchors retain their existing bare icon and hit target.
+class MinisToolbarCapsuleButton: UIButton {
+    private var capsule: MinisToolbarCapsuleMaterialView?
+    var usesToolbarCapsule = false {
+        didSet {
+            guard usesToolbarCapsule != oldValue else { return }
+            if usesToolbarCapsule {
+                let surface = MinisToolbarCapsuleMaterialView()
+                insertSubview(surface, at: 0)
+                capsule = surface
+            } else {
+                capsule?.removeFromSuperview()
+                capsule = nil
+            }
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
+    }
+    override var intrinsicContentSize: CGSize {
+        usesToolbarCapsule ? CGSize(width: 44, height: 44) : super.intrinsicContentSize
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        capsule?.frame = bounds.insetBy(dx: 4, dy: 4)
+    }
+    override var isHighlighted: Bool {
+        didSet { capsule?.alpha = isHighlighted ? 0.65 : 1 }
+    }
+}
+
 /// iOS 15 has no toolbarBackground. Style the owning page's item only;
 /// never change the shared navigation bar, its delegate, or its buttons.
 struct MinisLegacyBarBackdrop: UIViewControllerRepresentable {

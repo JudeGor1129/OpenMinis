@@ -34,11 +34,32 @@ assert 'Label("会话分组"' in create_row and '.accessibilityLabel(Text("新�
 assert '.listRowSeparator(.hidden)' in create_row
 assert '.listSectionSeparator(.hidden)' in home_list
 assert modern.count('.listSectionSeparator(.hidden)') >= 2
-for screen in (home, modern):
-    tools = span(screen, 'MinisToolbarMenuTrigger(', 'return items' if screen is modern else '.frame(width: 44, height: 44)')
-    assert 'solidBackground: true' not in tools
-    assert 'Divider()' not in tools and all(action in tools for action in (
-        'Shell Terminal', 'Rootfs Management', 'Open Browser', 'Browser Settings', 'Keep Screen Awake'))
+legacy_toolbar = span(home, '.toolbar {', '.background(')
+modern_toolbar = span(modern, 'private var sidebarToolbarContent', 'private func isSessionHighlighted')
+for toolbar in (legacy_toolbar, modern_toolbar):
+    assert toolbar.count('MinisToolbarCapsule {') == 2
+    assert 'MinisToolbarCapsuleIconSlot()' in toolbar
+    assert 'Divider()' not in toolbar
+    for action in ('Shell Terminal', 'Rootfs Management', 'Open Browser', 'Browser Settings', 'Keep Screen Awake'):
+        assert action in toolbar, action
+
+capsules = span(chrome, '// MARK: - Toolbar capsules', '/// iOS 15 has no toolbarBackground')
+assert 'MinisToolbarCapsule<Content: View>' in capsules
+assert 'MinisToolbarCapsuleIconSlot' in capsules and 'MinisToolbarCircleSurface' in capsules
+assert 'UIBlurEffect(style: .systemUltraThinMaterial)' in capsules
+assert 'UIAccessibility.isReduceTransparencyEnabled' in capsules
+assert 'traitCollection.accessibilityContrast == .high' in capsules
+assert 'UIAccessibility.reduceTransparencyStatusDidChangeNotification' in capsules
+assert 'layer.borderWidth' in capsules and 'layer.borderColor' in capsules
+assert 'configuration.isPressed' in capsules
+assert 'usesToolbarCapsule ? CGSize(width: 44, height: 44)' in capsules
+assert 'point(inside point: CGPoint, with event: UIEvent?)' not in capsules
+
+chat_toolbar = span(chat, '.navigationBarBackButtonHidden(horizontalSizeClass == .compact)', '.modifier(MinisSessionPresentationModifier(')
+assert 'chevron.backward' in chat_toolbar and 'MinisToolbarCircleSurface()' in chat_toolbar
+assert 'dismiss()' in chat_toolbar and 'accessibilityLabel(AppLocalized("Back"))' in chat_toolbar
+assert 'showsBackButton: horizontalSizeClass == .compact' in chat
+assert 'ToolbarItem(placement: .navigationBarLeading) { leading() }' in chat
 
 panel = span(chrome, 'private struct MinisToolbarMenuPanel:', 'struct MinisToolbarMenuTrigger:')
 assert 'ScrollView' in panel and 'VStack(spacing: 0)' in panel

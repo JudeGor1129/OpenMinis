@@ -4006,53 +4006,58 @@ struct ModernContentView: View {
             }
         }
         ToolbarItem(placement: .topBarLeading) {
-            if isSelecting {
-                Button("Cancel") {
-                    isSelecting = false
-                    selectedIds.removeAll()
-                }
-            } else {
-                Button {
-                    activeToolSheet = .settings
-                } label: {
-                    Image(systemName: "gear")
-                }
-            }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            if isSelecting {
-                Button(selectedIds.count == sessions.count ? "Deselect All" : "Select All") {
-                    if selectedIds.count == sessions.count {
+            MinisToolbarCapsule {
+                if isSelecting {
+                    Button("Cancel") {
+                        isSelecting = false
                         selectedIds.removeAll()
-                    } else {
-                        selectedIds = Set(sessions.map(\.id))
+                    }
+                    .lineLimit(1)
+                } else {
+                    Button {
+                        activeToolSheet = .settings
+                    } label: {
+                        Image(systemName: "gear")
                     }
                 }
-            } else if hasAlarms {
-                Button {
-                    showAlarmList = true
-                } label: {
-                    Image(systemName: "alarm")
-                        .font(.system(size: 15, weight: .medium))
-                }
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            if !isSelecting {
-                MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools")) {
-                    var items = [
-                        MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showTerminal = true },
-                        MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { activeToolSheet = .rootfsManagement },
-                        MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { activeToolSheet = .browser },
-                        MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { activeToolSheet = .browserManagement }
-                    ]
-                    #if DEBUG
-                    items.append(MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) {
-                        keepScreenAwake.toggle()
-                        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
-                    })
-                    #endif
-                    return items
+            MinisToolbarCapsule {
+                if isSelecting {
+                    Button(selectedIds.count == sessions.count ? "Deselect All" : "Select All") {
+                        if selectedIds.count == sessions.count {
+                            selectedIds.removeAll()
+                        } else {
+                            selectedIds = Set(sessions.map(\.id))
+                        }
+                    }
+                    .lineLimit(1)
+                } else {
+                    if hasAlarms {
+                        Button {
+                            showAlarmList = true
+                        } label: {
+                            Image(systemName: "alarm")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                    MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools")) {
+                        var items = [
+                            MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showTerminal = true },
+                            MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { activeToolSheet = .rootfsManagement },
+                            MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { activeToolSheet = .browser },
+                            MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { activeToolSheet = .browserManagement }
+                        ]
+#if DEBUG
+                        items.append(MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) {
+                            keepScreenAwake.toggle()
+                            UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+                        })
+#endif
+                        return items
+                    }
+                    .modifier(MinisToolbarCapsuleIconSlot())
                 }
             }
         }
