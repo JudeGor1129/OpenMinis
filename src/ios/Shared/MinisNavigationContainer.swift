@@ -762,9 +762,8 @@ struct MinisToolbarMenuItem {
         let accessibleSize = source.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let maximumWidth: CGFloat = accessibleSize ? 288 : 226
         let rowHeight = max(44, UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 44, compatibleWith: source.traitCollection))
-        // Let UIKit animate the panel using its original popover geometry.
-        // The full item stack is requested; UIKit clips only when the screen
-        // cannot fit it, while the SwiftUI ScrollView remains the fallback.
+        // Preserve the requested content dimensions. UIKit constrains them to
+        // the available screen; the SwiftUI ScrollView handles long menus.
         let fullHeight = CGFloat(items.count) * rowHeight + 8
         let height = min(fullHeight, max(1, usableHeight - 96))
         controller.preferredContentSize = CGSize(width: min(maximumWidth, max(1, usableWidth - 24)), height: height)
@@ -773,54 +772,77 @@ struct MinisToolbarMenuItem {
         popover.sourceView = source
         popover.sourceRect = source.bounds
         popover.permittedArrowDirections = [.up, .down]
-        // Keep the native popover's anchor, sizing and animation. Its wrapper
-        // supplies geometry only; MenuHost owns the single visible surface.
+        // Keep native anchoring and present/dismiss; replace its drawing through
+        // the public background class, not by clearing guessed UIKit subviews.
+        popover.popoverBackgroundViewClass = MenuBackdrop.self
         popover.backgroundColor = .clear
         controller.view.accessibilityViewIsModal = true
         presenter.present(controller, animated: true)
     }
 
-    private final class MenuHost: UIViewController, UIPopoverPresentationControllerDelegate {
-        private let content: UIHostingController<MinisToolbarMenuPanel>
+    /// The public background extension point owns the complete visible surface.
+    /// This is a real material background, not the previous empty backdrop.
+    private final class MenuBackdrop: UIPopoverBackgroundView {
         private let backdrop = UIVisualEffectView(effect: nil)
+        private var offset: CGFloat = 0
+        private var direction: UIPopoverArrowDirection = .unknown
 
-        init(panel: MinisToolbarMenuPanel) {
-            content = UIHostingController(rootView: panel)
-            super.init(nibName: nil, bundle: nil)
+        override var arrowOffset: CGFloat {
+            get { offset }
+            set { offset = newValue; setNeedsLayout() }
         }
-        required init?(coder: NSCoder) { return nil }
+        override var arrowDirection: UIPopoverArrowDirection {
+            get { direction }
+            set { direction = newValue; setNeedsLayout() }
+        }
+        override class func arrowBase() -> CGFloat { 0 }
+        override class func arrowHeight() -> CGFloat { 0 }
+        override class func contentViewInsets() -> UIEdgeInsets { .zero }
 
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            view.backgroundColor = .clear
-            view.isOpaque = false
-            view.clipsToBounds = true
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            configure()
+        }
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            configure()
+        }
+
+        private func configure() {
+            backgroundColor = .clear
+            isOpaque = false
             backdrop.layer.cornerRadius = 16
             backdrop.layer.cornerCurve = .continuous
             backdrop.clipsToBounds = true
             backdrop.isUserInteractionEnabled = false
             backdrop.isAccessibilityElement = false
             backdrop.accessibilityElementsHidden = true
-            backdrop.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(backdrop)
-            addChild(content)
-            content.view.backgroundColor = .clear
-            content.view.isOpaque = false
-            content.view.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(content.view)
-            NSLayoutConstraint.activate([
-                backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                backdrop.topAnchor.constraint(equalTo: view.topAnchor),
-                backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-                content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                content.view.topAnchor.constraint(equalTo: view.topAnchor),
-                content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-            content.didMove(toParent: self)
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            backdrop.frame = bounds
+            addSubview(backdrop)
+            clearOwnShadow()
             NotificationCenter.default.addObserver(self, selector: #selector(reduceTransparencyChanged(_:)),
                 name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+            updateMaterial()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // No arrow gutter or content inset: the panel and its content use
+            // one rectangle for both upward and downward presentations.
+            backdrop.frame = bounds
+            clearOwnShadow()
+        }
+
+        private func clearOwnShadow() {
+            // Clear only our own default shadow, never a UIKit ancestor layer.
+            layer.shadowOpacity = 0
+            layer.shadowColor = UIColor.clear.cgColor
+            layer.shadowRadius = 0
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
             updateMaterial()
         }
 
@@ -838,117 +860,45 @@ struct MinisToolbarMenuItem {
         private func updateMaterial() {
             let solid = UIAccessibility.isReduceTransparencyEnabled
                 || traitCollection.accessibilityContrast == .high
-            // Use the blur's native translucency. Lowering an effect view's
-            // alpha can force offscreen composition and lose the live blur.
-            backdrop.effect = solid ? nil : UIBlurEffect(style: .systemThinMaterial)
+            // Use native material translucency, not reduced alpha or a white fill.
+            backdrop.effect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
             backdrop.backgroundColor = solid ? .secondarySystemBackground : .clear
+        }
+
+    }
+
+    private final class MenuHost: UIViewController, UIPopoverPresentationControllerDelegate {
+        private let content: UIHostingController<MinisToolbarMenuPanel>
+
+        init(panel: MinisToolbarMenuPanel) {
+            content = UIHostingController(rootView: panel)
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { return nil }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isOpaque = false
+            view.layer.cornerRadius = 16
+            view.layer.cornerCurve = .continuous
+            view.clipsToBounds = true
+            addChild(content)
+            content.view.backgroundColor = .clear
+            content.view.isOpaque = false
+            content.view.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(content.view)
+            NSLayoutConstraint.activate([
+                content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                content.view.topAnchor.constraint(equalTo: view.topAnchor),
+                content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+            content.didMove(toParent: self)
         }
 
         func adaptivePresentationStyle(for controller: UIPresentationController,
                                        traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            stripSystemPopoverChrome()
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            stripSystemPopoverChrome()
-        }
-
-        @MainActor private final class ChromeState {
-            weak var view: UIView?
-            let backgroundColor: UIColor?
-            let shadowOpacity: Float
-            let effect: UIVisualEffect?
-            let hidDecoration: Bool
-
-            init(_ view: UIView, hideDecoration: Bool) {
-                self.view = view
-                backgroundColor = view.backgroundColor
-                shadowOpacity = view.layer.shadowOpacity
-                effect = (view as? UIVisualEffectView)?.effect
-                hidDecoration = hideDecoration && !view.isHidden
-            }
-
-            func restore() {
-                guard let view else { return }
-                if view.backgroundColor == nil { view.backgroundColor = backgroundColor }
-                if view.layer.shadowOpacity == 0 { view.layer.shadowOpacity = shadowOpacity }
-                if let visual = view as? UIVisualEffectView, visual.effect == nil { visual.effect = effect }
-                if hidDecoration { view.isHidden = false }
-            }
-        }
-        private var clearedChrome: [ObjectIdentifier: ChromeState] = [:]
-        private weak var chromeWrapper: UIView?
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            stripSystemPopoverChrome()
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            restoreSystemDecoration()
-        }
-
-        private func restoreSystemDecoration() {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for state in clearedChrome.values { state.restore() }
-            clearedChrome.removeAll()
-            chromeWrapper = nil
-            CATransaction.commit()
-        }
-
-        // Work only inside this popover's wrapper; never touch the container,
-        // our content/backdrop, or the views for outside-tap dismissal.
-        private func clearSystemDecoration(in candidate: UIView) {
-            guard candidate !== view else { return }
-            let containsMenu = view.isDescendant(of: candidate)
-            if !containsMenu && (candidate is UIControl || candidate is UIScrollView) { return }
-            let hideDecoration = !containsMenu && (candidate is UIImageView || candidate is UIPopoverBackgroundView)
-            let visual = candidate as? UIVisualEffectView
-            if candidate.backgroundColor != nil || candidate.layer.shadowOpacity != 0
-                || visual?.effect != nil || (hideDecoration && !candidate.isHidden) {
-                let key = ObjectIdentifier(candidate)
-                if clearedChrome[key]?.view !== candidate {
-                    clearedChrome[key] = ChromeState(candidate, hideDecoration: hideDecoration)
-                }
-                candidate.backgroundColor = nil
-                candidate.layer.shadowOpacity = 0
-                if visual?.effect != nil { visual?.effect = nil }
-                if hideDecoration { candidate.isHidden = true }
-            }
-            if !hideDecoration {
-                for child in candidate.subviews { clearSystemDecoration(in: child) }
-            }
-        }
-
-        private func stripSystemPopoverChrome() {
-            guard let popover = presentationController as? UIPopoverPresentationController,
-                  let container = popover.containerView,
-                  let root = viewIfLoaded, root.window != nil, !root.bounds.isEmpty else { return }
-            var wrapper = root
-            while let ancestor = wrapper.superview, ancestor !== container {
-                wrapper = ancestor
-            }
-            guard wrapper.superview === container else { return }
-            if chromeWrapper !== wrapper {
-                restoreSystemDecoration()
-                chromeWrapper = wrapper
-            }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            // An ancestor mask can break UIVisualEffectView rendering. Remove
-            // drawings instead, without modifying the popover's geometry.
-            clearSystemDecoration(in: wrapper)
-            for sibling in container.subviews where sibling !== wrapper && sibling is UIPopoverBackgroundView {
-                clearSystemDecoration(in: sibling)
-            }
-            CATransaction.commit()
-        }
     }
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Source contracts only; native separators, material and gestures need device testing."""
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[2] / 'src/ios'
 
@@ -49,20 +50,36 @@ assert not any(fill in panel for fill in ('Material.', '.fill(', 'UIVisualEffect
 presentation = span(chrome, '@MainActor enum MinisToolbarMenu', 'private struct MinisToolbarMenuPanel:')
 assert '.popover' in presentation and 'popover.backgroundColor = .clear' in presentation
 assert 'popover.permittedArrowDirections = [.up, .down]' in presentation
-assert 'popover.popoverBackgroundViewClass' not in presentation
+assert 'popover.popoverBackgroundViewClass = MenuBackdrop.self' in presentation
 assert '!(presented is MenuHost)' in presentation and 'controller.view.accessibilityViewIsModal = true' in presentation
-assert presentation.count('UIVisualEffectView(effect: nil)') == 1 and 'view.addSubview(backdrop)' in presentation
-assert 'content.view.backgroundColor = .clear' in presentation and 'content.didMove(toParent: self)' in presentation
-assert 'backdrop.effect = solid ? nil : UIBlurEffect(style: .systemThinMaterial)' in presentation
+background = span(presentation, 'private final class MenuBackdrop:', 'private final class MenuHost:')
+host = presentation.split('private final class MenuHost:', 1)[1]
+assert presentation.count('UIVisualEffectView(effect: nil)') == 1 and 'addSubview(backdrop)' in background
+assert 'UIVisualEffectView' not in host and 'backdrop' not in host
+assert 'content.view.backgroundColor = .clear' in host and 'content.didMove(toParent: self)' in host
+assert 'backdrop.effect = solid ? nil : UIBlurEffect(style: .systemUltraThinMaterial)' in background
+for metric in ('arrowBase', 'arrowHeight'):
+    assert f'override class func {metric}() -> CGFloat {{ 0 }}' in background
+assert 'override class func contentViewInsets() -> UIEdgeInsets { .zero }' in background
+assert 'set { offset = newValue; setNeedsLayout() }' in background
+assert 'set { direction = newValue; setNeedsLayout() }' in background
+assert 'wantsDefaultContentAppearance' not in presentation  # Deprecated; not a drawing guarantee.
+assert 'backdrop.frame = bounds' in background and 'override func layoutSubviews()' in background
+assert 'clearOwnShadow()' in background
+assert re.search(r'\blayer\.shadowOpacity\s*=\s*0(?:\.0+)?\s*$', background, re.MULTILINE)
+assert re.search(r'\blayer\.shadowRadius\s*=\s*0(?:\.0+)?\s*$', background, re.MULTILINE)
+assert 'layer.shadowColor = UIColor.clear.cgColor' in background
+assert 'backgroundColor = .clear' in background and 'isOpaque = false' in background
+assert 'override func didMoveToWindow()' in background
+assert 'view.layer.cornerRadius = 16' in host and 'view.clipsToBounds = true' in host
 assert 'backdrop.backgroundColor = solid ? .secondarySystemBackground : .clear' in presentation
 assert 'UIAccessibility.isReduceTransparencyEnabled' in presentation and 'traitCollection.accessibilityContrast == .high' in presentation
 assert 'UIAccessibility.reduceTransparencyStatusDidChangeNotification' in presentation
 assert 'backdrop.isUserInteractionEnabled = false' in presentation and 'backdrop.accessibilityElementsHidden = true' in presentation
 assert 'backdrop.layer.cornerRadius = 16' in presentation and 'backdrop.clipsToBounds = true' in presentation
-assert '.alpha =' not in presentation and '.layer.mask =' not in presentation
-for part in ('backdrop', 'content.view'):
-    for edge in ('leading', 'trailing', 'top', 'bottom'):
-        assert f'{part}.{edge}Anchor.constraint(equalTo: view.{edge}Anchor)' in presentation
+assert not re.search(r'(?:\balpha|\blayer\s*\.\s*mask)\s*=', presentation)
+for edge in ('leading', 'trailing', 'top', 'bottom'):
+    assert f'content.view.{edge}Anchor.constraint(equalTo: view.{edge}Anchor)' in host
 assert 'accessibleSize ? 288 : 226' in presentation and 'fullHeight' in presentation
 assert 'CGFloat(items.count) * rowHeight + 8' in presentation and '.padding(.vertical, 4)' in panel
 assert 'solidBackground' not in chrome
@@ -110,12 +127,12 @@ assert 'legacyNavigationBarHeight: $legacyNavigationBarHeight' in chat
 assert '.systemUltraThinMaterial' in nav
 assert 'popover.sourceRect = source.bounds' in presentation
 assert 'popover.sourceView = source' in presentation
-assert 'presentationController as? UIPopoverPresentationController' in presentation
-assert 'wrapper.superview === container' in presentation and 'clearSystemDecoration(in: wrapper)' in presentation
-assert 'guard candidate !== view else { return }' in presentation
-assert 'candidate is UIPopoverBackgroundView' in presentation and 'visual?.effect = nil' in presentation
-assert 'if hideDecoration { candidate.isHidden = true }' in presentation
-assert 'CATransaction.setDisableActions(true)' in presentation and 'restoreSystemDecoration()' in presentation
+presentation_code = '\n'.join(line.split('//', 1)[0] for line in presentation.splitlines())
+assert not re.search(r'\b(?:superview|subviews|containerView)\b', presentation_code)
+assert not any(private_chrome in presentation for private_chrome in (
+    'stripSystemPopoverChrome', 'clearSystemDecoration', 'ChromeState',
+    'restoreSystemDecoration', '.superview', '.subviews', 'containerView',
+    'CATransaction', '.isHidden =', 'as? UIVisualEffectView'))
 assert not any(mutation in presentation for mutation in (
     'permittedArrowDirections = []', 'source.frame =', 'source.bounds =',
     'container.frame =', 'surface.frame =', 'view.transform ='))
@@ -131,4 +148,4 @@ assert '.init(color: ChatColors.background, location: 0.8)' not in input_bar
 assert '.modifier(ComposerSurface())' in input_bar and 'SiriFlowBorder(' in input_bar
 assert 'presenter.present(controller, animated: true)' in presentation
 assert 'controller.dismiss(animated: true)' in presentation
-print('PASS source: native list policy, single frost panel, preserved popover animation, page-scoped nav material and legacy underlap.')
+print('PASS source: native list policy, explicit arrowless frost background, unchanged anchor inputs and present/dismiss calls, page-scoped nav and legacy underlap. Runtime appearance/animation remain unverified.')
