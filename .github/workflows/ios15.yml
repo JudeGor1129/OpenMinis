@@ -15,6 +15,7 @@ on:
       - 'toolchain-build/scripts/verify-toolchain-manifest.py'
       - 'deps/build_rclone_ios.sh'
       - 'deps/build_ish.sh'
+      - 'deps/ish-patches/**'
       - 'deps/prepare_alpine_rootfs.sh'
       - '.github/workflows/ios15.yml'
   workflow_dispatch:
@@ -57,6 +58,7 @@ jobs:
           mkdir -p ci-logs
           xcodebuild -version | tee ci-logs/xcode.txt
           plutil -lint src/ios/Minis.xcodeproj/project.pbxproj
+          python3 scripts/ios15/check-ish-getcpu.py 2>&1 | tee ci-logs/ish-getcpu-contract.txt
           bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
           bash scripts/ios15/check-settings-source.sh 2>&1 | tee ci-logs/settings-source.txt
           bash scripts/ios15/check-group-skills.sh 2>&1 | tee ci-logs/group-skills.txt
@@ -104,8 +106,8 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 120
     env:
-      # Upstream OpenMinis/main submodule pin, explicitly selected for this diagnostic run.
-      ISH_COMMIT: ${{ github.event_name == 'push' && 'e6521d9cfe9cd48f19917fc3b23aea622ba358b4' || inputs.ish_commit }}
+      # Match #418, deps/build_ish.sh, the getcpu overlay, and the AOJIT image lock.
+      ISH_COMMIT: ${{ github.event_name == 'push' && '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
       IOS_DEPLOYMENT_TARGET: '15.0'
     steps:

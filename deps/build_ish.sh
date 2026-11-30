@@ -233,7 +233,10 @@ build_ish() {
     cd "$ISH_DIR"
     actual_pin="$(git rev-parse HEAD)"
     [[ "$actual_pin" == "$ISH_PIN" ]] || log_error "iSH source mismatch: expected $ISH_PIN, found $actual_pin"
-    [[ -z "$(git status --porcelain --untracked-files=no)" ]] || log_error "Pinned iSH sources have local modifications"
+    # Retain the exact pin and reject all source drift except this reviewed,
+    # SHA-256-locked overlay. Re-entry for Simulator/device must be idempotent.
+    python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR"
+    python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR" --check
 
     # Configure meson build
     MESON_BUILDTYPE="release"
