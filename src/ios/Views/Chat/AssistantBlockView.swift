@@ -4,9 +4,6 @@ import Combine
 // MARK: - Assistant Block View (individual block — isolated invalidation)
 
 struct AssistantBlockView: View {
-    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-    @Environment(\.legacyTraceChatVisibility) private var traceChatVisibility
-    #endif
     @ObservedObject var block: AssistantBlock
     @ObservedObject var message: ChatMessage
     let isActiveMessage: Bool
@@ -25,11 +22,7 @@ struct AssistantBlockView: View {
     private var isHighlighted: Bool { highlightedBlockId == block.id }
 
     var body: some View {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        LegacyScrollTrace.measure(.assistantBlockBody, visibility: traceChatVisibility) { tracedContent }
-        #else
         tracedContent
-        #endif
     }
 
     @ViewBuilder private var tracedContent: some View {
@@ -278,9 +271,6 @@ struct ToolCapsuleView: View {
     /// Here" long-press menu item while the agent loop is busy — tapping it
     /// mid-run would corrupt the in-flight processing state.
     @EnvironmentObject private var vm: AIChatViewModel
-    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-    @Environment(\.legacyTraceChatVisibility) private var traceChatVisibility
-    #endif
 
     /// [T-ios-memory-write-revoke] Whether this block is a `memory_write` that
     /// carries input args at all — the cheap check that decides whether the Undo
@@ -305,10 +295,6 @@ struct ToolCapsuleView: View {
 
     /// Display text: prefer LLM-generated toolSummary, fall back to toolDescription.
     private var displayText: String {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        let scrollTrace = LegacyScrollTrace.begin(.toolCapsuleLabel, visibility: traceChatVisibility)
-        defer { LegacyScrollTrace.end(scrollTrace) }
-        #endif
         // [T-subagent-control-capsule] A control call describes itself from the
         // action it performed ("Resumed 2 sub agent(s)"), which is the whole
         // point of the row. Its `tool_title` names the RUN it acted on, so
@@ -409,11 +395,7 @@ struct ToolCapsuleView: View {
     }
 
     var body: some View {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        LegacyScrollTrace.measure(.toolCapsuleBody, visibility: traceChatVisibility) { tracedContent }
-        #else
         tracedContent
-        #endif
     }
 
     @ViewBuilder private var tracedContent: some View {

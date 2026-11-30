@@ -51,11 +51,7 @@ private struct LegacySessionActivityBadge: View {
     }
 
     var body: some View {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        LegacyScrollTrace.measure(.homeActivityBadgeBody) { tracedContent }
-        #else
         tracedContent
-        #endif
     }
 
     @ViewBuilder private var tracedContent: some View {
@@ -69,17 +65,6 @@ private struct LegacySessionActivityBadge: View {
         .frame(width: 36, height: 36)
         .allowsHitTesting(false)
         .onReceive(updates) { next in
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-            if status != next {
-                let rawValue: Int32
-                switch next {
-                case .idle: rawValue = 0
-                case .active: rawValue = 1
-                case .suspended: rawValue = 2
-                }
-                LegacyScrollTrace.badgeChanged(to: rawValue)
-            }
-            #endif
             if status != next { status = next }
         }
     }
@@ -160,9 +145,6 @@ private struct LegacyContentView: View {
     @State private var selectionMode = false
     @State private var showingSettings = false
     @State private var showingTerminal = false
-    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-    @State private var showingScrollDiagnostics = false
-    #endif
     @State private var showingRootfs = false
     @State private var showingBrowser = false
     @State private var showingBrowserSettings = false
@@ -175,24 +157,6 @@ private struct LegacyContentView: View {
         NavigationView {
             List {
                 Section {
-                    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS
-                    // The old interaction survives only as an explicit diagnostic
-                    // control. Production never attaches a row context menu.
-                    Button {
-                        withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
-                        if groupsExpanded { reloadFolders() }
-                    } label: {
-                        Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
-                    }
-                    .listRowSeparator(.hidden)
-                    #if !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
-                    .contextMenu {
-                        Button { creatingGroup = true } label: {
-                            Label("新建分组", systemImage: "folder.badge.plus")
-                        }
-                    }
-                    #endif
-                    #else
                     HStack(spacing: 12) {
                         Button {
                             withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
@@ -211,7 +175,6 @@ private struct LegacyContentView: View {
                         .accessibilityLabel(Text("新建分组"))
                     }
                     .listRowSeparator(.hidden)
-                    #endif
                     if groupsExpanded {
                         // Every interactive element must be its OWN List row.
                         // A single row holding a VStack of buttons + links lets
@@ -291,21 +254,6 @@ private struct LegacyContentView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-            .background {
-                LegacyHomeScrollProbe(taskState: {
-                    let active = SessionActivityTracker.shared.activeSessions.count
-                    let running = SessionConcurrencyManager.shared.runningSessions.count
-                    let suspended = SessionConcurrencyManager.shared.suspendedSessions.count
-                    return HomeTaskState(taskRunning: active > 0,
-                                         activeTaskCount: Int32(active),
-                                         runningSlotCount: Int32(running),
-                                         suspendedTaskCount: Int32(suspended))
-                })
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            #endif
             .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -328,20 +276,15 @@ private struct LegacyContentView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     MinisToolbarMenuTrigger(
                         image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
-                        accessibilityTitle: AppLocalized("Tools"),
-                        solidBackground: true
+                        accessibilityTitle: AppLocalized("Tools")
                     ) {
-                        var items = [
+                        return [
                             MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },
                             MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { showingRootfs = true },
                             MinisToolbarMenuItem(title: AppLocalized("Open Browser"), icon: "globe") { showingBrowser = true },
                             MinisToolbarMenuItem(title: AppLocalized("Browser Settings"), icon: "gearshape") { showingBrowserSettings = true },
                             MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: keepScreenAwake) { keepScreenAwake.toggle() }
                         ]
-                        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-                        items.append(MinisToolbarMenuItem(title: "滑动诊断", icon: "waveform.path.ecg") { showingScrollDiagnostics = true })
-                        #endif
-                        return items
                     }
                     .frame(width: 44, height: 44)
                 }
@@ -437,9 +380,6 @@ private struct LegacyContentView: View {
                     }
                 }
             }
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-            .sheet(isPresented: $showingScrollDiagnostics) { ManualScrollDiagnosticsView() }
-            #endif
             .fullScreenCover(isPresented: $showingTerminal) {
                 MinisNavigationContainer { ISHTerminalView(showCloseButton: true) }
             }
@@ -534,10 +474,6 @@ private struct LegacyContentView: View {
             async let loadedSessions = ChatStore.shared.listSessions()
             async let loadedFolders = ChatStore.shared.listFolders()
             let (allSessions, loadedFoldersValue) = await (loadedSessions, loadedFolders)
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-            let scrollTrace = LegacyScrollTrace.begin(.homeSnapshotApply)
-            defer { LegacyScrollTrace.end(scrollTrace) }
-            #endif
             let nextRows = LegacySessionListSnapshot(sessions: allSessions)
             if sessionRows != nextRows { sessionRows = nextRows }
             if folders != loadedFoldersValue { folders = loadedFoldersValue }
@@ -607,13 +543,13 @@ private struct DisclosuredGroupHeader: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+            .buttonStyle(MinisPressFeedbackStyle())
             // Sibling of the toggle, not inside its label: a Button nested in
             // another Button's label swallows the inner tap.
             Button(action: onManage) {
                 Image(systemName: "ellipsis.circle")
             }
-            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+            .buttonStyle(MinisPressFeedbackStyle())
         }
     }
 }
@@ -779,23 +715,11 @@ private struct LegacySessionRow: View {
     }
 
     var body: some View {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        LegacyScrollTrace.measure(.homeRowBody) { tracedBody }
-        #else
         tracedBody
-        #endif
     }
 
     @ViewBuilder private var tracedBody: some View {
         Group {
-            #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS
-            navigationControl
-            #if !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
-                .contextMenu {
-                    LegacyScrollTrace.measure(.homeContextMenuBuild) { contextActions }
-                }
-            #endif
-            #else
             HStack(spacing: 8) {
                 navigationControl
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -809,7 +733,6 @@ private struct LegacySessionRow: View {
                 ) { actionItems }
                 .frame(width: 44, height: 44)
             }
-            #endif
         }
         .sheet(isPresented: $editing) {
             SessionEditSheet(session: session) { title, category in
@@ -841,11 +764,11 @@ private struct LegacySessionRow: View {
                     rowLabel
                 }
             }
-            .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+            .buttonStyle(MinisPressFeedbackStyle())
         } else if let onOpen {
             // Sheet-hosted row returns the push to the home navigation stack.
             Button { onOpen(session.id) } label: { rowLabel }
-                .buttonStyle(MinisPressFeedbackStyle(homeScrollTarget: true))
+                .buttonStyle(MinisPressFeedbackStyle())
         } else {
             NavigationLink {
                 LegacySessionDestination(sessionID: session.id)
@@ -854,10 +777,6 @@ private struct LegacySessionRow: View {
     }
 
     private var rowLabel: some View {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        let scrollTrace = LegacyScrollTrace.begin(.homeRowLabel)
-        defer { LegacyScrollTrace.end(scrollTrace) }
-        #endif
         return HStack(spacing: 10) {
             let icon = categoryIcon
             Image(systemName: icon.systemName)
@@ -917,17 +836,6 @@ private struct LegacySessionRow: View {
         ]
     }
 
-    #if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS && !MINIS_HOME_SCROLL_NO_CONTEXT_MENU
-    private var contextActions: some View {
-        ForEach(actionItems.indices, id: \.self) { index in
-            let item = actionItems[index]
-            Button(role: item.attributes.contains(.destructive) ? .destructive : nil) { item.action() } label: {
-                Label { Text(verbatim: item.title) } icon: { Image(systemName: item.icon) }
-            }
-            .disabled(item.attributes.contains(.disabled))
-        }
-    }
-    #endif
 
     private var folderPicker: some View {
         MinisNavigationContainer {

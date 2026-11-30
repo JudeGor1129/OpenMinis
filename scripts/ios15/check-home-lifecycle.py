@@ -25,8 +25,7 @@ check('Button { creatingGroup = true } label:' in home and '.accessibilityLabel(
       'new group has a visible standalone tap target')
 check('.buttonStyle(.plain)' in home and '.sheet(isPresented: $creatingGroup' in home,
       'create control avoids automatic List button routing and reuses the existing sheet')
-check('#if MINIS_MANUAL_SCROLL_DIAGNOSTICS && !MINIS_HOME_SCROLL_TAP_ACTIONS' in home,
-      'legacy group context menu exists only in diagnostic comparison builds')
+check('.contextMenu' not in legacy, 'iOS 15 home keeps tap actions without row context menu recognizers')
 row = function(legacy, 'private struct LegacySessionRow:')
 navigation = function(row, '@ViewBuilder private var navigationControl:')
 check('NavigationLink {' in navigation and 'else if let onOpen' in navigation and 'if selectionMode' in navigation,

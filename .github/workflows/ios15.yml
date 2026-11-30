@@ -32,23 +32,13 @@ on:
         type: boolean
         default: false
         required: false
-      home_scroll_mode:
-        description: 'Manual diagnostic branch only: home interaction comparison'
-        type: choice
-        default: tap-actions
-        options:
-          - tap-actions
-          - baseline
-          - no-context
-          - no-feedback
-          - no-interactions
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: ios15-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'tap-actions' }}
+  group: ios15-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -117,8 +107,6 @@ jobs:
       # Upstream OpenMinis/main submodule pin, explicitly selected for this diagnostic run.
       ISH_COMMIT: ${{ github.event_name == 'push' && 'e6521d9cfe9cd48f19917fc3b23aea622ba358b4' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
-      MINIS_MANUAL_SCROLL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/ios15-ui-scroll-diagnostics' && '1' || '0' }}
-      MINIS_HOME_SCROLL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.home_scroll_mode || 'tap-actions' }}
       IOS_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
@@ -221,7 +209,7 @@ jobs:
       - name: Upload TrollStore test IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.MINIS_MANUAL_SCROLL_DIAGNOSTICS == '1' && format('Minis-iOS15-TrollStore-ManualScrollDiagnostics-{0}', env.MINIS_HOME_SCROLL_MODE) || 'Minis-iOS15-TrollStore' }}-${{ github.run_number }}
+          name: Minis-iOS15-TrollStore-${{ github.run_number }}
           path: build/ios15/artifacts/
           if-no-files-found: error
           retention-days: 7

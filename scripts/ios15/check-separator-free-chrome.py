@@ -22,18 +22,20 @@ assert app.count('UITableView.appearance().separatorStyle = .none') == 1
 assert 'UITableView.appearance().separatorColor = .clear' in app
 assert 'UINavigationBar.appearance()' not in app
 home_list = span(home, 'private struct LegacyContentView:', '.listStyle(PlainListStyle())')
-for row in ('Label("会话分组"', 'onManage: { managingFolder = folder }',
+for row in ('onManage: { managingFolder = folder }',
             'Label("开始新会话"', 'Text("组内暂无会话")', 'showsActivity: true',
             '.padding(.vertical, 36)'):
     next_lines = '\n'.join(home_list.split(row, 1)[1].splitlines()[:6])
     assert '.listRowSeparator(.hidden)' in next_lines, row
-assert home_list.count('.listRowSeparator(.hidden)') == 8
+assert home_list.count('.listRowSeparator(.hidden)') == 7
 create_row = span(home_list, 'HStack(spacing: 12) {', 'if groupsExpanded {\n                        // Every')
-assert '.accessibilityLabel(Text("新建分组"))' in create_row and '.listRowSeparator(.hidden)' in create_row
+assert 'Label("会话分组"' in create_row and '.accessibilityLabel(Text("新建分组"))' in create_row
+assert '.listRowSeparator(.hidden)' in create_row
 assert '.listSectionSeparator(.hidden)' in home_list
 assert modern.count('.listSectionSeparator(.hidden)') >= 2
 for screen in (home, modern):
     tools = span(screen, 'MinisToolbarMenuTrigger(', 'return items' if screen is modern else '.frame(width: 44, height: 44)')
+    assert 'solidBackground: true' not in tools
     assert 'Divider()' not in tools and all(action in tools for action in (
         'Shell Terminal', 'Rootfs Management', 'Open Browser', 'Browser Settings', 'Keep Screen Awake'))
 
@@ -41,17 +43,29 @@ panel = span(chrome, 'private struct MinisToolbarMenuPanel:', 'struct MinisToolb
 assert 'ScrollView' in panel and 'VStack(spacing: 0)' in panel
 assert 'Divider()' not in panel and 'List {' not in panel
 assert all(feature in panel for feature in (
-    'Material.regular', 'accessibilityReduceTransparency', 'contrast == .increased',
-    'secondarySystemBackground', 'max(44, rowHeight)', '.destructive',
-    '.disabled(disabled)', '.accessibilityAction(.escape)'))
+    'max(44, rowHeight)', '.destructive', '.disabled(disabled)',
+    '.accessibilityAction(.escape)', '.background(Color.clear)', '.ignoresSafeArea(.container)'))
+assert not any(fill in panel for fill in ('Material.', '.fill(', 'UIVisualEffectView', '.clipShape('))
 presentation = span(chrome, '@MainActor enum MinisToolbarMenu', 'private struct MinisToolbarMenuPanel:')
 assert '.popover' in presentation and 'popover.backgroundColor = .clear' in presentation
 assert 'popover.permittedArrowDirections = [.up, .down]' in presentation
-assert 'solidBackground' in presentation
 assert 'popover.popoverBackgroundViewClass' not in presentation
-assert 'stripSystemPopoverChrome' in presentation
-assert 'controller.view.layer.shadowOpacity = 0' in presentation
+assert '!(presented is MenuHost)' in presentation and 'controller.view.accessibilityViewIsModal = true' in presentation
+assert presentation.count('UIVisualEffectView(effect: nil)') == 1 and 'view.addSubview(backdrop)' in presentation
+assert 'content.view.backgroundColor = .clear' in presentation and 'content.didMove(toParent: self)' in presentation
+assert 'backdrop.effect = solid ? nil : UIBlurEffect(style: .systemThinMaterial)' in presentation
+assert 'backdrop.backgroundColor = solid ? .secondarySystemBackground : .clear' in presentation
+assert 'UIAccessibility.isReduceTransparencyEnabled' in presentation and 'traitCollection.accessibilityContrast == .high' in presentation
+assert 'UIAccessibility.reduceTransparencyStatusDidChangeNotification' in presentation
+assert 'backdrop.isUserInteractionEnabled = false' in presentation and 'backdrop.accessibilityElementsHidden = true' in presentation
+assert 'backdrop.layer.cornerRadius = 16' in presentation and 'backdrop.clipsToBounds = true' in presentation
+assert '.alpha =' not in presentation and '.layer.mask =' not in presentation
+for part in ('backdrop', 'content.view'):
+    for edge in ('leading', 'trailing', 'top', 'bottom'):
+        assert f'{part}.{edge}Anchor.constraint(equalTo: view.{edge}Anchor)' in presentation
 assert 'accessibleSize ? 288 : 226' in presentation and 'fullHeight' in presentation
+assert 'CGFloat(items.count) * rowHeight + 8' in presentation and '.padding(.vertical, 4)' in panel
+assert 'solidBackground' not in chrome
 assert 'controller.dismiss(animated: true)' in presentation and 'let visibleWindow = source?.window' in presentation
 
 menu = span(chat, 'private struct ChatTrailingMenuButton:', '// MARK: - Move To Session Sheet')
@@ -96,10 +110,12 @@ assert 'legacyNavigationBarHeight: $legacyNavigationBarHeight' in chat
 assert '.systemUltraThinMaterial' in nav
 assert 'popover.sourceRect = source.bounds' in presentation
 assert 'popover.sourceView = source' in presentation
-assert 'view.convert(view.bounds, to: surface)' in presentation
-assert 'surface.layer.mask = cardMask' in presentation
-assert 'CATransaction.setDisableActions(true)' in presentation
-assert 'restoreSurfaceMask()' in presentation
+assert 'presentationController as? UIPopoverPresentationController' in presentation
+assert 'wrapper.superview === container' in presentation and 'clearSystemDecoration(in: wrapper)' in presentation
+assert 'guard candidate !== view else { return }' in presentation
+assert 'candidate is UIPopoverBackgroundView' in presentation and 'visual?.effect = nil' in presentation
+assert 'if hideDecoration { candidate.isHidden = true }' in presentation
+assert 'CATransaction.setDisableActions(true)' in presentation and 'restoreSystemDecoration()' in presentation
 assert not any(mutation in presentation for mutation in (
     'permittedArrowDirections = []', 'source.frame =', 'source.bounds =',
     'container.frame =', 'surface.frame =', 'view.transform ='))

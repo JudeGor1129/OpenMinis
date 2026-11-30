@@ -3,29 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 swift_conditions='$(inherited) MINIS_LEGACY_FILE_PROVIDER'
-case "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" in
-  0) ;;
-  1) swift_conditions+=' MINIS_MANUAL_SCROLL_DIAGNOSTICS' ;;
-  *) echo 'error: MINIS_MANUAL_SCROLL_DIAGNOSTICS must be 0 or 1' >&2; exit 2 ;;
-esac
-
-# Production always uses tap actions and keeps the underlying operations.
-# Only manual diagnostic builds may select the old comparison paths.
-home_mode="${MINIS_HOME_SCROLL_MODE:-tap-actions}"
-case "$home_mode" in
-  tap-actions) swift_conditions+=' MINIS_HOME_SCROLL_TAP_ACTIONS' ;;
-  baseline) ;;
-  no-context|no-feedback|no-interactions)
-    [[ "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" == 1 ]] || {
-      echo 'error: home scroll experiments require manual scroll diagnostics' >&2; exit 2;
-    }
-    [[ "$home_mode" != no-context && "$home_mode" != no-interactions ]] || swift_conditions+=' MINIS_HOME_SCROLL_NO_CONTEXT_MENU'
-    [[ "$home_mode" != no-feedback && "$home_mode" != no-interactions ]] || swift_conditions+=' MINIS_HOME_SCROLL_NO_PRESS_FEEDBACK'
-    ;;
-  *) echo 'error: unknown MINIS_HOME_SCROLL_MODE' >&2; exit 2 ;;
-esac
 mkdir -p ci-logs build/ios15
-printf 'Home scroll mode: %s\nSwift conditions: %s\n' "$home_mode" "$swift_conditions" | tee ci-logs/home-scroll-mode.txt
 
 [[ -f deps/ish/meson.build ]] || { echo 'error: missing pinned iSH sources' >&2; exit 1; }
 
@@ -109,9 +87,9 @@ xcodebuild -project src/ios/Minis.xcodeproj \
 APP=build/ios15/DerivedData/Build/Products/Release-iphoneos/Minis.app
 [[ -f "$APP/Minis" ]] || { echo 'error: optimized Release executable missing' >&2; exit 1; }
 [[ ! -e "$APP/Minis.debug.dylib" ]] || { echo 'error: unexpected debug dylib in Release app' >&2; exit 1; }
-# Check the linked selector; a diagnostic name alone is not a valid artifact.
-python3 scripts/ios15/check-scroll-capture.py --binary "$APP/Minis" --enabled "${MINIS_MANUAL_SCROLL_DIAGNOSTICS:-0}" --mode "$home_mode" \
-  | tee ci-logs/manual-scroll-diagnostics.txt
+# Verify the retired sampling code is absent from the linked app.
+python3 scripts/ios15/check-no-scroll-diagnostics.py --binary "$APP/Minis" \
+  | tee ci-logs/retired-scroll-diagnostics-absence.txt
 nm "$APP/Minis" > ci-logs/release-symbols.txt
 [[ -s ci-logs/release-symbols.txt ]] || { echo 'error: cannot inspect Release symbols' >&2; exit 1; }
 app_archs="$(xcrun lipo -archs "$APP/Minis")"

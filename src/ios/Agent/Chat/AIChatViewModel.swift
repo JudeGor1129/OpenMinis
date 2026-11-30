@@ -7894,10 +7894,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @MainActor
     func cacheAttributedString(for block: AssistantBlock) {
         guard !block.content.isEmpty else { return }
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        let scrollTrace = LegacyScrollTrace.begin(.streamFinalAttributedCache)
-        defer { LegacyScrollTrace.end(scrollTrace) }
-        #endif
         // [T-ios-markdown-rerender-burst] Persist the parsed MarkdownContent back
         // onto the block, not just the rendered attributed string. Previously
         // this parsed `MarkdownContent(prepared)` to render the attributed
@@ -8049,10 +8045,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         parsedMarkdown: MarkdownContent?,
         cacheAttributedString shouldCacheAttributedString: Bool
     ) {
-        #if MINIS_MANUAL_SCROLL_DIAGNOSTICS
-        let scrollTrace = LegacyScrollTrace.begin(.streamTextApply)
-        defer { LegacyScrollTrace.end(scrollTrace) }
-        #endif
         let wasEmpty = block.content.isEmpty
         block.content = text
         if let parsedMarkdown {
