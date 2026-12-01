@@ -223,10 +223,17 @@ expect(status().configuration.contains("无效"), "traversal configuration rejec
 try put(config, #"{"GHIDRA_INSTALL_DIR":42}"#)
 expect(status().configuration.contains("无效"), "nonstring path is invalid")
 let outside = fixture.appendingPathComponent("outside")
-try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+// Resolve a real external leaf, not a dangling descendant: Foundation may
+// preserve an unresolved path when its final component does not exist.
+// Valid outside metadata and a launcher make confinement bypass observable.
+try fm.createDirectory(at: outside.appendingPathComponent("Ghidra"), withIntermediateDirectories: true)
+try fm.createDirectory(at: outside.appendingPathComponent("support"), withIntermediateDirectories: true)
+try Data("application.version=98.76.54\n".utf8).write(to: outside.appendingPathComponent("Ghidra/application.properties"))
+try Data("# external fixture, never executed".utf8).write(to: outside.appendingPathComponent("support/analyzeHeadless"))
 try fm.createSymbolicLink(at: dataRoot.appendingPathComponent("link"), withDestinationURL: outside)
 try put(config, #"{"GHIDRA_INSTALL_DIR":"/link"}"#)
 expect(status().ghidra.installation == .unavailable, "native symlink escape rejected")
+expect(status().ghidra.version == nil, "external symlink metadata must not be returned")
 try put(config, configurationText)
 try put(ghidra + "/Ghidra/application.properties", "application.version=12.2 PRIVATE\n")
 expect(status().ghidra.version == nil, "unsafe Ghidra version rejected")
@@ -391,7 +398,15 @@ class SwiftFixtures(unittest.TestCase):
     def test_exact_refresh_lifecycle(self):
         self.compile_and_run(MODEL + "\n" + LIFECYCLE + "\n" + SWIFT_LIFECYCLE.replace("@@MANAGER_REFRESH@@", MANAGER_REFRESH))
 
-    def compile_and_run(self, body):
+    @unittest.skipUnless(shutil.which("swiftc"), "swiftc unavailable: confinement mutation fixture NOT run")
+    def test_swift_model_rejects_confinement_bypass(self):
+        guard = '        guard target.path.hasPrefix(base.path + "/") else { return nil }'
+        self.assertEqual(MODEL.count(guard), 1)
+        bypassed = MODEL.replace(guard, '', 1)
+        self.compile_and_run(bypassed + "\n" + SWIFT_FIXTURE,
+                             expected_failure="native symlink escape rejected")
+
+    def compile_and_run(self, body, expected_failure=None):
         with tempfile.TemporaryDirectory(prefix="minis-re-swift-") as temp:
             source = Path(temp) / "main.swift"
             binary = Path(temp) / "re-status-fixture"
@@ -402,8 +417,13 @@ class SwiftFixtures(unittest.TestCase):
             compiled = subprocess.run([compiler, "-swift-version", "5", str(source), "-o", str(binary)], capture_output=True, text=True, timeout=120)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             tested = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
-            self.assertEqual(tested.returncode, 0, tested.stdout + tested.stderr)
-            print(tested.stdout.strip())
+            if expected_failure is not None:
+                self.assertNotEqual(tested.returncode, 0, "Unsafe model mutation was accepted")
+                self.assertIn(expected_failure, tested.stdout + tested.stderr)
+                print("PASS: confinement bypass mutation rejected by real Swift fixture")
+            else:
+                self.assertEqual(tested.returncode, 0, tested.stdout + tested.stderr)
+                print(tested.stdout.strip())
 
 
 if __name__ == "__main__":
