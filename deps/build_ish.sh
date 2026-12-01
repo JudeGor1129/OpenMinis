@@ -233,10 +233,12 @@ build_ish() {
     cd "$ISH_DIR"
     actual_pin="$(git rev-parse HEAD)"
     [[ "$actual_pin" == "$ISH_PIN" ]] || log_error "iSH source mismatch: expected $ISH_PIN, found $actual_pin"
-    # Retain the exact pin and reject all source drift except this reviewed,
-    # SHA-256-locked overlay. Re-entry for Simulator/device must be idempotent.
-    python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR"
-    python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR" --check
+    # Compose the two SHA-256-locked overlays without relaxing getcpu's
+    # standalone dirty-tree policy. Apply getcpu FIRST, then procfs; validate
+    # every combined target before writes, including Simulator/device re-entry.
+    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage getcpu
+    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage procfs
+    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --check
 
     # Configure meson build
     MESON_BUILDTYPE="release"

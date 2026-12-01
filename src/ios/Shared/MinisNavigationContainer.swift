@@ -494,18 +494,33 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
 /// One material per group rather than one blur per home icon. iOS 26 keeps its
 /// native toolbar glass so the custom surface never stacks over the system one.
 struct MinisToolbarCapsule<Content: View>: View {
+    private let edge: HorizontalEdge
     private let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    init(edge: HorizontalEdge, @ViewBuilder content: () -> Content) {
+        self.edge = edge
+        self.content = content()
+    }
 
     var body: some View {
-        if #available(iOS 26.0, *) {
-            HStack(spacing: 0) { content }
-        } else {
-            HStack(spacing: 0) { content }
-                .buttonStyle(MinisToolbarCapsuleButtonStyle())
-                .foregroundStyle(.primary)
-                .background(MinisToolbarCapsuleBackdrop().padding(4))
+        Group {
+            if #available(iOS 26.0, *) {
+                HStack(spacing: 0) { content }
+            } else {
+                HStack(spacing: 0) { content }
+                    .buttonStyle(MinisToolbarCapsuleButtonStyle())
+                    .background {
+                        // Bring only the material to the outer edge of the
+                        // group. Negative padding on the whole group can shrink
+                        // its toolbar host and clip the outside 44pt target.
+                        MinisToolbarCapsuleBackdrop()
+                            .padding(.vertical, 4)
+                            .padding(edge == .leading ? .trailing : .leading, 4)
+                            .allowsHitTesting(false)
+                    }
+            }
         }
+        .foregroundStyle(Color(UIColor.systemBlue))
+        .tint(Color(UIColor.systemBlue))
     }
 }
 
@@ -516,13 +531,19 @@ struct MinisToolbarCapsuleIconSlot: ViewModifier {
     }
 }
 
+// Keep the whole circle and symbol inside the normal toolbar host. Shift
+// only the artwork by the 4pt we can reclaim from the 44pt touch slot.
 struct MinisToolbarCircleSurface: ViewModifier {
+    let edge: HorizontalEdge
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.frame(width: 44, height: 44)
         } else {
-            content.frame(width: 44, height: 44)
-                .background(MinisToolbarCapsuleBackdrop().padding(4))
+            content.frame(width: 36, height: 36)
+                .background(MinisToolbarCapsuleBackdrop().allowsHitTesting(false))
+                .frame(width: 44, height: 44, alignment: edge == .leading ? .leading : .trailing)
+                .contentShape(Rectangle())
         }
     }
 }
@@ -599,6 +620,7 @@ final class MinisToolbarCapsuleMaterialView: UIVisualEffectView {
 /// Opt-in so row More anchors retain their existing bare icon and hit target.
 class MinisToolbarCapsuleButton: UIButton {
     private var capsule: MinisToolbarCapsuleMaterialView?
+    var capsuleArtworkEdge: HorizontalEdge? { didSet { setNeedsLayout() } }
     var usesToolbarCapsule = false {
         didSet {
             guard usesToolbarCapsule != oldValue else { return }
@@ -617,9 +639,23 @@ class MinisToolbarCapsuleButton: UIButton {
     override var intrinsicContentSize: CGSize {
         usesToolbarCapsule ? CGSize(width: 44, height: 44) : super.intrinsicContentSize
     }
+    private var capsuleArtworkShift: CGFloat {
+        guard usesToolbarCapsule, bounds.width >= 44, let edge = capsuleArtworkEdge else { return 0 }
+        let leftToRight = effectiveUserInterfaceLayoutDirection == .leftToRight
+        let towardLeft = (edge == .leading) == leftToRight
+        return towardLeft ? -4 : 4
+    }
+    override func imageRect(forContentRect contentRect: CGRect) -> CGRect {
+        super.imageRect(forContentRect: contentRect).offsetBy(dx: capsuleArtworkShift, dy: 0)
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
-        capsule?.frame = bounds.insetBy(dx: 4, dy: 4)
+        guard let capsule else { return }
+        capsule.frame = bounds.insetBy(dx: 4, dy: 4).offsetBy(dx: capsuleArtworkShift, dy: 0)
+        // UIButton can lazily insert/reorder its image view during layout.
+        // Keep our material behind all button content, including solid a11y
+        // fallbacks, rather than relying on the insertion index in didSet.
+        sendSubviewToBack(capsule)
     }
     override var isHighlighted: Bool {
         didSet { capsule?.alpha = isHighlighted ? 0.65 : 1 }
@@ -1090,6 +1126,9 @@ private struct MinisToolbarMenuPanel: View {
 struct MinisToolbarMenuTrigger: UIViewRepresentable {
     let image: UIImage?
     let accessibilityTitle: String
+    /// UIKit representables do not use the SwiftUI label foreground style.
+    /// Home supplies system blue explicitly; row callers keep inherited tint.
+    var tintColor: UIColor? = nil
     /// List rows supply their stable identity; toolbar callers can omit it.
     var contextID: String? = nil
     let items: () -> [MinisToolbarMenuItem]
@@ -1136,6 +1175,7 @@ struct MinisToolbarMenuTrigger: UIViewRepresentable {
         context.coordinator.items = items
         context.coordinator.contextID = contextID
         button.setImage(image, for: .normal)
+        if let tintColor { button.tintColor = tintColor }
         button.accessibilityLabel = accessibilityTitle
     }
 

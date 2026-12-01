@@ -53,6 +53,8 @@ struct RootfsManagementView: View {
                 }
             }
 
+            MinisREToolsStatusSection(viewModel: viewModel)
+
             if viewModel.isInstalled {
                 Section("Browse") {
                     Button(action: { showFileBrowser = true }) {
@@ -91,7 +93,7 @@ struct RootfsManagementView: View {
                                 .background(.green, in: Circle())
                         }
                     }
-                    .disabled(viewModel.isProcessing)
+                    .disabled(viewModel.rootfsActionsDisabled)
                 } else {
                     Button(action: { viewModel.showResetConfirmation = true }) {
                         Label {
@@ -104,7 +106,7 @@ struct RootfsManagementView: View {
                                 .background(.orange, in: Circle())
                         }
                     }
-                    .disabled(viewModel.isProcessing)
+                    .disabled(viewModel.rootfsActionsDisabled)
 
                     Button(action: { viewModel.showResetWithBackupConfirmation = true }) {
                         Label {
@@ -117,7 +119,7 @@ struct RootfsManagementView: View {
                                 .background(.indigo, in: Circle())
                         }
                     }
-                    .disabled(viewModel.isProcessing)
+                    .disabled(viewModel.rootfsActionsDisabled)
                 }
 
                 if viewModel.hasBackup {
@@ -132,7 +134,7 @@ struct RootfsManagementView: View {
                                 .background(.teal, in: Circle())
                         }
                     }
-                    .disabled(viewModel.isProcessing || !viewModel.isInstalled)
+                    .disabled(viewModel.rootfsActionsDisabled || !viewModel.isInstalled)
                 }
             }
 
@@ -230,8 +232,12 @@ class RootfsManagementViewModel: ObservableObject {
     @Published var hasBackup = false
     @Published var showResetConfirmation = false
     @Published var showResetWithBackupConfirmation = false
+    @Published private(set) var reToolsStatus: RootfsREToolsStatus?
+    @Published private(set) var isRefreshingRETools = false
+    @Published private(set) var reToolsNotice: String?
 
     private var backupURL: URL?
+    private var pendingREToolsRefresh = false
 
     var rootfsPath: String {
         RootfsManager.shared.rootfsPath.path
@@ -241,8 +247,38 @@ class RootfsManagementViewModel: ObservableObject {
         ByteCountFormatter.string(fromByteCount: rootfsSize, countStyle: .file)
     }
 
+    var rootfsActionsDisabled: Bool {
+        isProcessing || isRefreshingRETools || reToolsStatus?.identity == .probeNeedsRestart
+    }
+
+    func refreshRETools(includeRuntime: Bool) {
+        guard !isProcessing else { return }
+        guard !isRefreshingRETools else {
+            pendingREToolsRefresh = true
+            return
+        }
+        isRefreshingRETools = true
+        reToolsNotice = nil
+        let accepted = RootfsManager.shared.refreshREToolsStatus(includeRuntime: includeRuntime) { [weak self] status in
+            guard let self else { return }
+            self.reToolsStatus = status
+            self.isRefreshingRETools = false
+            if self.pendingREToolsRefresh {
+                self.pendingREToolsRefresh = false
+                // The manager releases the lease after this callback returns.
+                DispatchQueue.main.async { [weak self] in self?.refreshRETools(includeRuntime: false) }
+            }
+        }
+        if !accepted {
+            isRefreshingRETools = false
+            reToolsStatus = nil
+            reToolsNotice = "Rootfs 正在执行其他操作，请稍后刷新。"
+        }
+    }
+
     func refresh() {
         isInstalled = RootfsManager.shared.isInstalled
+        refreshRETools(includeRuntime: false)
 
         if isInstalled {
             DispatchQueue.global(qos: .utility).async {
@@ -259,7 +295,9 @@ class RootfsManagementViewModel: ObservableObject {
     }
 
     func install() {
+        guard !rootfsActionsDisabled else { return }
         isProcessing = true
+        reToolsStatus = nil
         statusMessage = "Installing rootfs..."
         resultMessage = nil
 
@@ -284,7 +322,9 @@ class RootfsManagementViewModel: ObservableObject {
     }
 
     func resetRootfs(keepUserData: Bool) {
+        guard !rootfsActionsDisabled else { return }
         isProcessing = true
+        reToolsStatus = nil
         statusMessage = keepUserData ? "Backing up and resetting..." : "Resetting rootfs..."
         resultMessage = nil
 
@@ -317,12 +357,14 @@ class RootfsManagementViewModel: ObservableObject {
     }
 
     func restoreBackup() {
+        guard !rootfsActionsDisabled else { return }
         guard let backupURL = backupURL else {
             resultMessage = "❌ No backup available"
             return
         }
 
         isProcessing = true
+        reToolsStatus = nil
         statusMessage = "Restoring user data..."
         resultMessage = nil
 
@@ -352,6 +394,128 @@ class RootfsManagementViewModel: ObservableObject {
         RootfsManagementView()
     }
 }
+
+// RE_TOOLS_STATUS_UI_BEGIN
+// Native list rows + progressive disclosure; text conveys state without color.
+private struct MinisREToolsStatusSection: View {
+    @ObservedObject var viewModel: RootfsManagementViewModel
+
+    var body: some View {
+        Section {
+            NavigationLink {
+                MinisREToolsStatusDetail(viewModel: viewModel, isGhidra: false)
+            } label: {
+                toolRow("REA", symbol: "terminal", tool: viewModel.reToolsStatus?.rea)
+            }
+            NavigationLink {
+                MinisREToolsStatusDetail(viewModel: viewModel, isGhidra: true)
+            } label: {
+                toolRow("Ghidra", symbol: "cpu", tool: viewModel.reToolsStatus?.ghidra)
+            }
+            MinisREToolsRefreshButton(viewModel: viewModel)
+            if let notice = viewModel.reToolsNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
+            if let status = viewModel.reToolsStatus {
+                Text("联通：待验证／需重验")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(status.identity.summary)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("逆向分析工具")
+        } footer: {
+            Text("安装文件、清单版本、配置与实际联通分别显示。进入页面只读取清单；刷新仅做轻量初检，不启动 REA、Ghidra/JVM 或运行 doctor。")
+        }
+    }
+
+    private func toolRow(_ name: String, symbol: String, tool: RootfsREToolsStatus.Tool?) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name)
+                Text(tool?.summary ?? "未检测")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let version = tool?.version {
+                    Text("清单版本 \(version)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct MinisREToolsRefreshButton: View {
+    @ObservedObject var viewModel: RootfsManagementViewModel
+
+    var body: some View {
+        Button {
+            viewModel.refreshRETools(includeRuntime: true)
+        } label: {
+            HStack {
+                Label(viewModel.isRefreshingRETools ? "正在刷新轻量状态…" : "刷新 REA / Ghidra 状态", systemImage: "arrow.clockwise")
+                if viewModel.isRefreshingRETools {
+                    Spacer()
+                    ProgressView().accessibilityLabel("正在刷新逆向工具状态")
+                }
+            }
+        }
+        .disabled(viewModel.isRefreshingRETools || viewModel.isProcessing)
+    }
+}
+
+private struct MinisREToolsStatusDetail: View {
+    @ObservedObject var viewModel: RootfsManagementViewModel
+    let isGhidra: Bool
+
+    var body: some View {
+        List {
+            if let status = viewModel.reToolsStatus {
+                let tool = isGhidra ? status.ghidra : status.rea
+                Section("安装与版本") {
+                    Text(tool.summary)
+                    Text(tool.version.map { "清单版本 \($0)（非运行时验证）" } ?? "清单版本未知")
+                        .foregroundStyle(.secondary)
+                    Text(tool.detail).font(.callout).foregroundStyle(.secondary)
+                }
+                Section("配置（只读白名单）") {
+                    Text(status.configuration)
+                    Text(status.javaVersion.map { "JDK 清单版本 \($0)；未启动 JVM。" } ?? "未获得默认配置所指向的 JDK 版本清单；不能据此判断 JVM 是否可用。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section("兼容准备记录") {
+                    Text(status.compatibility).font(.callout).foregroundStyle(.secondary)
+                }
+                Section("联通验证") {
+                    Text("尚未验证／需重验")
+                    Text(status.identity.summary).font(.subheadline)
+                    Text(status.identity.detail).font(.callout).foregroundStyle(.secondary)
+                    Text("实际可用性需在当前 App/runtime、工具版本和配置下验收。更新 IPA 或发现安装文件，都不等于 REA 与 Ghidra 已联通。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section {
+                    HStack {
+                        Text("上次轻量刷新")
+                        Text(status.checkedAt, style: .time).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Section { Text("尚未获得状态，可手动刷新。") }
+            }
+            Section {
+                MinisREToolsRefreshButton(viewModel: viewModel)
+            } footer: {
+                Text("刷新不安装软件、不修改配置、不启动未运行的内核，也不读取 environ 内容。身份初检失败或超时不会被显示成工具未安装。")
+            }
+        }
+        .navigationTitle(isGhidra ? "Ghidra 状态" : "REA 状态")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+// RE_TOOLS_STATUS_UI_END
 
 // Presets use the existing Alpine guest and terminal, never the iOS host.
 private struct MinisEnvironmentPreset: Identifiable {

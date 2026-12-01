@@ -23,3 +23,22 @@ Run `python3 scripts/ios15/check-ish-getcpu.py` from the repository. Tests compi
 Local Linux AArch64 compilation of the real patched `resource.c` and ARM64 syscall table is useful but is **not** an iOS app build or a running iSH-kernel test. Before claiming Ghidra works, build the full iOS15 app, install it only with user authorization, then verify real syscall 168 (including error paths), libc `sched_getcpu()`, JDK25 `java -version` / `javac`, and a real Ghidra headless import/analysis. Check both AOJIT-on and gadget-only paths, and retain the #418 UI regression checks. A running old Minis process cannot gain this host-kernel change from copying files into its rootfs.
 
 Primary source references: the exact pinned iSH repository and Linux v6.12 `kernel/sys.c` `getcpu` implementation (optional unsigned outputs, independent writes, ignored third argument). CPU identity policy is specific to iSH's emulated host environment.
+
+## Pinned procfs identity overlay
+
+The dependency build now uses `apply-procfs.py --stage getcpu`, `--stage procfs`, then `--check`, against the same pinned repository and AOJIT image lock. The combined wrapper derives the unchanged getcpu bytes and validates *all* target bases and working-tree bytes before applying a stage. The standalone getcpu wrapper retains its original dirty-tree policy. Neither wrapper installs an app, modifies a live rootfs, or fabricates process identity for a consumer.
+
+- `/proc/self` follows the calling task's TGID. Paths that traverse procfs bypass the shared path cache, including aliases, relative/symlink traversals and bind mounts; normal paths still cache.
+- `/proc/PID/stat` uses a nonzero monotonic `USER_HZ=100` birth value, unchanged by exec and distinguished across reuse of that PID. Open entries keep their original PID generation. Successful clone publication is verified under the PID lock before returning to the parent; it cannot mark a replacement process ready.
+- `status` shows the target's credentials and thread count. `environ` reads the successful guest exec's real initial environment; each read rechecks target generation, dumpability, credentials and memory. Native offloads do not expose an inherited guest environment as their own. No application check is weakened.
+
+From a separate, clean checkout of the exact iSH pin, apply the three dependency-build stages in order, then run from Minis:
+
+```sh
+python3 scripts/ios15/check-ish-getcpu.py
+python3 scripts/ios15/check-ish-procfs.py --ish-source /path/to/applied/ish
+```
+
+The host suite needs Clang and SQLite development headers; add `--source-include /path/to/sqlite/include` if SQLite headers aren't on the default include path. It compiles pinned ARM64-guest translation units on the host, compares AOJIT offsets, compiles the actual procfs handlers with bounded fixture data and tests the original path-cache counterexample. This is not an iOS build or live kernel test.
+
+Only after installing and launching a build that includes the patched iSH, with the device owner's authorization, run `python3 scripts/ios15/check-ish-procfs.py --runtime` **inside that guest** with Clang and genuine procps available. This verifies the isolated synthetic child and repeated real `ps` scans without printing environment bytes. Then check REA's original process ownership/run-token checks and Ghidra `doctor` end to end. A JVM or headless smoke alone is not REA connectivity; a prior running app cannot gain the kernel fix through an Alpine update.

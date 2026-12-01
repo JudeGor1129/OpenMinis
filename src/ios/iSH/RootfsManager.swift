@@ -18,8 +18,10 @@ class RootfsManager {
     private static let mcpCliLibDir = "/usr/local/lib/minis-mcp-cli"
     private static let mcpCliLibPrefix = "/usr/local/lib/minis-mcp-cli/"
 
-    /// [T-rootfs-reset-terminal-crash] Set once `reset()` deletes the rootfs
-    /// directory from disk. The `ISHKernel` singleton boots exactly once per
+    private let reToolsLifecycle = RootfsREToolsLifecycle()
+
+    /// [T-rootfs-reset-terminal-crash] Set when `reset()` is about to discard
+    /// the mounted rootfs directory (including a possible partial deletion). The `ISHKernel` singleton boots exactly once per
     /// process and irreversibly becomes PID 1 via `become_first_process()`, so
     /// after a reset it is still `isBooted == true` but its fakefs is mounted
     /// against a `data/`/`meta.db` tree that no longer exists on disk. Reusing
@@ -28,7 +30,7 @@ class RootfsManager {
     /// must refuse to start a shell until the app is relaunched — there is no
     /// in-process way to un-boot or re-mount the kernel. Never cleared within a
     /// process lifetime; it is reset naturally on the next cold launch.
-    private(set) var didResetWhileBooted = false
+    var didResetWhileBooted: Bool { reToolsLifecycle.didResetWhileBooted }
 
     private init() {}
 
@@ -53,6 +55,47 @@ class RootfsManager {
         // Check architecture matches
         guard let tag = try? String(contentsOf: archTagPath, encoding: .utf8) else { return false }
         return tag.trimmingCharacters(in: .whitespacesAndNewlines) == currentArch
+    }
+
+    /// Reserve a lease before dispatch. Returns false without starting a read
+    /// when another refresh or a rootfs mutation already owns the lease.
+    func refreshREToolsStatus(
+        includeRuntime: Bool, completion: @escaping (RootfsREToolsStatus) -> Void
+    ) -> Bool {
+        reToolsLifecycle.refresh(read: { self.reToolsStatus(includeRuntime: includeRuntime) }, publish: completion)
+    }
+
+    /// Runs only under the refresh lease, off the main queue. Never boots the
+    /// guest, launches REA/JVM, or treats files as proof of connectivity.
+    private func reToolsStatus(includeRuntime: Bool) -> RootfsREToolsStatus {
+        let installed = isInstalled && !didResetWhileBooted
+        var identity: RootfsREToolsStatus.RuntimeIdentity = .notChecked
+        if didResetWhileBooted {
+            identity = .restartRequired
+        } else if reToolsLifecycle.hasUnconfirmedProbeExit {
+            identity = .probeNeedsRestart
+        } else if includeRuntime && installed {
+            if !ISHKernel.shared.isBooted {
+                identity = .notBooted
+            } else {
+                let result = ISHShellExecutor.executeCommandSync(
+                    RootfsREToolsProbe.identityCommand, timeout: 5, lineCallback: nil
+                )
+                if result.error == .timeout || result.error == .cancelled {
+                    // The executor may finalize bookkeeping before the guest
+                    // has exited. Never delete its fakefs on that assumption.
+                    reToolsLifecycle.recordUnconfirmedProbeExit()
+                    identity = .probeNeedsRestart
+                } else {
+                    identity = result.exitCode == 0 && result.error.rawValue == 0
+                        ? RootfsREToolsProbe.parseIdentity(result.output) : .unavailable
+                }
+            }
+        }
+        return RootfsREToolsProbe.snapshot(
+            dataPath: dataPath, rootfsInstalled: installed && isInstalled && !didResetWhileBooted,
+            identity: didResetWhileBooted ? .restartRequired : identity
+        )
     }
 
     /// Why `isInstalled` came back false, as a short loggable string.
@@ -167,6 +210,9 @@ class RootfsManager {
     }
 
     func installIfNeeded() throws {
+        try reToolsLifecycle.beginMutation()
+        defer { reToolsLifecycle.endMutation() }
+
         if FileManager.default.fileExists(atPath: rootfsPath.path) && !isInstalled {
             logger.warning("[Rootfs] arch tag missing or mismatched — will delete and reinstall \(currentArch). archTag=\(archTagDiagnostic()) path=\(rootfsPath.path)")
             try discardOldRootfs()
@@ -218,6 +264,9 @@ class RootfsManager {
     /// - Returns: URL of backup directory if keepUserData was true, nil otherwise
     @discardableResult
     func reset(keepUserData: Bool = false) throws -> URL? {
+        try reToolsLifecycle.beginMutation()
+        defer { reToolsLifecycle.endMutation() }
+
         logger.warning("[Rootfs] reset requested — deleting \(rootfsPath.path)")
 
         var backupURL: URL?
@@ -241,22 +290,19 @@ class RootfsManager {
             }
         }
 
+        // Mark before discard: even an unsuccessful delete may partially
+        // invalidate the live fakefs. A failed backup has not touched it.
+        if ISHKernel.shared.isBooted {
+            reToolsLifecycle.recordResetWhileBooted()
+            logger.warning("Rootfs reset while kernel booted; terminal disabled until app relaunch")
+        }
+
         // Delete rootfs. Uses the same move-aside fallback as installIfNeeded:
         // a reset exists precisely to recover from a broken rootfs, so it must
         // not be the one operation that a broken rootfs can block.
         if FileManager.default.fileExists(atPath: rootfsPath.path) {
             try discardOldRootfs()
             logger.warning("[Rootfs] rootfs removed from \(rootfsPath.path)")
-        }
-
-        // [T-rootfs-reset-terminal-crash] If the kernel already booted this
-        // session, its fakefs is now mounted against a deleted tree. The kernel
-        // cannot be re-mounted or un-booted in-process, so mark the session
-        // poisoned; the terminal start path checks this and refuses to reuse the
-        // stale mount (which would crash) until the app is relaunched.
-        if ISHKernel.shared.isBooted {
-            didResetWhileBooted = true
-            logger.warning("Rootfs reset while kernel booted; terminal disabled until app relaunch")
         }
 
         logger.info("[Rootfs] reset complete — installIfNeeded() will reinstall")
@@ -267,6 +313,9 @@ class RootfsManager {
     /// Restore user data from a backup
     /// - Parameter backupURL: URL of backup created by reset(keepUserData: true)
     func restoreUserData(from backupURL: URL) throws {
+        try reToolsLifecycle.beginMutation()
+        defer { reToolsLifecycle.endMutation() }
+
         guard isInstalled else {
             throw NSError(
                 domain: "RootfsManager",
@@ -660,6 +709,418 @@ class RootfsManager {
         }
     }
 }
+
+// MARK: - RE tools lifecycle gate
+// Only admission/flags use this lock. No filesystem work or main-queue callback
+// runs under it. Mutations reject busy rather than waiting for a probe that
+// needs the main queue to complete.
+final class RootfsREToolsLifecycle: @unchecked Sendable {
+    enum MutationError: LocalizedError, Equatable {
+        case busy, probeExitUnconfirmed
+
+        var errorDescription: String? {
+            switch self {
+            case .busy: return "Rootfs is busy. Wait for the current operation, then retry."
+            case .probeExitUnconfirmed: return "Restart the app before changing Rootfs; the status probe timed out."
+            }
+        }
+    }
+
+    private enum Operation { case refresh, mutation }
+    private let lock = NSLock()
+    private var operation: Operation?
+    private var bootedRootfsWasReset = false
+    private var probeExitUnconfirmed = false
+
+    var didResetWhileBooted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return bootedRootfsWasReset
+    }
+
+    var hasUnconfirmedProbeExit: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return probeExitUnconfirmed
+    }
+
+    func recordResetWhileBooted() {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(operation == .mutation)
+        bootedRootfsWasReset = true
+    }
+
+    func recordUnconfirmedProbeExit() {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(operation == .refresh)
+        probeExitUnconfirmed = true
+    }
+
+    func beginMutation() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard operation == nil else { throw MutationError.busy }
+        guard !probeExitUnconfirmed else { throw MutationError.probeExitUnconfirmed }
+        operation = .mutation
+    }
+
+    func endMutation() { end(.mutation) }
+
+    private func beginRefresh() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard operation == nil else { return false }
+        operation = .refresh
+        return true
+    }
+
+    private func end(_ expected: Operation) {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(operation == expected)
+        operation = nil
+    }
+
+    @discardableResult
+    func refresh<Value>(read: @escaping () -> Value, publish: @escaping (Value) -> Void) -> Bool {
+        guard beginRefresh() else { return false }
+        DispatchQueue.global(qos: .utility).async {
+            let value = read()
+            DispatchQueue.main.async {
+                // Hold the lease through publication, not just worker return:
+                // a reset must not finish and then receive an old snapshot.
+                defer { self.end(.refresh) }
+                publish(value)
+            }
+        }
+        return true
+    }
+}
+// MARK: - End RE tools lifecycle gate
+
+// MARK: - Read-only RE tools status
+// Kept in this already-registered source file; no Xcode project changes needed.
+struct RootfsREToolsStatus {
+    struct Tool {
+        enum Installation: Equatable { case notDetected, filesFound, incomplete, unavailable }
+        let installation: Installation
+        let version: String?
+        let detail: String
+
+        var summary: String {
+            switch installation {
+            case .notDetected: return "未发现安装"
+            case .filesFound: return "已发现安装 · 待验证"
+            case .incomplete: return "安装文件不完整"
+            case .unavailable: return "暂无法检测"
+            }
+        }
+    }
+
+    enum RuntimeIdentity: Equatable {
+        case notChecked, notBooted, restartRequired, probeNeedsRestart, upgradeRequired, available, unavailable
+
+        var summary: String {
+            switch self {
+            case .notChecked: return "待手动初检"
+            case .notBooted: return "环境未启动"
+            case .restartRequired: return "需重启 App"
+            case .probeNeedsRestart: return "初检未确认退出 · 需重启 App"
+            case .upgradeRequired: return "身份接口不完整 · 需更新 runtime"
+            case .available: return "身份接口初检通过 · 联通待验证"
+            case .unavailable: return "初检失败或超时 · 请重试"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .notChecked:
+                return "进入菜单仅检查安装清单。手动刷新才检查当前客体进程的 procfs 身份接口。"
+            case .notBooted:
+                return "内置环境尚未启动，未自动启动内核。可打开内置终端后返回刷新。"
+            case .restartRequired:
+                return "Rootfs 已重置；请重新启动 App 后再检查，不能复用旧内核。"
+            case .probeNeedsRestart:
+                return "初检已超时或被取消，未能确认客体任务退出。请重启 App 后再刷新或变更 Rootfs。"
+            case .upgradeRequired:
+                return "当前 procfs 的 status、environ 可读性或 stat starttime 不完整，可能阻断 REA 进程身份校验。请更新 App/runtime 并重启后重验；这不是 Ghidra 联通测试。"
+            case .available:
+                return "仅确认 status、environ 可读且 stat starttime 非零；未读取 environ 内容，也未启动 REA、JVM 或 Ghidra。需在新 runtime 上另做实际联通验收。"
+            case .unavailable:
+                return "未获得完整、有效的客体初检结果。请确认内置终端正常，再手动刷新；不会把检测错误当作未安装。"
+            }
+        }
+    }
+
+    let rea: Tool
+    let ghidra: Tool
+    let javaVersion: String?
+    let configuration: String
+    let compatibility: String
+    let identity: RuntimeIdentity
+    let checkedAt: Date
+}
+
+// MARK: - RE tools metadata probe
+// Foundation-only helpers are extracted by check-re-tools-status.py for tests.
+enum RootfsREToolsProbe {
+    private enum FileRead { case missing, unavailable, data(Data) }
+    private struct PackageManifest: Decodable { let name: String; let version: String }
+    private struct CompatibilityRecord: Decodable {
+        let schema: Int
+        let prepared: Bool
+        let runtimeVerified: Bool
+        let baseVersion: String
+        enum CodingKeys: String, CodingKey {
+            case schema
+            case prepared = "compatibility_prepared"
+            case runtimeVerified = "runtime_verified"
+            case baseVersion = "base_version"
+        }
+    }
+    // Decode only provider paths, never client credentials or arbitrary settings.
+    private struct PathConfiguration: Decodable {
+        let ghidra: String?
+        let java: String?
+        enum CodingKeys: String, CodingKey {
+            case ghidra = "GHIDRA_INSTALL_DIR"
+            case java = "JAVA_HOME"
+        }
+    }
+
+    private static func guestPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), path.utf8.count <= 1024,
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else { return nil }
+        return path == "/" ? nil : "/" + path.split(separator: "/").joined(separator: "/")
+    }
+
+    private static func hostURL(_ path: String, dataPath: URL) -> URL? {
+        guard let path = guestPath(path) else { return nil }
+        // Same data/<linux-path> bridge as FileTools.resolveHostPath. Metadata
+        // reads do not need a shell or session mount; never read host /proc.
+        let base = dataPath.resolvingSymlinksInPath().standardizedFileURL
+        let target = base.appendingPathComponent(String(path.dropFirst()))
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard target.path.hasPrefix(base.path + "/") else { return nil }
+        return target
+    }
+
+    private static func read(_ path: String, dataPath: URL) -> FileRead {
+        guard let url = hostURL(path, dataPath: dataPath) else { return .unavailable }
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            // No FIFO/device reads, unbounded full-file reads, or recursive scans.
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = attributes[.size] as? NSNumber, size.intValue <= 65_536 else { return .unavailable }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: 65_537) ?? Data()
+            return data.count <= 65_536 ? .data(data) : .unavailable
+        } catch {
+            let error = error as NSError
+            if error.domain == NSCocoaErrorDomain &&
+                (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError) {
+                return .missing
+            }
+            return .unavailable
+        }
+    }
+
+    private static func present(_ path: String, dataPath: URL) -> Bool {
+        guard let url = hostURL(path, dataPath: dataPath),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+        // Guest symlinks are fakefs metadata plus ordinary link-content files.
+        // Their existence is evidence only, never proof that a launcher works.
+        return attributes[.type] as? FileAttributeType == .typeRegular
+    }
+
+    private static func version(_ raw: String?) -> String? {
+        guard let raw = raw, raw.range(of: "^[0-9][0-9A-Za-z.+_-]{0,63}$", options: .regularExpression) != nil else { return nil }
+        return raw
+    }
+
+    private static func property(_ key: String, in data: Data) -> String? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(whereSeparator: \.isNewline) {
+            let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            if pair.count == 2 && pair[0].trimmingCharacters(in: .whitespaces) == key {
+                return version(pair[1].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"")))
+            }
+        }
+        return nil
+    }
+
+    static func snapshot(dataPath: URL, rootfsInstalled: Bool,
+                         identity: RootfsREToolsStatus.RuntimeIdentity) -> RootfsREToolsStatus {
+        guard rootfsInstalled else {
+            let tool = RootfsREToolsStatus.Tool(installation: .unavailable, version: nil,
+                detail: "Rootfs 未安装、架构不匹配或已重置，无法检查工具。请先检查上方 Rootfs 状态。")
+            return .init(rea: tool, ghidra: tool, javaVersion: nil,
+                configuration: "Rootfs 不可用，未读取配置。", compatibility: "未读取兼容准备记录。",
+                identity: identity, checkedAt: Date())
+        }
+        var ghidraPath: String?
+        var javaPath: String?
+        let configuration: String
+        switch read("/root/.config/rea/rea.json", dataPath: dataPath) {
+        case .data(let data):
+            if let paths = try? JSONDecoder().decode(PathConfiguration.self, from: data),
+               (paths.ghidra.map { guestPath($0) != nil } ?? true),
+               (paths.java.map { guestPath($0) != nil } ?? true) {
+                ghidraPath = paths.ghidra.flatMap(guestPath)
+                javaPath = paths.java.flatMap(guestPath)
+                configuration = "默认 REA 配置路径字段：Ghidra \(ghidraPath == nil ? "未指定" : "已指定")，JDK \(javaPath == nil ? "未指定" : "已指定")。仅检查这两个白名单字段；未验证其它配置、环境覆盖或 MCP 生效值。"
+            } else {
+                configuration = "默认 REA 配置格式或路径字段无效。未展示配置内容；可修正后刷新。"
+            }
+        case .missing:
+            configuration = "未发现默认 REA 配置（/root/.config/rea/rea.json）。终端、XDG_CONFIG_HOME 或 MCP 可能另有配置，此处不作未配置判断。"
+        case .unavailable:
+            configuration = "默认 REA 配置不可读、过大或不是普通文件；未展示配置内容。"
+        }
+        var javaVersion: String?
+        if let javaPath = javaPath, case .data(let data) = read(javaPath + "/release", dataPath: dataPath) {
+            javaVersion = property("JAVA_VERSION", in: data)
+        }
+        let rea = reaStatus(dataPath: dataPath)
+        return .init(rea: rea,
+            ghidra: ghidraStatus(dataPath: dataPath, configuredPath: ghidraPath),
+            javaVersion: javaVersion, configuration: configuration,
+            compatibility: compatibilityStatus(dataPath: dataPath, reaVersion: rea.version),
+            identity: identity, checkedAt: Date())
+    }
+
+    private static func compatibilityStatus(dataPath: URL, reaVersion: String?) -> String {
+        for root in ["/usr/local/lib/node_modules/rea-agents", "/usr/lib/node_modules/rea-agents"] {
+            switch read(root + "/minis-ish-compat.json", dataPath: dataPath) {
+            case .missing: continue
+            case .unavailable: return "兼容准备记录不可读；联通仍待验证。"
+            case .data(let data):
+                guard let record = try? JSONDecoder().decode(CompatibilityRecord.self, from: data),
+                      record.schema == 1, let reaVersion = reaVersion,
+                      record.baseVersion == reaVersion else {
+                    return "兼容准备记录格式或 REA 基础版本不匹配，需重新核验。"
+                }
+                guard record.prepared else { return "兼容准备记录尚未完成，联通待验证。" }
+                return "发现兼容准备记录（REA 清单版本匹配）；未核验适配文件哈希。"
+                    + (record.runtimeVerified ? "记录含历史验证声明，当前 runtime 联通仍需重验。" : "记录未做 runtime 验证，联通待验证。")
+            }
+        }
+        return "未发现兼容准备记录；不能据此判断运行时是否兼容，联通待验证。"
+    }
+
+    private static func reaStatus(dataPath: URL) -> RootfsREToolsStatus.Tool {
+        let roots = ["/usr/local/lib/node_modules/rea-agents", "/usr/lib/node_modules/rea-agents"]
+        let launcher = present("/usr/local/bin/rea", dataPath: dataPath) || present("/usr/bin/rea", dataPath: dataPath)
+        for root in roots {
+            switch read(root + "/package.json", dataPath: dataPath) {
+            case .missing: continue
+            case .unavailable:
+                return .init(installation: .unavailable, version: nil, detail: "REA 安装清单不可读、过大或不是普通文件。未执行 REA。")
+            case .data(let data):
+                guard let package = try? JSONDecoder().decode(PackageManifest.self, from: data),
+                      package.name == "rea-agents", let version = Self.version(package.version) else {
+                    return .init(installation: .unavailable, version: nil, detail: "REA 安装清单格式或版本无效。未执行 REA，也未显示原始文件。")
+                }
+                let complete = launcher && present(root + "/scripts/rea.mjs", dataPath: dataPath)
+                return .init(installation: complete ? .filesFound : .incomplete, version: version,
+                    detail: complete ? "已发现 npm 清单、REA 入口与启动脚本；未执行 REA/Node，也未验证依赖或 Ghidra 联通。" : "发现 REA 清单，但常用命令入口或启动脚本缺失；不能确认安装完整。")
+            }
+        }
+        return .init(installation: launcher ? .incomplete : .notDetected, version: nil,
+            detail: "仅检查 /usr/local 和 /usr 下的常用 npm 安装位置；自定义路径或 guest 符号链接需要在终端另行核验。未执行 REA。")
+    }
+
+    private static func ghidraStatus(dataPath: URL, configuredPath: String?) -> RootfsREToolsStatus.Tool {
+        var candidates: [String] = []
+        var discoveryFailed = false
+        if let configuredPath = configuredPath {
+            // A broken explicit path must not silently fall back to another install.
+            candidates = [configuredPath]
+        } else {
+            let directory = "/opt/ios-re-tools"
+            if let url = hostURL(directory, dataPath: dataPath) {
+                do {
+                    let names = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                    candidates = names.filter { $0.hasPrefix("ghidra_") }
+                        .sorted().reversed().prefix(32).map { directory + "/" + $0 }
+                } catch {
+                    let error = error as NSError
+                    discoveryFailed = !(error.domain == NSCocoaErrorDomain &&
+                        (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError))
+                }
+            }
+            candidates += ["/opt/ghidra", "/usr/share/ghidra"]
+        }
+        var partial = false
+        for root in candidates {
+            switch read(root + "/Ghidra/application.properties", dataPath: dataPath) {
+            case .missing:
+                partial = partial || present(root + "/support/analyzeHeadless", dataPath: dataPath)
+            case .unavailable:
+                return .init(installation: .unavailable, version: nil, detail: "Ghidra 清单不可读、过大或不是普通文件。未启动 Ghidra/JVM。")
+            case .data(let data):
+                guard let version = property("application.version", in: data) else {
+                    return .init(installation: .unavailable, version: nil, detail: "Ghidra 清单版本无法解析。未启动 Ghidra/JVM，也未显示原始文件。")
+                }
+                let complete = present(root + "/support/analyzeHeadless", dataPath: dataPath)
+                return .init(installation: complete ? .filesFound : .incomplete, version: version,
+                    detail: "\(configuredPath == nil ? "在常用目录发现" : "在默认 REA 配置路径发现") Ghidra 清单。\(complete ? "发现" : "未发现") headless 启动文件；版本来自清单，不代表 JVM、native 依赖或 REA 联通可用。")
+            }
+        }
+        return .init(installation: discoveryFailed ? .unavailable : (partial || configuredPath != nil ? .incomplete : .notDetected), version: nil,
+            detail: discoveryFailed ? "常用 Ghidra 目录不可读，无法完成发现。可检查内置终端后刷新。" : "未发现完整 Ghidra 清单；只检查默认配置路径或常用安装位置，自定义环境覆盖需要另行核验。")
+    }
+
+    // RE_TOOLS_IDENTITY_COMMAND_BEGIN
+    static let identityCommand = #"""
+    proc="/proc/$$"
+    status=missing
+    environ=missing
+    starttime=invalid
+    [ -r "$proc/status" ] && status=present
+    [ -r "$proc/environ" ] && environ=present
+    if IFS= read -r stat < "$proc/stat"; then
+        case "$stat" in
+            *') '*)
+                fields=${stat##*) }
+                set -f
+                set -- $fields
+                if [ "$#" -ge 20 ]; then
+                    shift 19
+                    case "$1" in
+                        ''|*[!0-9]*) starttime=invalid ;;
+                        *[1-9]*) starttime=nonzero ;;
+                        *) starttime=zero ;;
+                    esac
+                fi
+                ;;
+        esac
+    fi
+    printf 'minis_re_tools_probe=1\nstatus=%s\nenviron=%s\nstarttime=%s\n' "$status" "$environ" "$starttime"
+    """#
+    // RE_TOOLS_IDENTITY_COMMAND_END
+
+    static func parseIdentity(_ output: String) -> RootfsREToolsStatus.RuntimeIdentity {
+        guard output.utf8.count <= 512 else { return .unavailable }
+        var fields: [String: String] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, fields[String(pair[0])] == nil else { return .unavailable }
+            fields[String(pair[0])] = String(pair[1])
+        }
+        guard fields.count == 4, fields["minis_re_tools_probe"] == "1",
+              ["present", "missing"].contains(fields["status"] ?? ""),
+              ["present", "missing"].contains(fields["environ"] ?? ""),
+              ["nonzero", "zero", "invalid"].contains(fields["starttime"] ?? "") else { return .unavailable }
+        return fields["status"] == "present" && fields["environ"] == "present"
+            && fields["starttime"] == "nonzero" ? .available : .upgradeRequired
+    }
+}
+// MARK: - End RE tools status
 
 // Minimal ZIP archive reader with safe unaligned memory access
 private class ZIPArchive {

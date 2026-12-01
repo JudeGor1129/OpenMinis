@@ -257,7 +257,7 @@ private struct LegacyContentView: View {
             .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    MinisToolbarCapsule {
+                    MinisToolbarCapsule(edge: .leading) {
                         if selectionMode {
                             Button("Done") { selectionMode = false; selectedSessions.removeAll() }
                                 .lineLimit(1)
@@ -273,10 +273,11 @@ private struct LegacyContentView: View {
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    MinisToolbarCapsule {
+                    MinisToolbarCapsule(edge: .trailing) {
                         MinisToolbarMenuTrigger(
                             image: UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
-                            accessibilityTitle: AppLocalized("Tools")
+                            accessibilityTitle: AppLocalized("Tools"),
+                            tintColor: .systemBlue
                         ) {
                             return [
                                 MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showingTerminal = true },

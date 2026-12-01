@@ -59,6 +59,9 @@ jobs:
           xcodebuild -version | tee ci-logs/xcode.txt
           plutil -lint src/ios/Minis.xcodeproj/project.pbxproj
           python3 scripts/ios15/check-ish-getcpu.py 2>&1 | tee ci-logs/ish-getcpu-contract.txt
+          python3 scripts/ios15/check-ish-procfs.py 2>&1 | tee ci-logs/ish-procfs-contract.txt
+          python3 scripts/ios15/check-rea-ish-compat.py 2>&1 | tee ci-logs/rea-ish-compat-contract.txt
+          python3 scripts/ios15/check-re-tools-status.py --require-swift 2>&1 | tee ci-logs/re-tools-status-contract.txt
           bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
           bash scripts/ios15/check-settings-source.sh 2>&1 | tee ci-logs/settings-source.txt
           bash scripts/ios15/check-group-skills.sh 2>&1 | tee ci-logs/group-skills.txt

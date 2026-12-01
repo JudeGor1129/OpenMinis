@@ -14,6 +14,27 @@ def span(text, start, end):
     return text.split(start, 1)[1].split(end, 1)[0]
 
 
+def code(text):
+    # Scoped UI blocks below contain no comment delimiters inside strings.
+    # Do not let a comment mentioning the fix satisfy a source contract.
+    return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.DOTALL)
+
+
+def block(text, signature):
+    text = code(text)
+    start = text.index(signature)
+    opening = text.index('{', start)
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == '{':
+            depth += 1
+        elif text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start:index + 1]
+    raise AssertionError(f'Unterminated source block: {signature}')
+
+
 app = read('MinisApp.swift')
 home = read('Views/LegacyContentView.swift')
 modern = read('Views/ContentView.swift')
@@ -37,9 +58,13 @@ assert modern.count('.listSectionSeparator(.hidden)') >= 2
 legacy_toolbar = span(home, '.toolbar {', '.background(')
 modern_toolbar = span(modern, 'private var sidebarToolbarContent', 'private func isSessionHighlighted')
 for toolbar in (legacy_toolbar, modern_toolbar):
-    assert toolbar.count('MinisToolbarCapsule {') == 2
+    assert toolbar.count('MinisToolbarCapsule(edge:') == 2
+    for edge in ('leading', 'trailing'):
+        assert toolbar.count(f'MinisToolbarCapsule(edge: .{edge}) {{') == 1, edge
     assert 'MinisToolbarCapsuleIconSlot()' in toolbar
+    assert 'tintColor: .systemBlue' in toolbar
     assert 'Divider()' not in toolbar
+    assert '.contextMenu' not in toolbar
     for action in ('Shell Terminal', 'Rootfs Management', 'Open Browser', 'Browser Settings', 'Keep Screen Awake'):
         assert action in toolbar, action
 
@@ -55,8 +80,76 @@ assert 'configuration.isPressed' in capsules
 assert 'usesToolbarCapsule ? CGSize(width: 44, height: 44)' in capsules
 assert 'point(inside point: CGPoint, with event: UIEvent?)' not in capsules
 
+# Screenshot regression: SwiftUI labels were forced to primary (black), while
+# the UIKit Tools trigger kept blue. Apply the same dynamic system color to
+# both paths, not a fixed RGB or the user's potentially non-blue accent color.
+capsule_group = block(chrome, 'struct MinisToolbarCapsule<Content: View>')
+assert '.foregroundStyle(Color(UIColor.systemBlue))' in capsule_group
+assert '.tint(Color(UIColor.systemBlue))' in capsule_group
+assert '.foregroundStyle(.primary)' not in capsule_group
+native_group, legacy_group = span(capsule_group, 'if #available(iOS 26.0, *)', '\n        }\n        .foregroundStyle').split('} else {', 1)
+assert '.padding(' not in native_group and '.background(' not in native_group
+capsule_material = block(legacy_group, '.background')
+assert 'MinisToolbarCapsuleBackdrop()' in capsule_material
+assert '.padding(.vertical, 4)' in capsule_material
+assert '.padding(edge == .leading ? .trailing : .leading, 4)' in capsule_material
+assert '.allowsHitTesting(false)' in capsule_material
+assert '.padding(' not in legacy_group.replace(capsule_material, '')
+assert not any(change in capsule_group for change in ('.offset(', '.scaleEffect(', '.clipped(', '.clipShape(', '.mask('))
+style = block(chrome, 'private struct MinisToolbarCapsuleButtonStyle:')
+assert '.frame(minWidth: 44, minHeight: 44)' in style and '.contentShape(Rectangle())' in style
+slot = block(chrome, 'struct MinisToolbarCapsuleIconSlot:')
+assert 'content.frame(width: 44, height: 44)' in slot
+trigger = block(chrome, 'struct MinisToolbarMenuTrigger:')
+assert 'var tintColor: UIColor? = nil' in trigger  # Bare row anchors keep their inherited tint.
+trigger_update = block(trigger, 'func updateUIView(')
+assert 'if let tintColor { button.tintColor = tintColor }' in trigger_update
+assert 'button.setImage(image, for: .normal)' in trigger_update
+assert 'button.accessibilityLabel = accessibilityTitle' in trigger_update
+for toolbar in (code(legacy_toolbar), code(modern_toolbar)):
+    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Leading\)\s*\{\s*MinisToolbarCapsule\(edge: \.leading\)', toolbar)
+    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Trailing\)\s*\{\s*MinisToolbarCapsule\(edge: \.trailing\)', toolbar)
+    assert re.search(r'MinisToolbarMenuTrigger\([\s\S]*?accessibilityTitle: AppLocalized\("Tools"\),\s*tintColor: \.systemBlue', toolbar)
+    assert '.foregroundStyle(.primary)' not in toolbar.split('MinisToolbarCapsule(edge:', 1)[1]
+for glyph in ('arrow.clockwise', 'gearshape', 'terminal', 'square.and.pencil'):
+    assert f'Image(systemName: "{glyph}"' in legacy_toolbar or f'UIImage(systemName: "{glyph}"' in legacy_toolbar
+for label in ('Refresh conversations', 'Settings', 'New conversation'):
+    assert f'.accessibilityLabel("{label}")' in legacy_toolbar
+
+# UIButton may lazily create/reorder imageView after the material was inserted
+# at index zero. Reassert the z-order AFTER super.layoutSubviews on every layout,
+# including Reduce Transparency / Increase Contrast (opaque material) states.
+capsule_button = block(chrome, 'class MinisToolbarCapsuleButton:')
+capsule_layout = block(capsule_button, 'override func layoutSubviews()')
+assert 'super.layoutSubviews()' in capsule_layout and 'sendSubviewToBack(capsule)' in capsule_layout
+assert capsule_layout.index('super.layoutSubviews()') < capsule_layout.index('sendSubviewToBack(capsule)')
+assert 'capsule.frame = bounds.insetBy(dx: 4, dy: 4).offsetBy(dx: capsuleArtworkShift, dy: 0)' in capsule_layout
+shift = block(capsule_button, 'private var capsuleArtworkShift:')
+assert 'guard usesToolbarCapsule, bounds.width >= 44, let edge = capsuleArtworkEdge else { return 0 }' in shift
+assert 'effectiveUserInterfaceLayoutDirection == .leftToRight' in shift
+assert '(edge == .leading) == leftToRight' in shift and 'return towardLeft ? -4 : 4' in shift
+assert 'super.imageRect(forContentRect: contentRect).offsetBy(dx: capsuleArtworkShift, dy: 0)' in capsule_button
+assert 'usesToolbarCapsule ? CGSize(width: 44, height: 44)' in capsule_button
+assert 'capsuleArtworkEdge' not in trigger
+assert not any(hide in capsule_button for hide in ('setImage(', 'imageView?.isHidden', 'imageView?.alpha', 'bringSubviewToFront(capsule)'))
+
 chat_toolbar = span(chat, '.navigationBarBackButtonHidden(horizontalSizeClass == .compact)', '.modifier(MinisSessionPresentationModifier(')
-assert 'chevron.backward' in chat_toolbar and 'MinisToolbarCircleSurface()' in chat_toolbar
+assert 'chevron.backward' in chat_toolbar and 'MinisToolbarCircleSurface(edge: .leading)' in chat_toolbar
+circle = block(chrome, 'struct MinisToolbarCircleSurface:')
+assert 'content.frame(width: 36, height: 36)' in circle
+assert '.frame(width: 44, height: 44, alignment: edge == .leading ? .leading : .trailing)' in circle
+assert '.contentShape(Rectangle())' in circle
+circle_native, circle_legacy = circle.split('} else {', 1)
+assert 'content.frame(width: 44, height: 44)' in circle_native
+assert '.background(' not in circle_native and '.offset(' not in circle
+chat_more = block(chat, 'struct ChatTrailingMenuButton:')
+assert 'button.capsuleArtworkEdge = .trailing' in chat_more
+assert chat.count('button.capsuleArtworkEdge = .trailing') == 1
+more_setup = block(chat_more, 'func makeUIView(')
+more_native, more_legacy = more_setup.split('} else {\n            button.capsuleArtworkEdge', 1)
+assert 'usesToolbarCapsule' not in more_native
+assert ' = .trailing\n            button.usesToolbarCapsule = true' in more_legacy
+assert 'static let minimumTouchSize: CGFloat = 44' in chat_more
 assert 'dismiss()' in chat_toolbar and 'accessibilityLabel(AppLocalized("Back"))' in chat_toolbar
 assert 'showsBackButton: horizontalSizeClass == .compact' in chat
 assert 'ToolbarItem(placement: .navigationBarLeading) { leading() }' in chat
@@ -107,6 +200,21 @@ assert 'solidBackground' not in chrome
 assert 'controller.dismiss(animated: true)' in presentation and 'let visibleWindow = source?.window' in presentation
 
 menu = span(chat, 'private struct ChatTrailingMenuButton:', '// MARK: - Move To Session Sheet')
+menu_make = block(menu, 'func makeUIView(')
+assert 'let button = HitPaddedButton(type: .system)' in menu_make
+assert 'glyph = "ellipsis"' in menu_make and 'glyph = "ellipsis.circle"' in menu_make
+assert 'button.setImage(UIImage(systemName: glyph, withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate), for: .normal)' in menu_make
+assert menu_make.index('button.setImage(') < menu_make.index('button.usesToolbarCapsule = true')
+assert 'button.accessibilityLabel = AppLocalized("More options")' in menu_make
+assert 'button.addTarget(context.coordinator, action: #selector(Coordinator.openMenu(_:)), for: .touchUpInside)' in menu_make
+menu_update = block(menu, 'func updateUIView(')
+assert 'button.tintColor = UIColor(ChatColors.primaryText)' in menu_update
+assert 'context.coordinator.parent = self' in menu_update
+hit_button = block(menu, 'final class HitPaddedButton:')
+assert 'static let minimumTouchSize: CGFloat = 44' in hit_button
+for dimension in ('width', 'height'):
+    assert f'min(0, (bounds.{dimension} - Self.minimumTouchSize) / 2)' in hit_button
+assert 'return bounds.insetBy(dx: dx, dy: dy).contains(point)' in hit_button
 assert 'MinisToolbarMenu.present(from: button, items: items)' in menu
 assert '.displayInline' not in menu and 'button.menu =' not in menu
 assert 'self.parent.permissionSessionID == sessionID' in menu
@@ -169,4 +277,4 @@ assert '.init(color: ChatColors.background, location: 0.8)' not in input_bar
 assert '.modifier(ComposerSurface())' in input_bar and 'SiriFlowBorder(' in input_bar
 assert 'presenter.present(controller, animated: true)' in presentation
 assert 'controller.dismiss(animated: true)' in presentation
-print('PASS source: native list policy, explicit arrowless frost background, unchanged anchor inputs and present/dismiss calls, page-scoped nav and legacy underlap. Runtime appearance/animation remain unverified.')
+print('PASS source: visible More image ordering, dynamic blue home capsules and chat circle artwork aligned outward inside unchanged 44pt slots; native list policy, explicit arrowless frost background, unchanged anchor inputs and present/dismiss calls, page-scoped nav and legacy underlap. Runtime appearance/animation/hit testing remain unverified.')

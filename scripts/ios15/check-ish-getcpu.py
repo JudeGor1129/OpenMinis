@@ -183,8 +183,11 @@ class CompiledABITests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ios15.yml").read_text()
         self.assertIn("ISH_COMMIT: ${{ github.event_name == 'push' && '" + OVERLAY.PIN + "' || inputs.ish_commit }}", workflow)
         self.assertEqual(json.loads((ROOT / "deps/aot/images.lock.json").read_text())["ish_commit"], OVERLAY.PIN)
-        self.assertIn('python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR"', build)
-        self.assertIn('python3 "$SCRIPT_DIR/ish-patches/apply-getcpu.py" "$ISH_DIR" --check', build)
+        command = 'python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" '
+        active = [line.strip() for line in build.splitlines() if not line.lstrip().startswith("#")]
+        actual = [line for line in active if line.startswith(command)]
+        self.assertEqual(actual, [command + stage for stage in ("--stage getcpu", "--stage procfs", "--check")])
+        self.assertLess(active.index(actual[-1]), active.index('MESON_BUILDTYPE="release"'))
         self.assertIn("-Djit=true", build)
         self.assertIn("-Djit_emit=false", build)
         self.assertIn("dword_t cpu = 0;", OVERLAY.GETCPU)

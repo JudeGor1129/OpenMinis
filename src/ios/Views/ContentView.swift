@@ -4006,7 +4006,7 @@ struct ModernContentView: View {
             }
         }
         ToolbarItem(placement: .topBarLeading) {
-            MinisToolbarCapsule {
+            MinisToolbarCapsule(edge: .leading) {
                 if isSelecting {
                     Button("Cancel") {
                         isSelecting = false
@@ -4023,7 +4023,7 @@ struct ModernContentView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            MinisToolbarCapsule {
+            MinisToolbarCapsule(edge: .trailing) {
                 if isSelecting {
                     Button(selectedIds.count == sessions.count ? "Deselect All" : "Select All") {
                         if selectedIds.count == sessions.count {
@@ -4042,7 +4042,7 @@ struct ModernContentView: View {
                                 .font(.system(size: 15, weight: .medium))
                         }
                     }
-                    MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools")) {
+                    MinisToolbarMenuTrigger(image: Self.terminalCircleIcon, accessibilityTitle: AppLocalized("Tools"), tintColor: .systemBlue) {
                         var items = [
                             MinisToolbarMenuItem(title: AppLocalized("Shell Terminal"), icon: "terminal") { showTerminal = true },
                             MinisToolbarMenuItem(title: AppLocalized("Rootfs Management"), icon: "externaldrive") { activeToolSheet = .rootfsManagement },

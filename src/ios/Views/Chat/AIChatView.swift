@@ -865,7 +865,7 @@ struct AIChatView: View {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 17, weight: .semibold))
-                            .modifier(MinisToolbarCircleSurface())
+                            .modifier(MinisToolbarCircleSurface(edge: .leading))
                     }
                     .accessibilityLabel(AppLocalized("Back"))
                 }
@@ -6187,16 +6187,19 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = HitPaddedButton(type: .system)
-        if #available(iOS 26.0, *) {
-            // The system supplies the native toolbar glass on this OS.
-        } else {
-            button.usesToolbarCapsule = true
-        }
         let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         let glyph: String
         if #available(iOS 26, *) { glyph = "ellipsis" } else { glyph = "ellipsis.circle" }
-        button.setImage(UIImage(systemName: glyph, withConfiguration: cfg), for: .normal)
+        // Create UIButton's image before adding our material. The capsule
+        // button also reasserts the background order after UIKit lays out.
+        button.setImage(UIImage(systemName: glyph, withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate), for: .normal)
         button.tintColor = UIColor(ChatColors.primaryText)
+        if #available(iOS 26.0, *) {
+            // The system supplies the native toolbar glass on this OS.
+        } else {
+            button.capsuleArtworkEdge = .trailing
+            button.usesToolbarCapsule = true
+        }
         button.accessibilityLabel = AppLocalized("More options")
         button.addTarget(context.coordinator, action: #selector(Coordinator.openMenu(_:)), for: .touchUpInside)
         return button
@@ -6213,6 +6216,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.parent = self
+        button.tintColor = UIColor(ChatColors.primaryText)
     }
 
     private func menuItems() -> [MinisToolbarMenuItem] {
