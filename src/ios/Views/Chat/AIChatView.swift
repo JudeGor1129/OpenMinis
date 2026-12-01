@@ -233,7 +233,11 @@ struct AIChatView: View {
         )
     }
 
-    init(sessionId: String? = nil, draftId: String? = nil, remoteDeviceId: String? = nil, initialGroupId: String? = nil) {
+    private let legacyBackLink: MinisChatBackLink?
+
+    init(sessionId: String? = nil, draftId: String? = nil, remoteDeviceId: String? = nil,
+         initialGroupId: String? = nil, legacyBackLink: MinisChatBackLink? = nil) {
+        self.legacyBackLink = legacyBackLink
         self.sessionId = sessionId
         self.draftId = draftId
         self.remoteDeviceId = remoteDeviceId
@@ -862,7 +866,10 @@ struct AIChatView: View {
                 chatNavPrincipalContent
             }, leading: {
                 if horizontalSizeClass == .compact {
-                    Button { dismiss() } label: {
+                    Button {
+                        if let legacyBackLink { legacyBackLink.close() }
+                        else { dismiss() } // NavigationStack owns modern destinations.
+                    } label: {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 17, weight: .semibold))
                             .modifier(MinisToolbarCircleSurface(edge: .leading))
@@ -2320,6 +2327,7 @@ struct AIChatView: View {
             sessionAccessMode: sessionAccessStore.mode(for: vm.sessionId),
             sessionAccessAvailable: !isReadOnly && vm.sessionId != nil && OpenMinisPrivilegedHelperPackaged(),
             permissionSessionID: vm.sessionId,
+            backLinkRouteID: legacyBackLink?.routeID,
             showsBackButton: horizontalSizeClass == .compact
         )
     }
@@ -5862,6 +5870,7 @@ private struct ChatToolbarKey: Equatable {
     let sessionAccessMode: SessionSystemAccessMode
     let sessionAccessAvailable: Bool
     let permissionSessionID: String?
+    let backLinkRouteID: String?
     let showsBackButton: Bool
 }
 

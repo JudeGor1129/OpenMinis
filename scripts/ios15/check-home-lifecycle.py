@@ -28,7 +28,7 @@ check('.buttonStyle(.plain)' in home and '.sheet(isPresented: $creatingGroup' in
 check('.contextMenu' not in legacy, 'iOS 15 home keeps tap actions without row context menu recognizers')
 row = function(legacy, 'private struct LegacySessionRow:')
 navigation = function(row, '@ViewBuilder private var navigationControl:')
-check('NavigationLink {' in navigation and 'else if let onOpen' in navigation and 'if selectionMode' in navigation,
+check('NavigationLink(isActive: $chatLinkActive) {' in navigation and 'else if let onOpen' in navigation and 'if selectionMode' in navigation,
       'primary row keeps separate navigation, sheet opening and explicit selection paths')
 check('MinisToolbarMenuTrigger(' not in navigation and 'MinisToolbarMenuTrigger(' in row
       and 'accessibilityTitle: AppLocalized("More")' in row,
@@ -79,6 +79,15 @@ check('self.preview = legacySessionListPreview(session.lastMessage)' in entries
       and 'if let preview = entry.preview' in legacy,
       'bounded display preview is prepared before composing a row')
 chat = (ROOT/'src/ios/Views/Chat/AIChatView.swift').read_text()
+back_link = function(chrome, 'struct MinisChatBackLink {')
+check('MinisChatBackLink(isActive: $chatLinkActive, routeID: session.id)' in navigation and
+      'AIChatView(sessionId: sessionID, legacyBackLink: backLink)' in legacy,
+      'row back control deactivates the same navigation link that pushed it')
+for active_key, identity_key in [('showingDraft', 'draftID'), ('showingSession', 'openedSessionID')]:
+    check(f'isActive: ${active_key}, routeID: {identity_key}, currentID: ${identity_key}' in home and
+          f'isActive: ${active_key},\n' in home, f'{active_key} uses its own link and live route identity')
+check('if let legacyBackLink { legacyBackLink.close() }' in chat and 'else { dismiss() }' in chat and
+      'backLinkRouteID: legacyBackLink?.routeID' in chat, 'route changes refresh the back action; modern stack keeps native dismissal')
 wrapper = function(chat,'private final class CachedViewModel:')
 visibility = function(wrapper,'func setLegacyViewVisible(')
 check('if #available(iOS 16.0, *) { return }' in visibility
@@ -123,6 +132,28 @@ else:
         subprocess.run([xcrun, '--sdk', 'iphoneos', 'swiftc', '-typecheck', '-swift-version', '5',
                         '-target', 'arm64-apple-ios15.0', '-sdk', sdk, str(probe)], check=True, timeout=90)
     print('PASS: actual group selection toolbar type-checks for arm64 iOS 15.0.', flush=True)
+    # Use real SwiftUI bindings without presenting a window. Repeated delivery
+    # and a tap from the replaced destination must not pop a second route.
+    with tempfile.TemporaryDirectory(prefix='minis-chat-back-') as folder:
+        main = Path(folder) / 'main.swift'
+        main.write_text('import SwiftUI\n' + back_link + '\n' + '''
+var active = true, writes = 0
+var owner = "draft-A"
+let flag = Binding<Bool>(get: { active }, set: { active = $0; writes += 1 })
+let id = Binding<String>(get: { owner }, set: { owner = $0 })
+let previous = MinisChatBackLink(isActive: flag, routeID: owner, currentID: id)
+owner = "draft-B"
+previous.close()
+precondition(active && writes == 0)
+let current = MinisChatBackLink(isActive: flag, routeID: owner, currentID: id)
+current.close(); current.close()
+precondition(!active && writes == 1)
+active = true
+MinisChatBackLink(isActive: flag, routeID: "ordinary-row").close()
+precondition(!active && writes == 2)
+print("PASS: active row, current/replaced home route and duplicate back actions with SwiftUI bindings")
+''')
+        subprocess.run([xcrun, '--sdk', 'macosx', 'swift', '-swift-version', '5', str(main)], check=True, timeout=90)
 preview = function(legacy,'private func legacySessionListPreview(')
 store = (ROOT/'src/ios/Agent/Chat/ChatStore.swift').read_text()
 session = function(store,'struct ChatSession:')

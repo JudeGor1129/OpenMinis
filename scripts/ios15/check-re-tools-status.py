@@ -249,6 +249,9 @@ for bad in ["", good + "status=missing\n", good + "extra=1\n", good.replacingOcc
 for bad in [good.replacingOccurrences(of: "status=present", with: "status=missing"), good.replacingOccurrences(of: "environ=present", with: "environ=missing"), good.replacingOccurrences(of: "starttime=nonzero", with: "starttime=zero"), good.replacingOccurrences(of: "starttime=nonzero", with: "starttime=invalid")] {
     expect(RootfsREToolsProbe.parseIdentity(bad) == .upgradeRequired, "missing proc prerequisite needs runtime attention")
 }
+expect(status(true, .available).rea.installation == .incomplete, "proc availability never repairs missing installation files")
+try put(pkg + "/scripts/rea.mjs", "// restored fixture, never executed")
+expect(status(true, .available).rea.installation == .filesFound, "restored installation is discovered independently of proc identity")
 expect(status(true, .available).rea.summary.contains("待验证"), "proc availability never validates tool")
 expect(status(true, .available).identity.summary.contains("联通待验证"), "identity summary is not green connectivity")
 expect(status(false, .restartRequired).identity == .restartRequired, "reset lifecycle result survives")

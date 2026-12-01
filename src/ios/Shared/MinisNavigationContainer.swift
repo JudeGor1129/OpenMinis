@@ -489,6 +489,20 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
     }
 }
 
+/// The NavigationView link, not the toolbar's presentation environment, owns
+/// an iOS 15 push. Reusable home links must not close a replacement destination.
+struct MinisChatBackLink {
+    let isActive: Binding<Bool>
+    let routeID: String
+    var currentID: Binding<String>? = nil
+
+    func close() {
+        if let currentID, currentID.wrappedValue != routeID { return }
+        guard isActive.wrappedValue else { return }
+        isActive.wrappedValue = false
+    }
+}
+
 // MARK: - Toolbar capsules (iOS 15–25)
 
 /// One material per group rather than one blur per home icon. iOS 26 keeps its

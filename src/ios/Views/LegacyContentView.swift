@@ -298,7 +298,8 @@ private struct LegacyContentView: View {
             .background(
                 Group {
                     NavigationLink(
-                        destination: AIChatView(sessionId: nil, draftId: draftID, initialGroupId: draftGroupId),
+                        destination: AIChatView(sessionId: nil, draftId: draftID, initialGroupId: draftGroupId,
+                            legacyBackLink: MinisChatBackLink(isActive: $showingDraft, routeID: draftID, currentID: $draftID)),
                         isActive: $showingDraft,
                         label: { EmptyView() }
                     )
@@ -494,7 +495,8 @@ private struct LegacyContentView: View {
         if openedSessionID.isEmpty {
             EmptyView()
         } else {
-            LegacySessionDestination(sessionID: openedSessionID)
+            LegacySessionDestination(sessionID: openedSessionID,
+                backLink: MinisChatBackLink(isActive: $showingSession, routeID: openedSessionID, currentID: $openedSessionID))
         }
     }
 
@@ -701,6 +703,7 @@ private struct LegacySessionRow: View {
     /// dismisses and the home NavigationView performs the push instead.
     var onOpen: ((String) -> Void)? = nil
     var showsActivity = false
+    @State private var chatLinkActive = false
     @State private var editing = false
     @State private var choosingFolder = false
     @State private var confirmingDelete = false
@@ -770,8 +773,9 @@ private struct LegacySessionRow: View {
             Button { onOpen(session.id) } label: { rowLabel }
                 .buttonStyle(MinisPressFeedbackStyle())
         } else {
-            NavigationLink {
-                LegacySessionDestination(sessionID: session.id)
+            NavigationLink(isActive: $chatLinkActive) {
+                LegacySessionDestination(sessionID: session.id,
+                    backLink: MinisChatBackLink(isActive: $chatLinkActive, routeID: session.id))
             } label: { rowLabel }
         }
     }
@@ -1132,5 +1136,6 @@ private struct LegacyGroupSessionPicker: View {
 // Keep AIChatView's VM acquisition out of eager NavigationLink row creation.
 private struct LegacySessionDestination: View {
     let sessionID: String
-    var body: some View { AIChatView(sessionId: sessionID) }
+    let backLink: MinisChatBackLink
+    var body: some View { AIChatView(sessionId: sessionID, legacyBackLink: backLink) }
 }
