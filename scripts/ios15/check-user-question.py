@@ -88,9 +88,13 @@ def check_keyboard_regressions(ui, center, core, lock_store):
           'mutate(requestId)' in update and 'ask.setAnswer(answer, at: index)' in update and
           all(x in mutate for x in ('asks[requestId] = ask', 'persist(r)', 'store.save(r)')) and
           all(x in store for x in ('UserDefaults = .standard', 'write(map)', 'defaults.set(data, forKey: Self.key)')) and
-          all(x in lock_store for x in ('UserDefaults.didChangeNotification', 'object: defaults',
-                                       'self?.objectWillChange.send()')),
-          'real draft -> UserDefaults -> broad lock-publication trigger path remains covered')
+          'UserDefaults.didChangeNotification' in lock_store and 'object: defaults' in lock_store,
+          'draft still persists through the real defaults store')
+    observer = phase(lock_store, 'defaultsObserver = NotificationCenter.default.addObserver(', '    deinit')
+    steps = ['let next = Preferences(self.defaults)', 'guard next != self.observedPreferences else { return }',
+             'self.observedPreferences = next', 'self.objectWillChange.send()']
+    check(all(x in observer for x in steps) and list(map(observer.index, steps)) == sorted(map(observer.index, steps)),
+          'draft and unrelated defaults writes cannot broadcast a privacy transition')
     check(not keyboard_contract_errors(ui), 'keyboard/privacy source contracts')
     mutants = (
         ('original bug: cover ends editing', '        footer.isUserInteractionEnabled = !hidden',
@@ -195,6 +199,44 @@ def main():
         if not xcrun:
             print('UNAVAILABLE: xcrun; UIKit iOS 15 type-check not executed.')
             return int(args.require_swift)
+        # Run the actual defaults observer and Combine publisher. Only the hardware
+        # biometric capability is stubbed; the suite never touches user settings.
+        lock_source = (IOS / 'Agent/Session/SessionLockStore.swift').read_text().split('/// Thin LAContext wrapper.', 1)[0]
+        (t/'LockProbe.swift').write_text(lock_source + '''
+enum BiometricAuth { static let isAvailable = true }
+@main enum LockProbe {
+    @MainActor static func main() { SessionLockStore.checkDraftNotifications() }
+}
+extension SessionLockStore {
+    static func checkDraftNotifications() {
+        let name = "minis.lock-probe." + UUID().uuidString
+        let d = UserDefaults(suiteName: name)!
+        defer { d.removePersistentDomain(forName: name) }
+        let lock = SessionLockStore(defaults: d)
+        var events = 0
+        let subscription = lock.objectWillChange.sink { events += 1 }
+        func notify() { NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: d) }
+        withExtendedLifetime(subscription) {
+            for i in 0..<100 { d.set(i, forKey: "synthetic-answer"); notify() }
+            precondition(events == 0, "draft writes must never trigger the sheet cover")
+            let prefs: [(String, Any)] = [(SessionLockDefaultsKey.enabled, true), (SessionLockDefaultsKey.idleSeconds, 60),
+                                         (SessionLockDefaultsKey.appLockEnabled, true), (SessionLockDefaultsKey.appLockIdleSeconds, 30)]
+            for (key, value) in prefs {
+                let before = events
+                d.set(value, forKey: key); notify(); notify()
+                precondition(events == before + 1, "changed preference not delivered exactly once")
+            }
+            var before = events
+            lock.lock("sample"); precondition(events > before && lock.isVisuallyLocked("sample"))
+            before = events; lock.noteUnlock("sample"); precondition(events > before && !lock.isVisuallyLocked("sample"))
+            before = events; lock.showPrivacyScreen = true; precondition(events > before)
+        }
+        print("PASS: 100 draft notifications suppressed; real preferences, session lock/unlock and privacy cover still publish")
+    }
+}
+''')
+        subprocess.run([swift, '-swift-version', '5', '-parse-as-library', str(t/'LockProbe.swift'), '-o', str(t/'lock-probe')], check=True, timeout=120)
+        subprocess.run([str(t/'lock-probe')], check=True, timeout=30)
         support = '''import UIKit
 import Combine
 import UserNotifications

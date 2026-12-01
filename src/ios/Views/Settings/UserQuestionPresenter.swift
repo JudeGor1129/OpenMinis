@@ -20,10 +20,8 @@ final class MinisUserAskSheetPresenter: NSObject {
         UserAskCenter.shared.$asks.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }
             .store(in: &subscriptions)
         SessionLockStore.shared.objectWillChange.sink { [weak self] _ in
-            // objectWillChange also forwards every UserDefaults write (including
-            // answer drafts), not just lock transitions. Conceal synchronously
-            // for pre-change privacy, but don't end editing until refresh checks
-            // the landed gate and actually suspends this sheet.
+            // Only lock state and relevant preference changes arrive here.
+            // Cover before a published value lands; recheck before releasing it.
             self?.controller?.setPrivacyHidden(true)
             DispatchQueue.main.async { self?.refresh() }
         }.store(in: &subscriptions)
@@ -412,9 +410,8 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         footer.accessibilityElementsHidden = hidden
         cancelButton.isEnabled = !hidden
         footer.isUserInteractionEnabled = !hidden
-        // Covering a pending lock publication is not yet a privacy suspension:
-        // draft persistence also publishes it. The presenter ends editing only
-        // when the live gate fails (or the app resigns active).
+        // The presenter ends editing only when the live gate fails (or the
+        // app resigns active), not when a change is merely being announced.
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)

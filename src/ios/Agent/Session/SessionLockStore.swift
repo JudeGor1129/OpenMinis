@@ -73,11 +73,27 @@ final class SessionLockStore: ObservableObject {
     /// `isCurrentlyUnlocked(_:)` together with the idle-timeout setting.
     private var unlockedAt: [String: Date] = [:]
 
+    // Only these four lock preferences are written directly by @AppStorage.
+    // Session membership and transient lock state already publish from the store.
+    private struct Preferences: Equatable {
+        let enabled: Bool, appEnabled: Bool
+        let idle: Int, appIdle: Int
+
+        init(_ d: UserDefaults) {
+            enabled = d.object(forKey: SessionLockDefaultsKey.enabled) as? Bool ?? false
+            appEnabled = d.object(forKey: SessionLockDefaultsKey.appLockEnabled) as? Bool ?? false
+            idle = d.object(forKey: SessionLockDefaultsKey.idleSeconds) as? Int ?? 300
+            appIdle = d.object(forKey: SessionLockDefaultsKey.appLockIdleSeconds) as? Int ?? -1
+        }
+    }
+
     private let defaults: UserDefaults
+    private var observedPreferences: Preferences
     private var defaultsObserver: NSObjectProtocol?
 
     private init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.observedPreferences = Preferences(defaults)
         self.lockedSessionIds = Self.loadLocked(from: defaults)
         // Settings UI writes `globalEnabled` / `idleTimeoutSeconds` via
         // @AppStorage which bypasses this object. Observe UserDefaults so
@@ -87,7 +103,11 @@ final class SessionLockStore: ObservableObject {
             object: defaults,
             queue: .main
         ) { [weak self] _ in
-            self?.objectWillChange.send()
+            guard let self else { return }
+            let next = Preferences(self.defaults)
+            guard next != self.observedPreferences else { return }
+            self.observedPreferences = next
+            self.objectWillChange.send()
         }
     }
 
