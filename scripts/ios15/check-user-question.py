@@ -21,6 +21,104 @@ def phase(text, start, end):
     return text.split(start, 1)[1].split(end, 1)[0]
 
 
+def keyboard_contract_errors(ui):
+    """Source-level focus contracts; these do not simulate or device-test UIKit."""
+    errors = []
+
+    def require(ok, label):
+        if not ok:
+            errors.append(label)
+
+    cover = phase(ui, '    func setPrivacyHidden(', '    override func traitCollectionDidChange(')
+    suspend = phase(ui, '    private func suspendForPrivacy(', '    private func dismissResolved(')
+    publication = phase(ui, 'SessionLockStore.shared.objectWillChange.sink', '}.store(in: &subscriptions)')
+    resign = phase(ui, '@objc private func resign()', '@objc private func active()')
+    refresh = phase(ui, '    private func refresh()', '    private func perform(')
+    render = phase(ui, '    func render(', '    private func applyAppearance()')
+    change = phase(ui, '    func textViewDidChange(', '    func textViewDidBeginEditing(')
+    layout = phase(ui, '    override func viewDidLayoutSubviews()', '    override func viewDidDisappear(')
+    tick = phase(ui, 'timer = Timer(', '        if let timer')
+    require(all(x in publication for x in ('setPrivacyHidden(true)', 'DispatchQueue.main.async', 'self?.refresh()'))
+            and publication.index('setPrivacyHidden(true)') < publication.index('DispatchQueue.main.async'),
+            'lock publications still cover synchronously and recheck landed state')
+    require(all(x in cover for x in ('loadViewIfNeeded()', 'privacyCover.isHidden = !hidden',
+            'content.accessibilityElementsHidden = hidden', 'footer.accessibilityElementsHidden = hidden',
+            'cancelButton.isEnabled = !hidden', 'footer.isUserInteractionEnabled = !hidden')),
+            'pending privacy cover still conceals and blocks controls/accessibility')
+    require(not any(x in cover + publication for x in ('endEditing(', 'resignFirstResponder(', 'dismiss(')),
+            'draft/defaults publications cannot end editing or dismiss the sheet')
+    end = 'sheet.view.endEditing(true)'
+    transition = 'guard !presenting, !dismissing, sheet.presentingViewController != nil'
+    require(all(x in suspend for x in ('sheet.setPrivacyHidden(true)', end, transition)) and
+            suspend.index('sheet.setPrivacyHidden(true)') < suspend.index(end) < suspend.index('guard !presenting'),
+            'actual privacy suspension ends editing even during presentation/dismissal')
+    require('sheet.isSuspendingForPrivacy = true' in suspend and
+            'sheet.dismiss(animated: false)' in suspend,
+            'actual privacy suspension retains non-cancelling dismissal')
+    require('controller?.setPrivacyHidden(true)' in resign and 'suspendForPrivacy()' in resign,
+            'willResignActive still conceals and releases the keyboard before snapshotting')
+    require('guard canInteract(ask) else { suspendForPrivacy(); return }' in refresh and
+            'if sheet.presentingViewController != nil { sheet.setPrivacyHidden(false); return }' in refresh,
+            'refresh suspends blocked asks but does not re-present an already visible sheet')
+    require(ui.count('endEditing(') == 1 and 'becomeFirstResponder(' not in ui and
+            'resignFirstResponder(' not in ui,
+            'no refresh/timer/delegate focus churn or automatic focus-regrab loop')
+    require('if changedQuestion || (!answerView.isFirstResponder && answerView.text != text)' in render and
+            'ask.answers[index] = a' in change and 'onAction?(.answer(index, a))' in change,
+            'same-question publications preserve selection/marked text and still persist drafts')
+    require('!expandedForContent' in layout and 'expandedForContent = true' in layout and
+            'expandedForContent = false' not in layout and 'self?.refresh()' in tick and
+            not any(x in tick for x in ('present(', 'selectedDetentIdentifier', 'setPrivacyHidden(')),
+            'layout expansion stays one-shot and timer ticks use the existing live refresh gate')
+    require('formScroll.keyboardDismissMode = .interactive' in ui,
+            'user-driven interactive keyboard dismissal remains enabled')
+    return errors
+
+
+def check_keyboard_regressions(ui, center, core, lock_store):
+    # Trace the *production* chain that caused the bug, not a hypothetical
+    # UIKit keyboard notification: key -> answer -> persist -> defaults -> lock.
+    change = phase(ui, '    func textViewDidChange(', '    func textViewDidBeginEditing(')
+    action = phase(ui, '    private func perform(', '    private func present(')
+    update = phase(center, '    func updateAnswer(', '    func noteInteraction(')
+    mutate = phase(center, '    private func mutate(', '    // MARK: - Notifications')
+    store = phase(core, 'struct UserAskRecordStore', '// MARK: - Prompt text')
+    check('onAction?(.answer(index, a))' in change and
+          'center.updateAnswer(requestId: requestId, index: index, answer)' in action and
+          'mutate(requestId)' in update and 'ask.setAnswer(answer, at: index)' in update and
+          all(x in mutate for x in ('asks[requestId] = ask', 'persist(r)', 'store.save(r)')) and
+          all(x in store for x in ('UserDefaults = .standard', 'write(map)', 'defaults.set(data, forKey: Self.key)')) and
+          all(x in lock_store for x in ('UserDefaults.didChangeNotification', 'object: defaults',
+                                       'self?.objectWillChange.send()')),
+          'real draft -> UserDefaults -> broad lock-publication trigger path remains covered')
+    check(not keyboard_contract_errors(ui), 'keyboard/privacy source contracts')
+    mutants = (
+        ('original bug: cover ends editing', '        footer.isUserInteractionEnabled = !hidden',
+         '        footer.isUserInteractionEnabled = !hidden\n        if hidden { view.endEditing(true) }'),
+        ('privacy cover removed', '        privacyCover.isHidden = !hidden', ''),
+        ('privacy suspension no longer releases keyboard', '        sheet.view.endEditing(true)', ''),
+        ('privacy release skipped during transitions', '        sheet.view.endEditing(true)',
+         '        guard !presenting, !dismissing else { return }\n        sheet.view.endEditing(true)'),
+        ('background resignation bypassed', '        suspendForPrivacy()\n    }\n    @objc private func active()',
+         '    }\n    @objc private func active()'),
+        ('live lock gate bypassed', 'guard canInteract(ask) else { suspendForPrivacy(); return }', ''),
+        ('already-presented sheet presented again',
+         'if sheet.presentingViewController != nil { sheet.setPrivacyHidden(false); return }', ''),
+        ('active IME overwritten on publication',
+         'if changedQuestion || (!answerView.isFirstResponder && answerView.text != text)', 'if true'),
+        ('timer forcibly reacquires focus', 'Task { @MainActor in self?.refresh() }',
+         'Task { @MainActor in self?.refresh(); self?.controller?.view.becomeFirstResponder() }'),
+        ('layout re-expands on every pass', 'guard !expandedForContent, view.window != nil',
+         'guard view.window != nil'),
+        ('reasonable keyboard dismissal disabled', 'formScroll.keyboardDismissMode = .interactive',
+         'formScroll.keyboardDismissMode = .none'),
+    )
+    for label, old, new in mutants:
+        check(ui.count(old) == 1 and bool(keyboard_contract_errors(ui.replace(old, new, 1))),
+              'keyboard negative fixture rejects ' + label)
+    print('NOTE: keyboard regressions above are source contracts/mutation checks, not UIKit runtime tests.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require-swift', action='store_true')
@@ -35,6 +133,8 @@ def main():
     pipe = (IOS / 'Agent/Chat/AIChatViewModel+ConcurrentTools.swift').read_text()
     card = (IOS / 'Views/Chat/AssistantBlockView.swift').read_text()
     project = (IOS / 'Minis.xcodeproj/project.pbxproj').read_text()
+    check_keyboard_regressions(ui, center, core.read_text(),
+                              (IOS / 'Agent/Session/SessionLockStore.swift').read_text())
 
     check('case "user_ask":' in pipe and 'await executeUserAsk(' in pipe and
           '"questions": AgentToolParam(type: .array' in vm and

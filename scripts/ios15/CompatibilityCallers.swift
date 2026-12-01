@@ -28,8 +28,18 @@ private struct IOS15CompatibilityCallers: View {
                 Button("Edit") { presented = true }
             }
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    MinisToolbarCapsule {
+                        Button {} label: { Image(systemName: "arrow.clockwise") }
+                        Button {} label: { Image(systemName: "gearshape") }
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") {}
+                    MinisToolbarCapsule {
+                        MinisToolbarMenuTrigger(image: nil, accessibilityTitle: "Tools") { [] }
+                            .modifier(MinisToolbarCapsuleIconSlot())
+                        Button("Done") {}
+                    }
                 }
             }
         }

@@ -20,8 +20,10 @@ final class MinisUserAskSheetPresenter: NSObject {
         UserAskCenter.shared.$asks.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refresh() }
             .store(in: &subscriptions)
         SessionLockStore.shared.objectWillChange.sink { [weak self] _ in
-            // A published lock value is changing; conceal synchronously, then
-            // inspect the landed values before permitting presentation/actions.
+            // objectWillChange also forwards every UserDefaults write (including
+            // answer drafts), not just lock transitions. Conceal synchronously
+            // for pre-change privacy, but don't end editing until refresh checks
+            // the landed gate and actually suspends this sheet.
             self?.controller?.setPrivacyHidden(true)
             DispatchQueue.main.async { self?.refresh() }
         }.store(in: &subscriptions)
@@ -130,6 +132,9 @@ final class MinisUserAskSheetPresenter: NSObject {
     private func suspendForPrivacy() {
         guard let sheet = controller else { return }
         sheet.setPrivacyHidden(true)
+        // Only a failed live gate or willResignActive reaches this path. End
+        // editing even during a presentation transition, before snapshotting.
+        sheet.view.endEditing(true)
         guard !presenting, !dismissing, sheet.presentingViewController != nil else { return }
         sheet.isSuspendingForPrivacy = true
         dismissing = true
@@ -407,7 +412,9 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         footer.accessibilityElementsHidden = hidden
         cancelButton.isEnabled = !hidden
         footer.isUserInteractionEnabled = !hidden
-        if hidden { view.endEditing(true) }
+        // Covering a pending lock publication is not yet a privacy suspension:
+        // draft persistence also publishes it. The presenter ends editing only
+        // when the live gate fails (or the app resigns active).
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)

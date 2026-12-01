@@ -4006,7 +4006,7 @@ struct ModernContentView: View {
             }
         }
         ToolbarItem(placement: .topBarLeading) {
-            MinisToolbarCapsule(edge: .leading) {
+            MinisToolbarCapsule {
                 if isSelecting {
                     Button("Cancel") {
                         isSelecting = false
@@ -4023,7 +4023,7 @@ struct ModernContentView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            MinisToolbarCapsule(edge: .trailing) {
+            MinisToolbarCapsule {
                 if isSelecting {
                     Button(selectedIds.count == sessions.count ? "Deselect All" : "Select All") {
                         if selectedIds.count == sessions.count {

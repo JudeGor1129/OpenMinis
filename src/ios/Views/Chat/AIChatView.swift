@@ -6193,7 +6193,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
         // Create UIButton's image before adding our material. The capsule
         // button also reasserts the background order after UIKit lays out.
         button.setImage(UIImage(systemName: glyph, withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate), for: .normal)
-        button.tintColor = UIColor(ChatColors.primaryText)
+        button.tintColor = .systemBlue
         if #available(iOS 26.0, *) {
             // The system supplies the native toolbar glass on this OS.
         } else {
@@ -6216,7 +6216,7 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.parent = self
-        button.tintColor = UIColor(ChatColors.primaryText)
+        button.tintColor = .systemBlue
     }
 
     private func menuItems() -> [MinisToolbarMenuItem] {

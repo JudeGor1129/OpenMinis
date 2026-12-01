@@ -35,6 +35,27 @@ def block(text, signature):
     raise AssertionError(f'Unterminated source block: {signature}')
 
 
+def check_capsule_alignment_and_more_tint(chrome_source, chat_source):
+    group = block(chrome_source, 'struct MinisToolbarCapsule<Content: View>')
+    material = block(group, '.background')
+    assert material.count('.padding(') == 1
+    assert '.padding(.vertical, 4)' in material
+    assert '.leading' not in material and '.trailing' not in material
+    assert '.allowsHitTesting(false)' in material
+    assert not any(operation in group for operation in (
+        '.offset(', '.scaleEffect(', '.clipped(', '.clipShape(', '.mask('))
+    style = block(chrome_source, 'private struct MinisToolbarCapsuleButtonStyle:')
+    assert '.frame(minWidth: 44, minHeight: 44)' in style
+    assert '.contentShape(Rectangle())' in style
+    slot = block(chrome_source, 'struct MinisToolbarCapsuleIconSlot:')
+    assert 'content.frame(width: 44, height: 44)' in slot
+    more = block(chat_source, 'struct ChatTrailingMenuButton:')
+    for signature in ('func makeUIView(', 'func updateUIView('):
+        lifecycle = block(more, signature)
+        assert 'button.tintColor = .systemBlue' in lifecycle
+        assert 'ChatColors.primaryText' not in lifecycle
+
+
 app = read('MinisApp.swift')
 home = read('Views/LegacyContentView.swift')
 modern = read('Views/ContentView.swift')
@@ -58,9 +79,8 @@ assert modern.count('.listSectionSeparator(.hidden)') >= 2
 legacy_toolbar = span(home, '.toolbar {', '.background(')
 modern_toolbar = span(modern, 'private var sidebarToolbarContent', 'private func isSessionHighlighted')
 for toolbar in (legacy_toolbar, modern_toolbar):
-    assert toolbar.count('MinisToolbarCapsule(edge:') == 2
-    for edge in ('leading', 'trailing'):
-        assert toolbar.count(f'MinisToolbarCapsule(edge: .{edge}) {{') == 1, edge
+    assert toolbar.count('MinisToolbarCapsule {') == 2
+    assert 'MinisToolbarCapsule(edge:' not in toolbar
     assert 'MinisToolbarCapsuleIconSlot()' in toolbar
     assert 'tintColor: .systemBlue' in toolbar
     assert 'Divider()' not in toolbar
@@ -92,7 +112,11 @@ assert '.padding(' not in native_group and '.background(' not in native_group
 capsule_material = block(legacy_group, '.background')
 assert 'MinisToolbarCapsuleBackdrop()' in capsule_material
 assert '.padding(.vertical, 4)' in capsule_material
-assert '.padding(edge == .leading ? .trailing : .leading, 4)' in capsule_material
+# Capsule and icon row must share one horizontal coordinate space. Insets only
+# on the inner end made the whole icon row appear off-center in both capsules.
+assert capsule_material.count('.padding(') == 1
+assert '.padding(.horizontal' not in capsule_material
+assert '.leading' not in capsule_material and '.trailing' not in capsule_material
 assert '.allowsHitTesting(false)' in capsule_material
 assert '.padding(' not in legacy_group.replace(capsule_material, '')
 assert not any(change in capsule_group for change in ('.offset(', '.scaleEffect(', '.clipped(', '.clipShape(', '.mask('))
@@ -107,10 +131,10 @@ assert 'if let tintColor { button.tintColor = tintColor }' in trigger_update
 assert 'button.setImage(image, for: .normal)' in trigger_update
 assert 'button.accessibilityLabel = accessibilityTitle' in trigger_update
 for toolbar in (code(legacy_toolbar), code(modern_toolbar)):
-    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Leading\)\s*\{\s*MinisToolbarCapsule\(edge: \.leading\)', toolbar)
-    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Trailing\)\s*\{\s*MinisToolbarCapsule\(edge: \.trailing\)', toolbar)
+    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Leading\)\s*\{\s*MinisToolbarCapsule\s*\{', toolbar)
+    assert re.search(r'ToolbarItem\(placement: \.(?:navigationBar|topBar)Trailing\)\s*\{\s*MinisToolbarCapsule\s*\{', toolbar)
     assert re.search(r'MinisToolbarMenuTrigger\([\s\S]*?accessibilityTitle: AppLocalized\("Tools"\),\s*tintColor: \.systemBlue', toolbar)
-    assert '.foregroundStyle(.primary)' not in toolbar.split('MinisToolbarCapsule(edge:', 1)[1]
+    assert '.foregroundStyle(.primary)' not in toolbar.split('MinisToolbarCapsule {', 1)[1]
 for glyph in ('arrow.clockwise', 'gearshape', 'terminal', 'square.and.pencil'):
     assert f'Image(systemName: "{glyph}"' in legacy_toolbar or f'UIImage(systemName: "{glyph}"' in legacy_toolbar
 for label in ('Refresh conversations', 'Settings', 'New conversation'):
@@ -208,7 +232,9 @@ assert menu_make.index('button.setImage(') < menu_make.index('button.usesToolbar
 assert 'button.accessibilityLabel = AppLocalized("More options")' in menu_make
 assert 'button.addTarget(context.coordinator, action: #selector(Coordinator.openMenu(_:)), for: .touchUpInside)' in menu_make
 menu_update = block(menu, 'func updateUIView(')
-assert 'button.tintColor = UIColor(ChatColors.primaryText)' in menu_update
+for lifecycle in (menu_make, menu_update):
+    assert 'button.tintColor = .systemBlue' in lifecycle
+    assert 'ChatColors.primaryText' not in lifecycle
 assert 'context.coordinator.parent = self' in menu_update
 hit_button = block(menu, 'final class HitPaddedButton:')
 assert 'static let minimumTouchSize: CGFloat = 44' in hit_button
@@ -277,4 +303,33 @@ assert '.init(color: ChatColors.background, location: 0.8)' not in input_bar
 assert '.modifier(ComposerSurface())' in input_bar and 'SiriFlowBorder(' in input_bar
 assert 'presenter.present(controller, animated: true)' in presentation
 assert 'controller.dismiss(animated: true)' in presentation
-print('PASS source: visible More image ordering, dynamic blue home capsules and chat circle artwork aligned outward inside unchanged 44pt slots; native list policy, explicit arrowless frost background, unchanged anchor inputs and present/dismiss calls, page-scoped nav and legacy underlap. Runtime appearance/animation/hit testing remain unverified.')
+check_capsule_alignment_and_more_tint(chrome, chat)
+negative_fixtures = []
+for edge in ('leading', 'trailing'):
+    bad = chrome.replace('MinisToolbarCapsuleBackdrop()\n                            .padding(.vertical, 4)',
+        'MinisToolbarCapsuleBackdrop()\n                            .padding(.vertical, 4)\n                            .padding(.' + edge + ', 4)', 1)
+    assert bad != chrome
+    negative_fixtures.append((f'asymmetric {edge} material', bad, chat))
+for old, new in (
+    ('.buttonStyle(MinisToolbarCapsuleButtonStyle())', '.buttonStyle(MinisToolbarCapsuleButtonStyle()).offset(x: 2)'),
+    ('.frame(minWidth: 44, minHeight: 44)', '.frame(minWidth: 40, minHeight: 40)'),
+    ('content.frame(width: 44, height: 44)', 'content.frame(width: 40, height: 40)')):
+    bad = chrome.replace(old, new, 1)
+    assert bad != chrome
+    negative_fixtures.append((old, bad, chat))
+chat_code = code(chat)
+more = block(chat_code, 'struct ChatTrailingMenuButton:')
+for signature in ('func makeUIView(', 'func updateUIView('):
+    lifecycle = block(more, signature)
+    bad_lifecycle = lifecycle.replace('button.tintColor = .systemBlue', 'button.tintColor = UIColor(ChatColors.primaryText)', 1)
+    assert bad_lifecycle != lifecycle
+    bad_chat = chat_code.replace(lifecycle, bad_lifecycle, 1)
+    assert bad_chat != chat_code
+    negative_fixtures.append((signature + ' primary tint', chrome, bad_chat))
+for label, bad_chrome, bad_chat in negative_fixtures:
+    try:
+        check_capsule_alignment_and_more_tint(bad_chrome, bad_chat)
+    except AssertionError:
+        continue
+    raise AssertionError(f'Regression fixture was not rejected: {label}')
+print(f'PASS source: centered capsule material and blue More creation/update; {len(negative_fixtures)} regression mutations rejected. Existing native list policy, arrowless frost, menu anchors/actions, page-scoped nav and 44pt slots preserved. Static contracts only; runtime appearance/animation/hit testing remain unverified.')

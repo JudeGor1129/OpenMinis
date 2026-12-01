@@ -494,10 +494,8 @@ struct MinisVisualEffectBackdrop: UIViewRepresentable {
 /// One material per group rather than one blur per home icon. iOS 26 keeps its
 /// native toolbar glass so the custom surface never stacks over the system one.
 struct MinisToolbarCapsule<Content: View>: View {
-    private let edge: HorizontalEdge
     private let content: Content
-    init(edge: HorizontalEdge, @ViewBuilder content: () -> Content) {
-        self.edge = edge
+    init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
@@ -509,12 +507,11 @@ struct MinisToolbarCapsule<Content: View>: View {
                 HStack(spacing: 0) { content }
                     .buttonStyle(MinisToolbarCapsuleButtonStyle())
                     .background {
-                        // Bring only the material to the outer edge of the
-                        // group. Negative padding on the whole group can shrink
-                        // its toolbar host and clip the outside 44pt target.
+                        // Share the content's full width so both capsule ends
+                        // have equal icon insets. Keep the outer toolbar edge
+                        // and every 44pt touch slot unchanged.
                         MinisToolbarCapsuleBackdrop()
                             .padding(.vertical, 4)
-                            .padding(edge == .leading ? .trailing : .leading, 4)
                             .allowsHitTesting(false)
                     }
             }

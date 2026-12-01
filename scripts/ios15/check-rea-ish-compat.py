@@ -8,7 +8,10 @@ PLAIN='dist/ghidra/GhidraJavaSelection.js'
 SOURCE=b'const env={_JAVA_OPTIONS: "", JAVA_TOOL_OPTIONS: "", JDK_JAVA_OPTIONS: "", GHIDRA_JAVA_OPTIONS: ""};\n'
 class CompatibilityTests(unittest.TestCase):
  def setUp(self):
-  self.t=tempfile.TemporaryDirectory();self.r=pathlib.Path(self.t.name)
+  self.t=tempfile.TemporaryDirectory()
+  # macOS TMPDIR can live below /var -> /private/var. Canonicalize only
+  # the fixture root; real overlay paths must still pass production checks.
+  self.r=pathlib.Path(self.t.name).resolve(strict=True)
   (self.r/'package.json').write_text(json.dumps({'name':'rea-agents','version':'7.0.0'}))
   p=self.r/PLAIN;p.parent.mkdir(parents=True);p.write_bytes(SOURCE)
   self.hashes={PLAIN:M.sha(SOURCE)}
@@ -79,6 +82,10 @@ class CompatibilityTests(unittest.TestCase):
  def test_overlay_missing_file_refused(self):
   j,o=self.overlay();(o/M.MODULES[0]/'Example.class').unlink()
   with self.assertRaisesRegex(ValueError,'incomplete'):M.verify_overlay(j,o)
+ def test_overlay_module_symlink_refused(self):
+  j,o=self.overlay();module=o/M.MODULES[0];actual=module.with_name('real-module')
+  module.rename(actual);module.symlink_to(actual,target_is_directory=True)
+  with self.assertRaisesRegex(ValueError,'unsafe/missing overlay'):M.verify_overlay(j,o)
  def test_helper_javascript_syntax_and_non_target_noop(self):
   node=shutil.which('node')
   if not node:self.skipTest('Node unavailable; CI full app still required')
