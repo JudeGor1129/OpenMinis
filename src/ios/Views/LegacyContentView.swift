@@ -115,6 +115,31 @@ private struct LegacySessionListSnapshot: Equatable {
     }
 }
 
+// A new token replaces the settings navigation container even for the same
+// target. Destinations are sheet roots on iOS 15, not hidden-link pushes.
+private struct LegacySettingsRoute {
+    let target: SettingsDeepLinkTarget
+    let requestToken: Int
+    let logsTab: String?
+}
+
+private enum LegacyHomeModal: Equatable {
+    case settings, groupDetail, createGroup, terminal, rootfs, browser, browserSettings
+}
+
+// AppLockOverlay is below sheets at the app root. Cover this sheet immediately
+// while the root dismisses it; never present another authentication UI here.
+private struct LegacySettingsPrivacyCover: View {
+    @ObservedObject private var lockStore = SessionLockStore.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        if scenePhase != .active || lockStore.appIsLocked || lockStore.showPrivacyScreen {
+            Color(.systemBackground).ignoresSafeArea()
+        }
+    }
+}
+
 /// iOS 15 Implementation of the essential conversation flow.
 ///
 /// It deliberately uses destination-based `NavigationLink` rather than trying
@@ -144,6 +169,11 @@ private struct LegacyContentView: View {
     @State private var selectedSessions: Set<String> = []
     @State private var selectionMode = false
     @State private var showingSettings = false
+    @State private var settingsRoute: LegacySettingsRoute?
+    // Retain the modal identity until onDismiss, not just until its Boolean
+    // flips: UIKit may still be dismissing when another link arrives.
+    @State private var presentedLegacyModal: LegacyHomeModal?
+    private let deepLink = DeepLinkCoordinator.shared
     @State private var showingTerminal = false
     @State private var showingRootfs = false
     @State private var showingBrowser = false
@@ -266,7 +296,11 @@ private struct LegacyContentView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                         .accessibilityLabel("Refresh conversations")
-                        Button { showingSettings = true } label: {
+                        Button {
+                            settingsRoute = nil
+                            legacyModalDidAppear(.settings)
+                            showingSettings = true
+                        } label: {
                             Image(systemName: "gearshape")
                         }
                         .accessibilityLabel("Settings")
@@ -319,6 +353,20 @@ private struct LegacyContentView: View {
                 shareCoordinator.checkForPendingShare()
                 routePendingShare()
                 routePendingPetChat()
+                resumePendingSettings()
+            }
+            .onReceive(deepLink.$settingsRequestToken.dropFirst()) { _ in
+                resumePendingSettings()
+            }
+            .onReceive(deepLink.$pendingRootfsManagement.removeDuplicates()) { pending in
+                guard pending else { return }
+                resumePendingSettings()
+            }
+            .onReceive(SessionLockStore.shared.$appIsLocked
+                .combineLatest(SessionLockStore.shared.$showPrivacyScreen)
+                .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }) { _ in
+                // Both lock publishers are willSet; re-read after publication.
+                resumePendingSettings()
             }
             .onReceive(petNavigation.$route) { _ in
                 Task { @MainActor in
@@ -336,10 +384,17 @@ private struct LegacyContentView: View {
                         await Task.yield()
                         routePendingPetChat()
                     }
+                    resumePendingSettings()
                 }
             }
-            .sheet(isPresented: $showingSettings, onDismiss: reload) {
-                LegacySettingsSheet()
+            .sheet(isPresented: $showingSettings, onDismiss: {
+                settingsRoute = nil
+                reload()
+                legacyModalDidDismiss(.settings)
+            }) {
+                LegacySettingsSheet(route: $settingsRoute)
+                    .overlay { LegacySettingsPrivacyCover() }
+                    .onAppear { legacyModalDidAppear(.settings) }
             }
             .sheet(item: $managingFolder, onDismiss: {
                 // The manager can add or remove members as well as edit the
@@ -361,6 +416,7 @@ private struct LegacyContentView: View {
                         }
                     }
                 }
+                legacyModalDidDismiss(.groupDetail)
             }) { folder in
                 MinisNavigationContainer {
                     LegacyGroupDetailView(
@@ -371,8 +427,12 @@ private struct LegacyContentView: View {
                         }
                     )
                 }
+                .onAppear { legacyModalDidAppear(.groupDetail) }
             }
-            .sheet(isPresented: $creatingGroup, onDismiss: reloadFolders) {
+            .sheet(isPresented: $creatingGroup, onDismiss: {
+                reloadFolders()
+                legacyModalDidDismiss(.createGroup)
+            }) {
                 LegacyGroupNameSheet(title: "新建分组", initialName: "") { name in
                     Task { @MainActor in
                         _ = await ChatStore.shared.createFolder(name: name)
@@ -380,11 +440,13 @@ private struct LegacyContentView: View {
                         reloadFolders()
                     }
                 }
+                .onAppear { legacyModalDidAppear(.createGroup) }
             }
-            .fullScreenCover(isPresented: $showingTerminal) {
+            .fullScreenCover(isPresented: $showingTerminal, onDismiss: { legacyModalDidDismiss(.terminal) }) {
                 MinisNavigationContainer { ISHTerminalView(showCloseButton: true) }
+                    .onAppear { legacyModalDidAppear(.terminal) }
             }
-            .sheet(isPresented: $showingRootfs) {
+            .sheet(isPresented: $showingRootfs, onDismiss: { legacyModalDidDismiss(.rootfs) }) {
                 MinisNavigationContainer {
                     RootfsManagementView()
                         .toolbar {
@@ -393,10 +455,16 @@ private struct LegacyContentView: View {
                             }
                         }
                 }
+                .overlay { LegacySettingsPrivacyCover() }
+                .onAppear { legacyModalDidAppear(.rootfs) }
             }
-            .sheet(isPresented: $showingBrowser) { BrowserSheetView(pool: browserPool) }
-            .sheet(isPresented: $showingBrowserSettings) {
+            .sheet(isPresented: $showingBrowser, onDismiss: { legacyModalDidDismiss(.browser) }) {
+                BrowserSheetView(pool: browserPool)
+                    .onAppear { legacyModalDidAppear(.browser) }
+            }
+            .sheet(isPresented: $showingBrowserSettings, onDismiss: { legacyModalDidDismiss(.browserSettings) }) {
                 MinisNavigationContainer { BrowserManagementView(pool: browserPool) }
+                    .onAppear { legacyModalDidAppear(.browserSettings) }
             }
             .onChange(of: keepScreenAwake) { enabled in
                 UIApplication.shared.isIdleTimerDisabled = enabled
@@ -404,6 +472,48 @@ private struct LegacyContentView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .id(petNavigationIdentity)
+    }
+
+    private func legacyModalDidAppear(_ modal: LegacyHomeModal) {
+        presentedLegacyModal = modal
+    }
+
+    private func legacyModalDidDismiss(_ modal: LegacyHomeModal) {
+        if presentedLegacyModal == modal { presentedLegacyModal = nil }
+        resumePendingSettings()
+    }
+
+    private func resumePendingSettings() {
+        // @Published sends before assignment. Defer one turn and read the
+        // latest request so duplicate callbacks cannot present twice.
+        Task { @MainActor in
+            await Task.yield()
+            let lock = SessionLockStore.shared
+            if lock.appIsLocked {
+                showingSettings = false
+                showingRootfs = false
+                return
+            }
+            guard scenePhase == .active, !lock.showPrivacyScreen,
+                  !showingTerminal, !showingBrowser, !showingBrowserSettings,
+                  managingFolder == nil, !creatingGroup, !showingRootfs,
+                  presentedLegacyModal == nil || (presentedLegacyModal == .settings && showingSettings) else { return }
+
+            if let target = deepLink.pendingSettingsTarget {
+                let logsTab = target == .logs ? deepLink.pendingLogsTab : nil
+                if target == .logs { deepLink.pendingLogsTab = nil }
+                if target == .environments { deepLink.pendingEnvVarCreate = nil }
+                settingsRoute = LegacySettingsRoute(target: target, requestToken: deepLink.settingsRequestToken,
+                                                   logsTab: logsTab)
+                deepLink.pendingSettingsTarget = nil
+                legacyModalDidAppear(.settings)
+                showingSettings = true
+            } else if deepLink.pendingRootfsManagement, !showingSettings {
+                deepLink.pendingRootfsManagement = false
+                legacyModalDidAppear(.rootfs)
+                showingRootfs = true
+            }
+        }
     }
 
     @MainActor
@@ -559,57 +669,102 @@ private struct DisclosuredGroupHeader: View {
 /// Full settings catalogue for the iOS 15 destination-based navigation Adapter.
 private struct LegacySettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Binding var route: LegacySettingsRoute?
 
     var body: some View {
         MinisNavigationContainer {
-            List {
-                providerSection
-                Section("Appearance") {
-                    NavigationLink(destination: AppearanceSettingsView()) {
-                        Label("Appearance", systemImage: "paintbrush.fill")
-                    }
-                }
-                runtimeSection
-                storageSection
-                Section("Permissions") {
-                    NavigationLink(destination: OffloadPermissionSettingsView()) {
-                        Label("Permissions", systemImage: "hand.raised.fill")
-                    }
-                    if BiometricAuth.isAvailable {
-                        NavigationLink(destination: FaceIDProtectionSettingsView()) {
-                            Label("\(BiometricAuth.biometryDisplayName) Protection", systemImage: BiometricAuth.biometryIconName)
+            if let route, route.target != .home {
+                destination(route)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button { self.route = nil } label: {
+                                Label("Settings", systemImage: "chevron.backward")
+                                    .labelStyle(.titleAndIcon)
+                            }
                         }
                     }
+            } else {
+                catalogue
+            }
+        }
+        .id(route?.requestToken)
+    }
+
+    @ViewBuilder
+    private func destination(_ route: LegacySettingsRoute) -> some View {
+        switch route.target {
+        case .home: catalogue
+        case .providers: ProviderInstancesView()
+        case .providerDetail(let id): ProviderInstanceDetailView(instanceId: id)
+        case .modelGroups: ModelGroupsView()
+        case .modelGroupDetail(let id): ModelGroupDetailView(groupId: id)
+        case .usage: UsageStatsView()
+        case .skills: SkillsManagementView()
+        case .soul: SoulSettingsView()
+        case .tools: ToolsSettingsView()
+        case .memory: MemoryManagementView()
+        case .storage: StorageManagementView()
+        case .mountedFolders: MountedFoldersSettingsView()
+        case .sharedFolders: SharedFoldersSettingsView()
+        case .logs: LogManagementView(initialTab: route.logsTab ?? "logs")
+        case .appearance: AppearanceSettingsView()
+        case .background: EnhancedBackgroundSettingsView()
+        case .about: AboutView()
+        case .permissions: OffloadPermissionSettingsView()
+        case .environments: EnvironmentVariablesView(acceptsDeepLinkPrefill: false)
+        case .mcpIntegrations: MCPIntegrationsView()
+        case .mcpServerDetail(let id): MCPIntegrationsView(initialEditServerId: id)
+        }
+    }
+
+    private var catalogue: some View {
+        List {
+            providerSection
+            Section("Appearance") {
+                NavigationLink(destination: AppearanceSettingsView()) {
+                    Label("Appearance", systemImage: "paintbrush.fill")
                 }
-                Section("Logs") {
-                    NavigationLink(destination: LogManagementView()) {
-                        Label("Logs", systemImage: "doc.text")
-                    }
+            }
+            runtimeSection
+            storageSection
+            Section("Permissions") {
+                NavigationLink(destination: OffloadPermissionSettingsView()) {
+                    Label("Permissions", systemImage: "hand.raised.fill")
                 }
-                Section("About") {
-                    NavigationLink(destination: AboutView()) {
-                        Label("About Minis", systemImage: "info.circle")
-                    }
-                    Link(destination: URL(string: "https://openminis.github.io/privacy-policy.html")!) {
-                        Label("Privacy Policy", systemImage: "hand.raised")
-                    }
-                    Link(destination: URL(string: "mailto:dev@openminis.app?subject=Minis%20Feedback")!) {
-                        Label("Feedback (Email)", systemImage: "envelope")
-                    }
-                    Link(destination: URL(string: "https://github.com/OpenMinis/OpenMinis/issues/new")!) {
-                        Label("Report a Bug", systemImage: "ladybug")
-                    }
-                    Link(destination: URL(string: "https://t.me/+2NzhOJuzRyI1YmM1")!) {
-                        Label("Feedback (Telegram)", systemImage: "bubble.left.and.bubble.right")
+                if BiometricAuth.isAvailable {
+                    NavigationLink(destination: FaceIDProtectionSettingsView()) {
+                        Label("\(BiometricAuth.biometryDisplayName) Protection", systemImage: BiometricAuth.biometryIconName)
                     }
                 }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
+            Section("Logs") {
+                NavigationLink(destination: LogManagementView()) {
+                    Label("Logs", systemImage: "doc.text")
                 }
+            }
+            Section("About") {
+                NavigationLink(destination: AboutView()) {
+                    Label("About Minis", systemImage: "info.circle")
+                }
+                Link(destination: URL(string: "https://openminis.github.io/privacy-policy.html")!) {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
+                Link(destination: URL(string: "mailto:dev@openminis.app?subject=Minis%20Feedback")!) {
+                    Label("Feedback (Email)", systemImage: "envelope")
+                }
+                Link(destination: URL(string: "https://github.com/OpenMinis/OpenMinis/issues/new")!) {
+                    Label("Report a Bug", systemImage: "ladybug")
+                }
+                Link(destination: URL(string: "https://t.me/+2NzhOJuzRyI1YmM1")!) {
+                    Label("Feedback (Telegram)", systemImage: "bubble.left.and.bubble.right")
+                }
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Done") { dismiss() }
             }
         }
     }
@@ -652,7 +807,7 @@ private struct LegacySettingsSheet: View {
             NavigationLink(destination: MCPIntegrationsView()) {
                 Label("MCP Integrations", systemImage: "square.stack.3d.up")
             }
-            NavigationLink(destination: EnvironmentVariablesView()) {
+            NavigationLink(destination: EnvironmentVariablesView(acceptsDeepLinkPrefill: false)) {
                 Label("Environment Variables", systemImage: "terminal")
             }
             NavigationLink(destination: EnhancedBackgroundSettingsView()) {

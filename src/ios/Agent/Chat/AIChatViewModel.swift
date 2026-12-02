@@ -15,6 +15,10 @@ private let logger = AppLogger(category: "AIChatVM")
 final class AIChatViewModel: ObservableObject, SpeechControlling {
     var userAskExposedThisRun: Bool?
     var userAskDeferredThisRun: Bool?
+    var userAskValidationFailures = 0
+    var userAskValidationExhausted: Bool {
+        userAskValidationFailures >= UserAskParser.validationFailureLimit
+    }
     var currentUserAskAssistantRaw: RawMessage?
     var currentUserAskBatchToolIds: [String] = []
     var programmaticTurnOrigin: ProgrammaticPromptOrigin?
@@ -5931,8 +5935,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let exposure = computeUserAskExposure()
         userAskExposedThisRun = exposure.exposed
         userAskDeferredThisRun = exposure.deferred
+        userAskValidationFailures = 0
         defer {
             userAskExposedThisRun = nil; userAskDeferredThisRun = nil
+            userAskValidationFailures = 0
             currentUserAskAssistantRaw = nil; currentUserAskBatchToolIds = []
             programmaticTurnOrigin = nil
         }
@@ -6267,6 +6273,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns
         loopLabel: while turnCount < turnCap {
             defer { turnCount += 1 }
+            if userAskValidationExhausted {
+                tools.removeAll { $0.name == UserAskTool.name }
+            }
             let preparationStarted = PerfProbe.pipelineTick()
             // [T-ios-switch-model-next-request] The user picked another model
             // while this turn was running. Apply it HERE, before the next

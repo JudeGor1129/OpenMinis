@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 struct EnvironmentVariablesView: View {
+    // Legacy settings links open the list only, not a prefilled write flow.
+    var acceptsDeepLinkPrefill = true
     @StateObject private var store = EnvVarStore.shared
     @StateObject private var privacy = EnvVarPrivacyStore.shared
     @ObservedObject private var deepLink = DeepLinkCoordinator.shared
@@ -84,7 +86,7 @@ struct EnvironmentVariablesView: View {
             }
         }
         .onAppear {
-            if let pending = deepLink.pendingEnvVarCreate {
+            if acceptsDeepLinkPrefill, let pending = deepLink.pendingEnvVarCreate {
                 let normalizedKey = pending.key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 deepLink.pendingEnvVarCreate = nil
                 if let existing = store.entries.first(where: { $0.key == normalizedKey }) {

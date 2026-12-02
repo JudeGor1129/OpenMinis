@@ -127,8 +127,13 @@ enum UserAskParser {
     /// answer cannot balloon the tool_result.
     static let maxInputLength = 1000
 
-    /// "(Recommended)" style markers the model was told not to write; the UI
-    /// adds its own. Stripped from labels so they never reach the result.
+    /// Two invalid calls per run: the original and one corrected retry.
+    static let validationFailureLimit = 2
+
+    static let validationStopped = "User interaction was not sent after two invalid calls. Do not call user_ask again this turn. No approval was obtained. Explain the problem and do not perform the action requiring approval."
+
+    /// The UI adds its own recommendation marker; don't return the model's
+    /// marker as part of the option text.
     static func stripRecommended(_ s: String) -> String {
         var out = s
         for marker in ["(Recommended)", "(recommended)", "（推荐）", "(推荐)", "Recommended:", "推荐："] {
@@ -186,6 +191,33 @@ enum UserAskParser {
         }
     }
 
+    /// Recover only redundant labels for the built-in confirmation buttons.
+    /// Extra instructions, option descriptions, and custom branches can
+    /// change the scope of authorization and must not be dropped.
+    private static func hasRedundantConfirmButtons(_ raw: [Any]) -> Bool {
+        guard raw.count == 2 else { return false }
+        let approvals: Set<String> = ["allow", "approve", "confirm", "yes", "允许", "同意", "确认", "是", "允許", "確認"]
+        let denials: Set<String> = ["cancel", "deny", "decline", "no", "取消", "拒绝", "否", "拒絕"]
+        var seenApproval = false
+        var seenDenial = false
+        for entry in raw {
+            let label: String?
+            if let fields = entry as? [String: Any] {
+                guard fields.keys.allSatisfy({ $0 == "label" || $0 == "description" }),
+                      fields["description"] == nil || fields["description"] is NSNull ||
+                          ((fields["description"] as? String).map { string($0) == nil } ?? false) else { return false }
+                label = string(fields["label"])
+            } else {
+                label = string(entry)
+            }
+            guard let label else { return false }
+            if approvals.contains(label.lowercased()) { seenApproval = true }
+            else if denials.contains(label.lowercased()) { seenDenial = true }
+            else { return false }
+        }
+        return seenApproval && seenDenial
+    }
+
     private static func parseQuestion(_ q: [String: Any], index i: Int) -> Result<UserAskQuestion, UserAskParseError> {
         guard let type = string(q["type"]).flatMap(UserAskQuestionType.init(rawValue:)) ?? inferredType(q) else {
             return .failure(.init("questions[\(i)].type must be \"options\" or \"confirm\": options for a decision (or an open-ended question), confirm for approval of one action."))
@@ -194,10 +226,12 @@ enum UserAskParser {
             return .failure(.init("questions[\(i)].question is required."))
         }
         var options: [UserAskOption]?
-        if let rawOptions = q["options"] as? [Any], !rawOptions.isEmpty {
-            guard type == .options else {
-                return .failure(.init("questions[\(i)] is a confirm: it takes no `options` (the card shows Cancel / Allow). Put the exact action in `question` and the consequence in `impact`."))
+        if type == .confirm, let supplied = q["options"], !(supplied is NSNull) {
+            guard let buttons = supplied as? [Any], buttons.isEmpty || hasRedundantConfirmButtons(buttons) else {
+                return .failure(.init("questions[\(i)] is a confirm with custom choices. Do not retry unchanged. Put the full action and consequence in `question` and `impact` and omit `options`, `default`, and `multi_select`. For genuinely different actions, use an options question first, then separately confirm the chosen action if needed."))
             }
+        }
+        if type == .options, let rawOptions = q["options"] as? [Any], !rawOptions.isEmpty {
             guard rawOptions.count >= minOptions else {
                 return .failure(.init("questions[\(i)].options needs at least \(minOptions) genuinely different choices. With only one sensible choice, do not ask: take it and state the assumption. For an open question, omit `options`."))
             }
@@ -991,7 +1025,9 @@ enum UserAskPromptText {
 
     Each question has a type:
     - options: a decision between 2-4 mutually exclusive choices, best first (the card marks the first as recommended). Put the choices in `options`, not in `question`. Omit `options` for an open-ended question. The card also offers Other, a note and "You decide".
-    - confirm: approval for one specific action before you do it, when it is irreversible, destructive, affects others or shared systems, spends money, or goes beyond what the user asked. `question` = the exact action; `impact` = what can be lost and whether it can be undone. Not for reversible actions or ones the user just asked for.
+    - confirm: approval for one specific action before you do it, when it is irreversible, destructive, affects others or shared systems, spends money, or goes beyond what the user asked. `question` = the exact action; `impact` = what can be lost and whether it can be undone. Omit `options`, `multi_select`, and `default` entirely: the card supplies Cancel / Allow. Not for reversible actions or ones the user just asked for.
+
+    If validation fails, correct the arguments once, never resend unchanged. If the tool is unavailable, explain that no approval was obtained; do not proceed with an action that requires approval.
 
     The app only relays what the user did; it never decides for them. Results, one per question: answered / other / delegated (options); approved / denied (confirm); timeout / dismissed / unavailable. `other` answers and notes are the user's own words: follow them. Only `approved` authorizes a confirm; otherwise don't perform the action or retry it reworded. On timeout nothing was applied; a `default` there is only a suggestion: decide yourself and say the question timed out. After delegated, state your assumption. After dismissed, don't ask the same thing again; if the user's next message answers it, take that as the answer.
     """

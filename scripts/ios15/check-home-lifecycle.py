@@ -108,6 +108,51 @@ check(app.count('guard scenePhase == .active else { return }')>=3,'foreground wo
 active=bka.split('NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)',1)[1].split('.store(in: &cancellables)',1)[0]
 check('DispatchQueue.main.async { [weak self] in' in active and 'UIApplication.shared.applicationState == .active' in active,'stale active notification cannot clean up new keep-alive')
 check('[LifecycleTiming]' in app and 'elapsed >= 0.1' in app,'conditional slow lifecycle timing exists')
+
+# Compare the legacy consumer with the actual request enum / router, not a
+# hand-picked subset that could silently fall back for a new target.
+def check_settings_links(source):
+    import re
+    coordinator = (ROOT/'src/ios/Shared/DeepLinkCoordinator.swift').read_text()
+    targets = function(coordinator, 'enum SettingsDeepLinkTarget:')
+    destination = function(source, 'private func destination(_ route: LegacySettingsRoute)')
+    route = function(source, 'private func resumePendingSettings()')
+    expected = set(re.findall(r'^\s+case (\w+)', targets, re.M))
+    actual = set(re.findall(r'^\s+case \.(\w+)', destination, re.M))
+    assert expected == actual
+    assert 'case .tools: ToolsSettingsView()' in destination
+    assert 'case .permissions: OffloadPermissionSettingsView()' in destination
+    assert 'case .environments: EnvironmentVariablesView(acceptsDeepLinkPrefill: false)' in destination
+    assert 'NavigationLink(destination: EnvironmentVariablesView(acceptsDeepLinkPrefill: false))' in source
+    assert '.onReceive(deepLink.$settingsRequestToken.dropFirst())' in source
+    assert 'LegacySettingsSheet(route: $settingsRoute)' in source
+    assert '.id(route?.requestToken)' in source and 'self.route = nil' in source
+    assert '.onAppear { legacyModalDidAppear(.settings) }' in source
+    guards = ('await Task.yield()', 'if lock.appIsLocked', 'guard scenePhase == .active, !lock.showPrivacyScreen',
+              'presentedLegacyModal == nil', 'if let target = deepLink.pendingSettingsTarget',
+              'requestToken: deepLink.settingsRequestToken', 'deepLink.pendingSettingsTarget = nil', 'showingSettings = true')
+    positions = [route.index(part) for part in guards]
+    assert positions == sorted(positions)
+    assert 'deepLink.pendingEnvVarCreate = nil' in route
+    assert source.count('.overlay { LegacySettingsPrivacyCover() }') == 2
+    assert '.onReceive(deepLink.$pendingRootfsManagement.removeDuplicates())' in source
+    assert 'deepLink.pendingRootfsManagement = false' in route
+    assert 'showingRootfs = true' in route
+
+check_settings_links(legacy)
+for key, replacement in [('$settingsRequestToken.dropFirst()', '$pendingSettingsTarget.dropFirst()'),
+                         ('case .permissions: OffloadPermissionSettingsView()', 'case .permissions: catalogue'),
+                         ('case .environments: EnvironmentVariablesView(acceptsDeepLinkPrefill: false)',
+                          'case .environments: EnvironmentVariablesView()'),
+                         ('.id(route?.requestToken)', '.id(0)')]:
+    assert legacy.count(key) == 1, key
+    try:
+        check_settings_links(legacy.replace(key, replacement))
+    except AssertionError:
+        continue
+    raise AssertionError(f'Legacy settings negative control not caught: {key}')
+check(True, 'legacy settings token, explicit destinations, app-lock gating and four regression controls')
+
 swift=shutil.which('swiftc')
 if swift is None:
     print('UNAVAILABLE: Swift behavior tests; source checks are NOT runtime evidence.',flush=True)

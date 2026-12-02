@@ -144,6 +144,19 @@ def main():
           '"questions": AgentToolParam(type: .array' in vm and
           'sessionId: sessionId, toolCallId: toolUseId' in vm and
           'await UserAskCenter.shared.wait(requestId:' in vm, 'structured tool and originating session')
+    driver = (IOS / 'Agent/Chat/AIChatViewModel.swift').read_text()
+    run = phase(driver, '    private func runAgentLoopCore(', '// REPRO-DIAG')
+    loop = phase(driver, 'loopLabel: while turnCount < turnCap', 'let preparationStarted = PerfProbe.pipelineTick()')
+    dispatch = phase(pipe, '        case "user_ask":', '        case "shell_execute":')
+    execute = phase(vm, '    func executeUserAsk(', '    private func rejectUserAsk(')
+    check(run.count('userAskValidationFailures = 0') == 2 and
+          'tools.removeAll { $0.name == UserAskTool.name }' in loop and
+          'if userAskValidationExhausted' in loop and
+          execute.index('guard !userAskValidationExhausted') < execute.index('UserAskParser.parse(args ?? [:])') <
+          execute.index('userAskValidationFailures += 1') < execute.index('let record = UserAskRecord') and
+          'argsJson.data(using: .utf8).flatMap' in dispatch and 'await executeUserAsk(args: args,' in dispatch,
+          'invalid JSON and invalid questions share a run-local cap; exhausted calls never create pending asks')
+
     check('withTaskCancellationHandler' in center and 'reason: .stopped' in center and
           'reason: .supersededByUserMessage' in vm, 'stop and new message resolve waiting tools')
     lock = phase(ui, 'private func canInteract', 'private func host')

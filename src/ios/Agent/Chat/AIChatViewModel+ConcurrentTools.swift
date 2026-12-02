@@ -493,9 +493,8 @@ extension AIChatViewModel {
             guard AgentToolSwitch.interaction.isEnabled else {
                 toolOutput = Self.toolsDisabledMessage; toolSuccess = false; break
             }
-            guard let data = argsJson.data(using: .utf8),
-                  let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                toolOutput = "Invalid user_ask arguments."; toolSuccess = false; break
+            let args = argsJson.data(using: .utf8).flatMap { data in
+                (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             }
             let answer = await executeUserAsk(args: args, toolUseId: tu.id, msgIdx: msgIdx, blockIdx: blockIdx)
             toolOutput = answer.output

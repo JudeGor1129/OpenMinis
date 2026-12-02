@@ -2696,7 +2696,9 @@ struct ToolLiveSheet: View {
         case .readImageTool: return "Minis is reading Image"
         case .memoryTool: return "Minis is using Memory"
         case .delegateTool: return "Minis is using an Agent"
-        case .userAskTool: return "Minis is waiting for an answer"
+        case .userAskTool:
+            if case .failed = block.toolStatus { return AppLocalized("User Interaction") }
+            return "Minis is waiting for an answer"
         case .info: return "Minis"
         case .text: return "Minis"
         case .thinking: return "Minis"

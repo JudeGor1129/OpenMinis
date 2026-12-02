@@ -8,6 +8,29 @@ func expect(_ test: @autoclosure () -> Bool, _ label: String) {
 let pick: [String: Any] = ["type": "options", "question": "Choose formats", "multi_select": true,
                            "options": [["label": "Text"], ["label": "PDF"]], "default": "1"]
 let confirm: [String: Any] = ["type": "confirm", "question": "Overwrite draft?", "risk": "high"]
+let impact = "The previous draft cannot be restored."
+let redundant: [[String: Any]] = [["label": "  Cancel "], ["label": "Allow", "description": ""]]
+let repaired = try UserAskParser.parse(["questions": [confirm.merging([
+    "options": redundant, "impact": impact, "default": "1", "multi_select": true
+]) { _, next in next }]]).get().questions[0]
+expect(repaired.type == .confirm && repaired.question == "Overwrite draft?" && repaired.impact == impact &&
+       repaired.risk == .high && repaired.options == nil && !repaired.multiSelect && repaired.defaultValue == nil,
+       "redundant buttons do not alter confirmation scope or create a default")
+var repairedAsk = PendingAsk(requestId: "repair", sessionId: "session", toolCallId: "call", questions: [repaired],
+                             createdAt: Date(timeIntervalSince1970: 1000), timeoutMinutes: 5)
+expect(repairedAsk.submit(0, now: Date(timeIntervalSince1970: 1000)) == .rejected &&
+       repairedAsk.resolveTimedOut() && repairedAsk.resultStatuses == [.timeout], "a repaired request still needs explicit approval")
+let localized = try UserAskParser.parse(["questions": [confirm.merging(["options": ["允许", "取消"]]) { _, next in next }]]).get()
+expect(localized.questions[0].type == .confirm, "Chinese built-in confirmation button pair")
+let invalidConfirmOptions: [Any] = ["yes", ["Allow", "Yes"], ["Allow", "Cancel", "Later"],
+    ["Overwrite just this draft", "Cancel"], ["Always allow", "Cancel"],
+    [["label": "Allow", "description": "Only if backed up"], ["label": "Cancel"]],
+    [["label": "Allow", "scope": "only once"], ["label": "Cancel"]]]
+for item in invalidConfirmOptions {
+    let malformed = confirm.merging(["options": item]) { _, next in next }
+    if case .success = UserAskParser.parse(["questions": [pick, malformed]]) { fatalError("ambiguous confirmation accepted") }
+}
+expect(UserAskParser.validationFailureLimit == 2, "one correction attempt per run after the first validation error")
 let input = try UserAskParser.parse(["questions": [pick, confirm]]).get()
 expect(input.questions.map(\.type) == [.options, .confirm], "structured question order")
 expect(input.questions[0].multiSelect && input.questions[0].timeoutSuggestion == "PDF", "options and unconfirmed default")

@@ -41,11 +41,11 @@ extension AIChatViewModel {
             "type": AgentToolParam(type: .string, description: "Required: options or confirm.", enumValues: ["options", "confirm"]),
             "question": AgentToolParam(type: .string, description: "Question text; for confirm name the exact action."),
             "header": AgentToolParam(type: .string, description: "Short chip, maximum 12 characters."),
-            "options": AgentToolParam(type: .array, description: "2–4 distinct options. Omit for open-ended questions.", items: option, minItems: 2, maxItems: 4),
-            "multi_select": AgentToolParam(type: .boolean, description: "Allow multiple option selection."),
-            "impact": AgentToolParam(type: .string, description: "What may be lost and whether reversible."),
-            "risk": AgentToolParam(type: .string, description: "Visual risk level only.", enumValues: ["medium", "high"]),
-            "default": AgentToolParam(type: .string, description: "Optional zero-based unconfirmed suggestion index."),
+            "options": AgentToolParam(type: .array, description: "Only for type=options: 2–4 distinct choices. Omit for open-ended questions and confirmations.", items: option, minItems: 2, maxItems: 4),
+            "multi_select": AgentToolParam(type: .boolean, description: "Only for type=options with choices; omit for confirmations."),
+            "impact": AgentToolParam(type: .string, description: "For type=confirm: what may be lost and whether reversible."),
+            "risk": AgentToolParam(type: .string, description: "Visual risk for type=confirm only.", enumValues: ["medium", "high"]),
+            "default": AgentToolParam(type: .string, description: "Only for type=options with choices; zero-based unconfirmed suggestion index, never a decision."),
         ], required: ["type", "question"])
         return AgentToolDefinition(
             name: UserAskTool.name,
@@ -58,19 +58,18 @@ extension AIChatViewModel {
         )
     }
 
-    func executeUserAsk(args: [String: Any], toolUseId: String, msgIdx: Int, blockIdx: Int) async -> (output: String, success: Bool) {
+    func executeUserAsk(args: [String: Any]?, toolUseId: String, msgIdx: Int, blockIdx: Int) async -> (output: String, success: Bool) {
+        guard !userAskValidationExhausted else {
+            return rejectUserAsk(UserAskParser.validationStopped, msgIdx: msgIdx, blockIdx: blockIdx)
+        }
         let request: UserAskRequest
-        switch UserAskParser.parse(args) {
+        switch UserAskParser.parse(args ?? [:]) {
         case .success(let r): request = r
         case .failure(let e):
-            let out = "Error: \(e.message)"
-            setBlockContent(msgIdx: msgIdx, blockIdx: blockIdx, out)
-            // Never asked: same as a preflight rejection for the card and the
-            // not-sent run (the caller would mark it failed a moment later).
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                messages[msgIdx].blocks[blockIdx].toolStatus = .failed(message: out)
-            }
-            return (out, false)
+            userAskValidationFailures += 1
+            let guidance = userAskValidationExhausted ? UserAskParser.validationStopped :
+                "Correct the arguments once; do not resend unchanged. No approval was obtained."
+            return rejectUserAsk("\(e.message) \(guidance)", msgIdx: msgIdx, blockIdx: blockIdx)
         }
         guard let sessionId else {
             let out = UserAskResolver.encode(UserAskResolver.unavailable(request.questions))
@@ -113,6 +112,15 @@ extension AIChatViewModel {
         setBlockContent(msgIdx: msgIdx, blockIdx: blockIdx, result)
         notifyUserAskHeightChanged(msgIdx: msgIdx, blockIdx: blockIdx)
         return (result, true)
+    }
+
+    private func rejectUserAsk(_ reason: String, msgIdx: Int, blockIdx: Int) -> (output: String, success: Bool) {
+        let out = "Error: \(reason)"
+        setBlockContent(msgIdx: msgIdx, blockIdx: blockIdx, out)
+        if messages.indices.contains(msgIdx), messages[msgIdx].blocks.indices.contains(blockIdx) {
+            messages[msgIdx].blocks[blockIdx].toolStatus = .failed(message: out)
+        }
+        return (out, false)
     }
 
     private func setBlockContent(msgIdx: Int, blockIdx: Int, _ text: String) {
