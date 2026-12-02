@@ -185,106 +185,119 @@ private struct LegacyContentView: View {
 
     var body: some View {
         NavigationView {
-            List {
-                Section {
-                    HStack(spacing: 12) {
-                        Button {
-                            withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
-                            if groupsExpanded { reloadFolders() }
-                        } label: {
-                            Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Button { creatingGroup = true } label: {
-                            Image(systemName: "folder.badge.plus")
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("新建分组"))
+            utilitySheets
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+        .id(petNavigationIdentity)
+    }
+
+    // Keep the iOS 15 list, toolbar, event subscriptions and presentations
+    // in separate expressions; one modifier chain exhausted the type checker.
+    private var homeList: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Button {
+                        withAnimation(MinisMotion.transition) { groupsExpanded.toggle() }
+                        if groupsExpanded { reloadFolders() }
+                    } label: {
+                        Label("会话分组", systemImage: groupsExpanded ? "folder.fill" : "folder")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .listRowSeparator(.hidden)
-                    if groupsExpanded {
-                        // Every interactive element must be its OWN List row.
-                        // A single row holding a VStack of buttons + links lets
-                        // SwiftUI hand every tap to the row's button, which is
-                        // exactly why "开始新会话" and the member rows inside a
-                        // group stopped opening.
-                        ForEach(folders) { folder in
-                            DisclosuredGroupHeader(
-                                folder: folder,
-                                memberCount: sessionRows.grouped[folder.id]?.count ?? 0,
-                                expanded: expandedGroups.contains(folder.id),
-                                onToggle: { toggleGroup(folder.id) },
-                                onManage: { managingFolder = folder }
-                            )
+                    .buttonStyle(.plain)
+                    Button { creatingGroup = true } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("新建分组"))
+                }
+                .listRowSeparator(.hidden)
+                if groupsExpanded {
+                    // Every interactive element must be its OWN List row.
+                    // A single row holding a VStack of buttons + links lets
+                    // SwiftUI hand every tap to the row's button, which is
+                    // exactly why "开始新会话" and the member rows inside a
+                    // group stopped opening.
+                    ForEach(folders) { folder in
+                        DisclosuredGroupHeader(
+                            folder: folder,
+                            memberCount: sessionRows.grouped[folder.id]?.count ?? 0,
+                            expanded: expandedGroups.contains(folder.id),
+                            onToggle: { toggleGroup(folder.id) },
+                            onManage: { managingFolder = folder }
+                        )
+                        .listRowSeparator(.hidden)
+                        if expandedGroups.contains(folder.id) {
+                            Button { startDraft(in: folder.id) } label: {
+                                Label("开始新会话", systemImage: "plus.bubble")
+                            }
                             .listRowSeparator(.hidden)
-                            if expandedGroups.contains(folder.id) {
-                                Button { startDraft(in: folder.id) } label: {
-                                    Label("开始新会话", systemImage: "plus.bubble")
-                                }
-                                .listRowSeparator(.hidden)
-                                let members = sessionRows.grouped[folder.id] ?? []
-                                if members.isEmpty {
-                                    Text("组内暂无会话")
-                                        .font(.footnote)
-                                        .foregroundColor(.secondary)
-                                        .listRowSeparator(.hidden)
-                                }
-                                ForEach(members) { entry in
-                                    LegacySessionRow(
-                                        entry: entry,
-                                        selectionMode: $selectionMode,
-                                        selectedSessions: $selectedSessions,
-                                        onChange: reload,
-                                        showsActivity: true
-                                    )
+                            let members = sessionRows.grouped[folder.id] ?? []
+                            if members.isEmpty {
+                                Text("组内暂无会话")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
                                     .listRowSeparator(.hidden)
-                                }
+                            }
+                            ForEach(members) { entry in
+                                LegacySessionRow(
+                                    entry: entry,
+                                    selectionMode: $selectionMode,
+                                    selectedSessions: $selectedSessions,
+                                    onChange: reload,
+                                    showsActivity: true
+                                )
+                                .listRowSeparator(.hidden)
                             }
                         }
                     }
                 }
-                .listSectionSeparator(.hidden)
-                if sessionRows.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 38))
-                            .foregroundColor(.secondary)
-                        Text("No Conversations")
-                            .font(.headline)
-                        Text("Start a new chat or refresh the list.")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+            }
+            .listSectionSeparator(.hidden)
+            if sessionRows.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 38))
+                        .foregroundColor(.secondary)
+                    Text("No Conversations")
+                        .font(.headline)
+                    Text("Start a new chat or refresh the list.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(sessionRows.ungrouped) { entry in
+                    LegacySessionRow(
+                        entry: entry,
+                        selectionMode: $selectionMode,
+                        selectedSessions: $selectedSessions,
+                        onChange: reload,
+                        showsActivity: true
+                    )
                     .listRowSeparator(.hidden)
-                } else {
-                    ForEach(sessionRows.ungrouped) { entry in
-                        LegacySessionRow(
-                            entry: entry,
-                            selectionMode: $selectionMode,
-                            selectedSessions: $selectedSessions,
-                            onChange: reload,
-                            showsActivity: true
-                        )
-                        .listRowSeparator(.hidden)
-                    }
                 }
             }
-            .listStyle(PlainListStyle())
-            .background {
-                // HIG: the home screen is content, not a floating layer.
-                // Keep its navigation bar opaque; only the chat page opts
-                // into the thin material treatment.
-                MinisLegacyBarBackdrop(solid: true)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
+        }
+        .listStyle(PlainListStyle())
+        .background {
+            // HIG: the home screen is content, not a floating layer.
+            // Keep its navigation bar opaque; only the chat page opts
+            // into the thin material treatment.
+            MinisLegacyBarBackdrop(solid: true)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
+    }
+
+    private var navigationContent: some View {
+        homeList
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     MinisToolbarCapsule {
@@ -348,6 +361,10 @@ private struct LegacyContentView: View {
                 }
                 .hidden()
             )
+    }
+
+    private var settingsEvents: some View {
+        navigationContent
             .onAppear {
                 reload()
                 shareCoordinator.checkForPendingShare()
@@ -368,6 +385,10 @@ private struct LegacyContentView: View {
                 // Both lock publishers are willSet; re-read after publication.
                 resumePendingSettings()
             }
+    }
+
+    private var sessionEvents: some View {
+        settingsEvents
             .onReceive(petNavigation.$route) { _ in
                 Task { @MainActor in
                     await Task.yield()
@@ -387,6 +408,10 @@ private struct LegacyContentView: View {
                     resumePendingSettings()
                 }
             }
+    }
+
+    private var settingsAndGroupSheets: some View {
+        sessionEvents
             .sheet(isPresented: $showingSettings, onDismiss: {
                 settingsRoute = nil
                 reload()
@@ -442,6 +467,10 @@ private struct LegacyContentView: View {
                 }
                 .onAppear { legacyModalDidAppear(.createGroup) }
             }
+    }
+
+    private var utilitySheets: some View {
+        settingsAndGroupSheets
             .fullScreenCover(isPresented: $showingTerminal, onDismiss: { legacyModalDidDismiss(.terminal) }) {
                 MinisNavigationContainer { ISHTerminalView(showCloseButton: true) }
                     .onAppear { legacyModalDidAppear(.terminal) }
@@ -469,9 +498,6 @@ private struct LegacyContentView: View {
             .onChange(of: keepScreenAwake) { enabled in
                 UIApplication.shared.isIdleTimerDisabled = enabled
             }
-        }
-        .navigationViewStyle(StackNavigationViewStyle())
-        .id(petNavigationIdentity)
     }
 
     private func legacyModalDidAppear(_ modal: LegacyHomeModal) {
