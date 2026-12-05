@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Run the production WorkBuddy parsers and type-check the six iOS sources.
+"""Run production WorkBuddy parsers/presenter and type-check the six iOS sources.
 
 Uses only synthetic fixtures and build-time stubs for unrelated application
 services. No Keychain methods, network requests, or account operations execute.
+The portable source gate runs even without Swift; it is NOT a compiler/test substitute.
 """
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,8 +19,9 @@ IOS = ROOT / 'src/ios'
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
 args = parser.parse_args()
+subprocess.run([sys.executable, str(ROOT/'scripts/ios15/check-workbuddy-checkin-ui.py')], check=True)
 if not shutil.which('swiftc') or not shutil.which('xcrun'):
-    print('UNAVAILABLE: macOS Swift/Xcode is needed for production WorkBuddy fixture execution and iOS 15 type-checking.')
+    print('UNAVAILABLE: macOS Swift/Xcode is needed for production WorkBuddy XCTest execution (including the check-in presenter) and iOS 15 type-checking. Portable source checks do not execute Swift.')
     raise SystemExit(2 if args.require_swift else 0)
 
 # Stubs describe dependencies only, never copy the logic being tested.
@@ -59,13 +63,8 @@ import Combine
     var body: some View { NavigationView { content } }
 }
 '''
-methods = [
-    'testRoutesStayAtTheFirstPartyOrigin', 'testHandoffAndChatRejectUntrustedURLs',
-    'testPollOnlyContinuesOnExplicitPending', 'testRefreshUsesAbsoluteMillisecondsAndRelativeSeconds',
-    'testAccountRefreshMustConfirmTheSamePersonalAccount', 'testCreditsRemainDecimalAndUnknownPlanIsNotInvented',
-    'testCheckInUsesServerFlagsRatherThanRewardAssumptions', 'testCatalogIsAccountScopedAndPreservesServerCapabilities',
-    'testQuotaDescriptorRecognizesWorkBuddyWithoutRelayProbes',
-]
+# The real XCTest runner auto-discovers every test, including presenter tests.
+methods = re.findall(r'^\s+func (test\w+)\(', (IOS/'MinisTests/WorkBuddyTests.swift').read_text(), re.M)
 core = [str(IOS/'Providers/WorkBuddy'/(x+'.swift')) for x in
         ['WorkBuddyOAuthManager','WorkBuddyCredits','WorkBuddyModelsAPI']]
 # Compile the actual descriptor and adapters too: they use a distinct
@@ -106,4 +105,4 @@ let package = Package(name: "WorkBuddyFixtures", platforms: [.macOS(.v12)],
     run(['xcrun','--sdk','iphoneos','swiftc','-swift-version','5','-typecheck',
          '-target','arm64-apple-ios15.0','-sdk',sdk,'-module-name','WorkBuddyCompileFixture',
          str(dependencies),str(ui_dependencies),*core,*ui])
-print('PASS: 9 production XCTest fixtures, all six WorkBuddy sources and the three quota production files type-check for iOS 15. Full app linking and device behavior remain separate.')
+print(f'PASS: {len(methods)} production XCTest fixtures (including the check-in presenter), all six WorkBuddy sources and the three quota production files type-check for iOS 15. Full app linking and device behavior remain separate.')

@@ -62,6 +62,70 @@ struct WorkBuddyCheckInStatus: Equatable {
     }
 }
 
+/// Pure UI projection of the existing domestic check-in contract. It never
+/// refreshes, claims, or infers eligibility from the balance or reward amount.
+struct WorkBuddyCheckInPresentation {
+    enum State: Equatable {
+        case querying, unknown, failed, inactive, checkedIn, providerDisabled, available
+    }
+
+    let state: State
+    private let credit: Decimal?
+    var canClaim: Bool { state == .available }
+    // A disabled provider or invalid status must not block the read-only recovery path.
+    var canRefresh: Bool { state != .querying }
+
+    init(status: WorkBuddyCheckInStatus?, isBusy: Bool, isEnabled: Bool, error: String?) {
+        credit = status?.credit
+        if isBusy { state = .querying }
+        else if status?.checkedIn == true { state = .checkedIn }
+        else if let status = status, !status.active { state = .inactive }
+        // Snapshot.error is shared with credit reads. Only this known local
+        // check-in error invalidates an otherwise valid, unclaimed status (cooldown).
+        // Arbitrary credit refresh errors must not become check-in failures.
+        else if error == WorkBuddyDataError.checkInFailed.localizedDescription { state = .failed }
+        else if status == nil { state = error == nil ? .unknown : .failed }
+        else if !isEnabled { state = .providerDisabled }
+        else { state = .available }
+    }
+
+    var buttonTitle: String {
+        switch state {
+        case .querying: return AppLocalized("Checking check-in status…")
+        case .unknown: return AppLocalized("Check-in status unknown")
+        case .failed: return AppLocalized("Check-in not confirmed")
+        case .inactive: return AppLocalized("Check-in unavailable")
+        case .checkedIn: return AppLocalized("Checked in today")
+        case .providerDisabled: return AppLocalized("Enable provider to check in")
+        case .available: return AppLocalized("Daily check-in")
+        }
+    }
+
+    var message: String {
+        switch state {
+        case .querying:
+            return AppLocalized("Checking today's check-in status. Please wait.")
+        case .unknown:
+            return AppLocalized("Refresh to check today's check-in status.")
+        case .failed:
+            // The shared store does not tell us whether a claim was dispatched.
+            // Do not assert that a request was sent, failed, or is safe to retry.
+            return AppLocalized("Could not confirm the check-in status or result. Refresh the status before trying again.")
+        case .inactive:
+            return AppLocalized("The provider reports that check-in is inactive. No claim will be sent while it is inactive. Refresh later to check again.")
+        case .checkedIn:
+            if let credit = credit {
+                return String(format: AppLocalized("Checked in today (+%@ credits)"), WorkBuddyNumber.display(credit))
+            }
+            return AppLocalized("Checked in today")
+        case .providerDisabled:
+            return AppLocalized("This provider is disabled. Refresh is still available; enable it before checking in.")
+        case .available:
+            return AppLocalized("Not checked in today")
+        }
+    }
+}
+
 enum WorkBuddyNumber {
     static func decimal(_ value: Any?) -> Decimal? {
         let text: String

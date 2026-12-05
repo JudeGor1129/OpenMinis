@@ -4,6 +4,140 @@ import XCTest
 /// Synthetic responses only. These tests do not call WorkBuddy, change
 /// Keychain, sign in, or send a check-in.
 final class WorkBuddyTests: XCTestCase {
+    func testCheckInPresenterStateMatrix() {
+        typealias State = WorkBuddyCheckInPresentation.State
+        let available = WorkBuddyCheckInStatus(active: true, checkedIn: false, credit: nil)
+        let inactive = WorkBuddyCheckInStatus(active: false, checkedIn: false, credit: nil)
+        let checked = WorkBuddyCheckInStatus(active: true, checkedIn: true, credit: 25)
+        let creditError = WorkBuddyDataError.invalidCredits.localizedDescription
+        let claimError = WorkBuddyDataError.checkInFailed.localizedDescription
+        let rows: [(WorkBuddyCheckInStatus?, String?, State)] = [
+            (nil, nil, .unknown), (nil, creditError, .failed), (nil, claimError, .failed),
+            (nil, WorkBuddyDataError.invalidCheckIn.localizedDescription, .failed),
+            (inactive, nil, .inactive), (inactive, creditError, .inactive), (inactive, claimError, .inactive),
+            (available, nil, .available), (available, creditError, .available), (available, claimError, .failed),
+            (checked, nil, .checkedIn), (checked, creditError, .checkedIn), (checked, claimError, .checkedIn),
+            (.init(active: false, checkedIn: true, credit: nil), nil, .checkedIn),
+        ]
+        for (status, error, base) in rows {
+            for enabled in [false, true] {
+                for busy in [false, true] {
+                    let value = WorkBuddyCheckInPresentation(status: status, isBusy: busy, isEnabled: enabled, error: error)
+                    let expected: State = busy ? .querying : (base == .available && !enabled ? .providerDisabled : base)
+                    XCTAssertEqual(value.state, expected)
+                    XCTAssertEqual(value.canClaim, expected == .available)
+                    XCTAssertEqual(value.canRefresh, !busy)
+                    XCTAssertFalse(value.buttonTitle.isEmpty)
+                    XCTAssertFalse(value.message.isEmpty)
+                }
+            }
+        }
+    }
+
+    func testCheckInPresenterExplainsUnknownInactiveAndFailure() {
+        let unknown = WorkBuddyCheckInPresentation(status: nil, isBusy: false, isEnabled: true, error: nil)
+        let inactive = WorkBuddyCheckInPresentation(status: .init(active: false, checkedIn: false, credit: nil),
+            isBusy: false, isEnabled: true, error: nil)
+        let failed = WorkBuddyCheckInPresentation(status: nil, isBusy: false, isEnabled: true, error: "fixture-status-error")
+        XCTAssertEqual(unknown.buttonTitle, AppLocalized("Check-in status unknown"))
+        XCTAssertEqual(unknown.message, AppLocalized("Refresh to check today's check-in status."))
+        XCTAssertEqual(inactive.buttonTitle, AppLocalized("Check-in unavailable"))
+        XCTAssertEqual(inactive.message, AppLocalized("The provider reports that check-in is inactive. No claim will be sent while it is inactive. Refresh later to check again."))
+        XCTAssertEqual(failed.buttonTitle, AppLocalized("Check-in not confirmed"))
+        XCTAssertEqual(failed.message, AppLocalized("Could not confirm the check-in status or result. Refresh the status before trying again."))
+        XCTAssertNotEqual(unknown.message, inactive.message)
+        XCTAssertNotEqual(unknown.message, failed.message)
+        for value in [unknown, inactive, failed] {
+            XCTAssertFalse(value.canClaim)
+            XCTAssertTrue(value.canRefresh)
+        }
+        let busy = WorkBuddyCheckInPresentation(status: nil, isBusy: true, isEnabled: true, error: "fixture-old-error")
+        XCTAssertEqual(busy.buttonTitle, AppLocalized("Checking check-in status…"))
+        XCTAssertEqual(busy.message, AppLocalized("Checking today's check-in status. Please wait."))
+    }
+
+    func testCheckInPresenterDoesNotInferEligibilityFromReward() {
+        for credit in [nil, Decimal.zero, Decimal(25)] as [Decimal?] {
+            for active in [false, true] {
+                for checked in [false, true] {
+                    let status = WorkBuddyCheckInStatus(active: active, checkedIn: checked, credit: credit)
+                    let value = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: true, error: nil)
+                    XCTAssertEqual(value.canClaim, active && !checked)
+                    if checked { XCTAssertEqual(value.state, .checkedIn) }
+                }
+            }
+        }
+    }
+
+    func testCheckInPresenterCreditErrorsDoNotInventCheckInFailure() {
+        for status in [WorkBuddyCheckInStatus(active: false, checkedIn: false, credit: nil),
+                       .init(active: true, checkedIn: false, credit: nil),
+                       .init(active: true, checkedIn: true, credit: 25)] {
+            let original = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: true, error: nil)
+            for error in ["fixture-credit-network-error", WorkBuddyDataError.invalidCredits.localizedDescription] {
+                let value = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: true, error: error)
+                XCTAssertEqual(value.state, original.state)
+                XCTAssertEqual(value.canClaim, original.canClaim)
+                XCTAssertEqual(value.buttonTitle, original.buttonTitle)
+                XCTAssertEqual(value.message, original.message)
+            }
+        }
+    }
+
+    func testCheckInPresenterRequiresSeparateRefreshAfterInvalidation() {
+        let available = WorkBuddyCheckInStatus(active: true, checkedIn: false, credit: nil)
+        let confirmed = WorkBuddyCheckInPresentation(status: available, isBusy: false, isEnabled: true, error: nil)
+        XCTAssertTrue(confirmed.canClaim)
+        let invalidated = WorkBuddyCheckInPresentation(status: nil, isBusy: false, isEnabled: true, error: "fixture-status-error")
+        XCTAssertEqual(invalidated.state, .failed)
+        XCTAssertFalse(invalidated.canClaim)
+        XCTAssertTrue(invalidated.canRefresh)
+        // The store's known cooldown/unconfirmed-result error also requires a
+        // separate refresh even when its last status was active and unclaimed.
+        let unconfirmed = WorkBuddyCheckInPresentation(status: available, isBusy: false, isEnabled: true,
+            error: WorkBuddyDataError.checkInFailed.localizedDescription)
+        XCTAssertEqual(unconfirmed.state, .failed)
+        XCTAssertFalse(unconfirmed.canClaim)
+        XCTAssertTrue(unconfirmed.canRefresh)
+        let stillUnknown = WorkBuddyCheckInPresentation(status: nil, isBusy: false, isEnabled: true, error: nil)
+        XCTAssertFalse(stillUnknown.canClaim)
+        let refreshed = WorkBuddyCheckInPresentation(status: available, isBusy: false, isEnabled: true, error: nil)
+        XCTAssertTrue(refreshed.canClaim)
+        let disabled = WorkBuddyCheckInPresentation(status: available, isBusy: false, isEnabled: false, error: nil)
+        XCTAssertFalse(disabled.canClaim)
+        XCTAssertTrue(disabled.canRefresh)
+        XCTAssertEqual(disabled.message, AppLocalized("This provider is disabled. Refresh is still available; enable it before checking in."))
+    }
+
+    func testCheckInPresenterShowsOnlyReportedReward() {
+        let noReward = WorkBuddyCheckInPresentation(status: .init(active: true, checkedIn: true, credit: nil),
+            isBusy: false, isEnabled: true, error: nil)
+        XCTAssertEqual(noReward.message, AppLocalized("Checked in today"))
+        for credit in [Decimal.zero, Decimal(string: "25.125")!] {
+            let value = WorkBuddyCheckInPresentation(status: .init(active: true, checkedIn: true, credit: credit),
+                isBusy: false, isEnabled: true, error: nil)
+            XCTAssertEqual(value.message, String(format: AppLocalized("Checked in today (+%@ credits)"), WorkBuddyNumber.display(credit)))
+            XCTAssertFalse(value.canClaim)
+        }
+    }
+
+    func testCheckInPresenterPreservesInactiveParserContract() throws {
+        // Existing parser intentionally ignores today_* when active is false.
+        // This test records that limitation; it does not change API semantics.
+        let parsed = try WorkBuddyCheckInStatus.parse(["code": 0,
+            "data": ["active": false, "today_checked_in": true, "today_credit": 25]])
+        XCTAssertFalse(parsed.active)
+        XCTAssertFalse(parsed.checkedIn)
+        XCTAssertNil(parsed.credit)
+        let value = WorkBuddyCheckInPresentation(status: parsed, isBusy: false, isEnabled: true, error: nil)
+        XCTAssertEqual(value.state, .inactive)
+        XCTAssertFalse(value.canClaim)
+        // If a trusted model does carry checkedIn=true, never offer a repeat claim.
+        let explicit = WorkBuddyCheckInPresentation(status: .init(active: false, checkedIn: true, credit: 25),
+            isBusy: false, isEnabled: true, error: nil)
+        XCTAssertEqual(explicit.state, .checkedIn)
+        XCTAssertFalse(explicit.canClaim)
+    }
     func testRoutesStayAtTheFirstPartyOrigin() throws {
         let expected: [(WorkBuddyAPI.Route, String, String)] = [
             (.begin, "POST", "/v2/plugin/auth/state"),

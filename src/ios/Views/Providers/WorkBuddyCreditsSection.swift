@@ -10,6 +10,8 @@ struct WorkBuddyCreditsSection: View {
         if let binding = auth.binding(instanceId: instance.id) {
             let state = store.snapshot(instanceId: instance.id)
             let busy = store.isBusy(instanceId: instance.id)
+            let checkIn = WorkBuddyCheckInPresentation(status: state?.checkIn, isBusy: busy,
+                isEnabled: instance.isEnabled, error: state?.error)
             Section {
                 if let credits = state?.credits {
                     if let plan = credits.plan { amountRow("Plan credits", amount: plan) }
@@ -26,10 +28,19 @@ struct WorkBuddyCreditsSection: View {
                 } else {
                     Text("Credits not loaded").foregroundStyle(.secondary)
                 }
-                Button("Daily check-in") {
+                Button {
+                    // Unknown/failed status must be recovered by the separate refresh action.
+                    guard checkIn.canClaim else { return }
                     Task { await store.checkIn(instanceId: instance.id) }
+                } label: {
+                    HStack {
+                        if checkIn.state == .querying { ProgressView() }
+                        Text(verbatim: checkIn.buttonTitle)
+                    }
+                    .frame(minHeight: 44)
                 }
-                .disabled(busy || !instance.isEnabled)
+                .disabled(!checkIn.canClaim)
+                .accessibilityHint(Text(verbatim: checkIn.message))
                 Toggle("Automatic check-in", isOn: Binding(
                     get: { store.automaticEnabled(instanceId: instance.id) },
                     set: { store.setAutomatic($0, instanceId: instance.id) }
@@ -39,27 +50,18 @@ struct WorkBuddyCreditsSection: View {
                 HStack {
                     Text("WorkBuddy credits")
                     Spacer()
-                    if busy { ProgressView() }
-                    else {
-                        Button { Task { await store.refresh(instanceId: instance.id) } } label: {
-                            Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(Text("Refresh credits"))
+                    Button { Task { await store.refresh(instanceId: instance.id) } } label: {
+                        Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(!checkIn.canRefresh)
+                    .accessibilityLabel(Text("Refresh credits and check-in status"))
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: checkIn.message)
                     Text("Checks in when Minis is opened and the provider says today's check-in is available. Does not run after Minis is closed.")
-                    if let checkIn = state?.checkIn {
-                        if !checkIn.active { Text("Check-in is not currently available for this account.") }
-                        else if checkIn.checkedIn {
-                            if let credit = checkIn.credit {
-                                Text(String(format: AppLocalized("Checked in today (+%@ credits)"), WorkBuddyNumber.display(credit)))
-                            } else { Text("Checked in today") }
-                        } else { Text("Not checked in today") }
-                    }
-                    if let message = state?.error { Text(message).foregroundStyle(.orange) }
+                    if !busy, let message = state?.error { Text(message).foregroundStyle(.orange) }
                 }
             }
             .task(id: binding.sessionID) {

@@ -2,6 +2,153 @@ import Foundation
 import SwiftAnthropic
 import os.log
 
+// MARK: - Protocol load lifetime (Foundation-only; exercised by fixtures)
+
+/// Per-request admission, never a lock around client/Foundation callbacks.
+/// stop() closes admission without waiting for an already admitted callback:
+/// that callback may synchronously wait for stop() on another thread. Admitted
+/// work drains with resources retained; terminal notification and cleanup run
+/// once, outside the lock, only after that work has returned.
+/// The transition to .finished commits terminal admission: a later stop may
+/// return before that admitted closure runs, and does not revoke it. stop wins
+/// over .finishing while work is draining. These are admission guarantees, not
+/// a promise that no previously admitted client call can run after stop returns.
+final class ProtocolLoadLifetime {
+    struct Resources {
+        let resume: () -> Void
+        let cancel: () -> Void
+        let finish: () -> Void
+    }
+    private enum Phase { case open, finishing, finished, cancelled }
+    private let lock = NSLock()
+    private var phase = Phase.open
+    private var started = false
+    private var inFlight = 0
+    private var resumeAdmitted = false
+    private var resources: Resources?
+    private var pendingTerminal: (() -> Void)?
+
+    // Only internal state transitions belong here, never external callbacks.
+    private func withState<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    var isOpen: Bool { withState { phase == .open } }
+
+    func upload(with request: URLRequest, body: Data, delegate: URLSessionDelegate,
+                beforeResume: () -> Void = {}) {
+        start {
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            let task = session.uploadTask(with: request, from: body)
+            beforeResume()
+            return Resources(
+                resume: { task.resume() },
+                cancel: { task.cancel(); session.invalidateAndCancel() },
+                finish: { session.finishTasksAndInvalidate() }
+            )
+        }
+    }
+
+    /// A stop before admission creates nothing. A stop during the factory
+    /// prevents resume. An already admitted resume may race a later stop, but
+    /// cleanup waits for it to return and then cancels exactly once.
+    @discardableResult
+    func start(_ make: () -> Resources) -> Bool {
+        let admitted = withState { () -> Bool in
+            guard phase == .open, !started else { return false }
+            started = true
+            inFlight += 1
+            return true
+        }
+        guard admitted else { return false }
+        defer { endOperation() }
+        let created = make()
+        let shouldResume = withState { () -> Bool in
+            resources = created
+            guard phase == .open else { return false }
+            resumeAdmitted = true
+            return true
+        }
+        if shouldResume { created.resume() }
+        return shouldResume
+    }
+
+    /// No admission after cancellation. Work already admitted can finish; the
+    /// caller/session still owns its callback data and delegate until it does.
+    @discardableResult
+    func deliver(_ event: () -> Void) -> Bool {
+        let admitted = withState { () -> Bool in
+            guard phase == .open else { return false }
+            inFlight += 1
+            return true
+        }
+        guard admitted else { return false }
+        defer { endOperation() }
+        event()
+        return true
+    }
+
+    func complete(_ terminalEvent: @escaping () -> Void) {
+        let action = withState { () -> (() -> Void)? in
+            guard phase == .open else { return nil }
+            phase = .finishing
+            pendingTerminal = terminalEvent
+            return takeActionLocked()
+        }
+        action?()
+    }
+
+    func stop() {
+        let detached = withState { () -> ((() -> Void)?, (() -> Void)?) in
+            guard phase == .open || phase == .finishing else { return (nil, nil) }
+            phase = .cancelled
+            // Release a suppressed callback's captures outside the state lock.
+            let discarded = pendingTerminal
+            pendingTerminal = nil
+            return (takeActionLocked(), discarded)
+        }
+        withExtendedLifetime(detached.1) { detached.0?() }
+    }
+
+    private func endOperation() {
+        let action = withState { () -> (() -> Void)? in
+            precondition(inFlight > 0)
+            inFlight -= 1
+            return takeActionLocked()
+        }
+        action?()
+    }
+
+    /// Called under lock. Detach ownership here; EXECUTE nothing under lock.
+    private func takeActionLocked() -> (() -> Void)? {
+        guard inFlight == 0 else { return nil }
+        switch phase {
+        case .open, .finished:
+            return nil
+        case .finishing:
+            phase = .finished
+            let terminal = pendingTerminal
+            let owned = resources
+            let didAdmitResume = resumeAdmitted
+            pendingTerminal = nil
+            resources = nil
+            return {
+                terminal?()
+                // Finishing an unresumed task would wait forever. Cancel it.
+                if didAdmitResume { owned?.finish() } else { owned?.cancel() }
+            }
+        case .cancelled:
+            let owned = resources
+            resources = nil
+            return { owned?.cancel() }
+        }
+    }
+}
+
+// MARK: - Anthropic transport
+
 // Category names the STREAM TRANSPORT, not an auth/token-refresh subsystem.
 // `OAuthURLProtocol` below is what carries the live Anthropic /v1/messages SSE
 // (it swaps x-api-key→Bearer inline and proxies the stream). A connection drop
@@ -592,23 +739,14 @@ private final class TokenBoxRegistry: @unchecked Sendable {
 /// `bytes(for:)` on URLSession work correctly.
 private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
-    private lazy var innerSession: URLSession = {
-        URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-    }()
-    private var innerTask: URLSessionDataTask?
+    private let lifetime = ProtocolLoadLifetime()
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
     private var captureToken: CapturedAPIRequest?
     #endif
-    private var isStopped = false
-    private let stateLock = NSLock()
 
-    // Do NOT invalidate innerSession in deinit.
-    // URLSession holds a strong ref to its delegate (self). Calling
-    // invalidateAndCancel during dealloc triggers an async delegate release
-    // that accesses freed memory → EXC_BAD_ACCESS.
-    // Cleanup is done in stopLoading() instead.
+    // Lifetime owns the session until stop or completion; no deinit invalidation.
 
     // MARK: - URLProtocol overrides
 
@@ -633,8 +771,10 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
         guard let tokenBox = TokenBoxRegistry.shared.box(for: oauthUUID) else {
             logger.error("[URLProtocol] No TokenBox found for UUID \(oauthUUID)")
-            client?.urlProtocol(self, didFailWithError: NSError(domain: "OAuthHTTPClient", code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "No token provider for this request"]))
+            lifetime.complete { [self] in
+                client?.urlProtocol(self, didFailWithError: NSError(domain: "OAuthHTTPClient", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "No token provider for this request"]))
+            }
             return
         }
 
@@ -753,15 +893,12 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
         // Fetch token asynchronously — no semaphore to avoid deadlock with @MainActor token refresh.
         tokenBox.fetchToken { [weak self] result in
             guard let self else { return }
-            self.stateLock.lock()
-            let stopped = self.isStopped
-            self.stateLock.unlock()
-            guard !stopped else { return }
+            guard self.lifetime.isOpen else { return }
 
             switch result {
             case .failure(let error):
                 logger.error("[URLProtocol] Token fetch error: \(error.localizedDescription)")
-                self.client?.urlProtocol(self, didFailWithError: error)
+                self.lifetime.complete { self.client?.urlProtocol(self, didFailWithError: error) }
                 return
             case .success(let token):
                 mutable.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -829,108 +966,93 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
             logger.info("[URLProtocol] Headers: \(headers.keys.sorted().joined(separator: ", "))")
             #endif
 
-            // Atomically check isStopped and create the upload task under the same lock.
-            // stopLoading() can fire on another thread between the token callback and here,
-            // invalidating innerSession. Creating a task on an invalidated session is a fatal NSException.
-            self.stateLock.lock()
-            guard !self.isStopped else {
-                self.stateLock.unlock()
-                return
+            // Recheck admission before creating the upload. An early stop
+            // creates nothing; work already admitted drains before cleanup.
+            self.lifetime.upload(with: mutable as URLRequest, body: capturedBody, delegate: self) {
+                #if DEBUG
+                AgentRequestTrace.shared.step("urlprotocol.sendUploadTask", detail: "bodyBytes=\(capturedBody.count)")
+                #endif
             }
-            #if DEBUG
-            AgentRequestTrace.shared.step("urlprotocol.sendUploadTask", detail: "bodyBytes=\(capturedBody.count)")
-            #endif
-            let task = self.innerSession.uploadTask(with: mutable as URLRequest, from: capturedBody)
-            self.innerTask = task
-            self.stateLock.unlock()
-            task.resume()
         }
     }
 
-    override func stopLoading() {
-        stateLock.lock()
-        isStopped = true
-        let task = innerTask
-        innerTask = nil
-        stateLock.unlock()
-        task?.cancel()
-        innerSession.invalidateAndCancel()
-    }
+    override func stopLoading() { lifetime.stop() }
 
     // MARK: - URLSessionDataDelegate (stream data incrementally)
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if let http = response as? HTTPURLResponse {
-            logger.info("[URLProtocol] Response status: \(http.statusCode)")
-            #if DEBUG
-            AgentRequestTrace.shared.step("urlprotocol.response", detail: "status=\(http.statusCode)")
-            AgentRequestTrace.shared.setHTTPResponse(status: http.statusCode, body: nil)
-            let respHeaders = (http.allHeaderFields as? [String: String])
-                ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
-            LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
-            #endif
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        completionHandler(.allow)
+        if !lifetime.deliver({
+            if let http = response as? HTTPURLResponse {
+                logger.info("[URLProtocol] Response status: \(http.statusCode)")
+                #if DEBUG
+                AgentRequestTrace.shared.step("urlprotocol.response", detail: "status=\(http.statusCode)")
+                AgentRequestTrace.shared.setHTTPResponse(status: http.statusCode, body: nil)
+                let respHeaders = (http.allHeaderFields as? [String: String])
+                    ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
+                LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
+                #endif
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            completionHandler(lifetime.isOpen ? .allow : .cancel)
+        }) { completionHandler(.cancel) }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if let http = dataTask.response as? HTTPURLResponse {
-            if http.statusCode >= 400 {
-                // Log and capture error response bodies for UI display
-                if let body = String(data: data, encoding: .utf8) {
-                    #if DEBUG
-                    logger.error("[URLProtocol] Error body (\(http.statusCode)): \(body.prefix(500))")
-                    #else
-                    logger.error("[URLProtocol] Error body (\(http.statusCode))")
-                    #endif
-                    LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
-                    #if DEBUG
-                    AgentRequestTrace.shared.setHTTPResponse(status: http.statusCode, body: body)
-                    AgentRequestTrace.shared.step("urlprotocol.errorBody", detail: String(body.prefix(500)))
-                    AgentRequestTrace.shared.finish(error: "HTTP \(http.statusCode): \(body.prefix(200))")
-                    #endif
+        lifetime.deliver {
+            if let http = dataTask.response as? HTTPURLResponse {
+                if http.statusCode >= 400 {
+                    // Log and capture error response bodies for UI display
+                    if let body = String(data: data, encoding: .utf8) {
+                        #if DEBUG
+                        logger.error("[URLProtocol] Error body (\(http.statusCode)): \(body.prefix(500))")
+                        #else
+                        logger.error("[URLProtocol] Error body (\(http.statusCode))")
+                        #endif
+                        LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
+                        #if DEBUG
+                        AgentRequestTrace.shared.setHTTPResponse(status: http.statusCode, body: body)
+                        AgentRequestTrace.shared.step("urlprotocol.errorBody", detail: String(body.prefix(500)))
+                        AgentRequestTrace.shared.finish(error: "HTTP \(http.statusCode): \(body.prefix(200))")
+                        #endif
+                    }
+                }
+                #if DEBUG
+                if let body = String(data: data, encoding: .utf8), !body.isEmpty {
+                    LastAPIRequestBody.shared.appendResponseBody(body, on: captureToken)
+                    if http.statusCode < 400 {
+                        let preview = String(body.prefix(300))
+                        let suffix = body.count > 300 ? "..." : ""
+                        logger.debug("[URLProtocol] Response data (\(data.count) bytes): \(preview)\(suffix)")
+                    }
+                }
+                #endif
+            }
+            // Filter out "data: [DONE]" from Anthropic-compatible proxies (OpenAI SSE convention)
+            if let str = String(data: data, encoding: .utf8) {
+                if str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" { return }
+                if str.contains("data: [DONE]") {
+                    let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
+                    if let fd = filtered.data(using: .utf8), !fd.isEmpty {
+                        client?.urlProtocol(self, didLoad: fd)
+                    }
+                    return
                 }
             }
-            #if DEBUG
-            if let body = String(data: data, encoding: .utf8), !body.isEmpty {
-                LastAPIRequestBody.shared.appendResponseBody(body, on: captureToken)
-                if http.statusCode < 400 {
-                    let preview = String(body.prefix(300))
-                    let suffix = body.count > 300 ? "..." : ""
-                    logger.debug("[URLProtocol] Response data (\(data.count) bytes): \(preview)\(suffix)")
-                }
-            }
-            #endif
+            client?.urlProtocol(self, didLoad: data)
         }
-        // Filter out "data: [DONE]" from Anthropic-compatible proxies (OpenAI SSE convention)
-        if let str = String(data: data, encoding: .utf8) {
-            if str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" { return }
-            if str.contains("data: [DONE]") {
-                let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
-                if let fd = filtered.data(using: .utf8), !fd.isEmpty {
-                    client?.urlProtocol(self, didLoad: fd)
-                }
-                return
-            }
-        }
-        client?.urlProtocol(self, didLoad: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error {
-            logger.error("[URLProtocol] Completed with error: \(error.localizedDescription)")
-            client?.urlProtocol(self, didFailWithError: error)
-        } else {
-            client?.urlProtocolDidFinishLoading(self)
+        lifetime.complete { [self] in
+            if let error {
+                logger.error("[URLProtocol] Completed with error: \(error.localizedDescription)")
+                client?.urlProtocol(self, didFailWithError: error)
+            } else {
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
-        // Don't call finishTasksAndInvalidate() here — the session holds a strong
-        // reference to its delegate (self), and invalidation releases it asynchronously.
-        // If the URLProtocol is deallocated before the invalidation callback fires,
-        // the session's delegate wrapper accesses freed memory (EXC_BAD_ACCESS).
-        // deinit already calls invalidateAndCancel() to clean up the session.
     }
 }
 
@@ -1610,17 +1732,14 @@ enum RequestBodyPatcher {
 /// `eager_input_streaming` — no auth changes. Used for API key mode.
 private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelegate {
 
-    private lazy var innerSession: URLSession = {
-        URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-    }()
-    private var innerTask: URLSessionDataTask?
+    private let lifetime = ProtocolLoadLifetime()
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
     private var captureToken: CapturedAPIRequest?
     #endif
 
-    // Do NOT invalidate innerSession in deinit — same reason as OAuthURLProtocol.
+    // Cleanup is explicit on stop and on completion.
 
     override class func canInit(with request: URLRequest) -> Bool {
         // Intercept ALL requests from this session (custom base URLs need patching too)
@@ -1666,68 +1785,67 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
         // Use uploadTask to guarantee the body is sent — dataTask can lose httpBody
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        let task = innerSession.uploadTask(with: mutable as URLRequest, from: bodyData)
-        innerTask = task
-        task.resume()
+        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self)
     }
 
-    override func stopLoading() {
-        innerTask?.cancel()
-        innerTask = nil
-        innerSession.invalidateAndCancel()
-    }
+    override func stopLoading() { lifetime.stop() }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        #if DEBUG
-        if let http = response as? HTTPURLResponse {
-            let respHeaders = (http.allHeaderFields as? [String: String])
-                ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
-            LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
-        }
-        #endif
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        completionHandler(.allow)
+        if !lifetime.deliver({
+            #if DEBUG
+            if let http = response as? HTTPURLResponse {
+                let respHeaders = (http.allHeaderFields as? [String: String])
+                    ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
+                LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
+            }
+            #endif
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            completionHandler(lifetime.isOpen ? .allow : .cancel)
+        }) { completionHandler(.cancel) }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
-            if let body = String(data: data, encoding: .utf8) {
-                LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
+        lifetime.deliver {
+            if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
+                if let body = String(data: data, encoding: .utf8) {
+                    LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
+                }
             }
-        }
-        #if DEBUG
-        if let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty {
-            LastAPIRequestBody.shared.appendResponseBody(chunk, on: captureToken)
-        }
-        #endif
-        // Filter out "data: [DONE]" lines that some Anthropic-compatible proxies append
-        // (OpenAI SSE convention). The SwiftAnthropic SDK doesn't expect this and will
-        // throw a DecodingError trying to parse "[DONE]" as JSON.
-        if let str = String(data: data, encoding: .utf8),
-           str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" {
-            // Swallow — don't forward to the SDK
-            return
-        }
-        // Also handle chunks that contain [DONE] mixed with other data
-        if let str = String(data: data, encoding: .utf8), str.contains("data: [DONE]") {
-            let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
-            if let filteredData = filtered.data(using: .utf8), !filteredData.isEmpty {
-                client?.urlProtocol(self, didLoad: filteredData)
+            #if DEBUG
+            if let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty {
+                LastAPIRequestBody.shared.appendResponseBody(chunk, on: captureToken)
             }
-            return
+            #endif
+            // Filter out "data: [DONE]" lines that some Anthropic-compatible proxies append
+            // (OpenAI SSE convention). The SwiftAnthropic SDK doesn't expect this and will
+            // throw a DecodingError trying to parse "[DONE]" as JSON.
+            if let str = String(data: data, encoding: .utf8),
+               str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" {
+                // Swallow — don't forward to the SDK
+                return
+            }
+            // Also handle chunks that contain [DONE] mixed with other data
+            if let str = String(data: data, encoding: .utf8), str.contains("data: [DONE]") {
+                let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
+                if let filteredData = filtered.data(using: .utf8), !filteredData.isEmpty {
+                    client?.urlProtocol(self, didLoad: filteredData)
+                }
+                return
+            }
+            client?.urlProtocol(self, didLoad: data)
         }
-        client?.urlProtocol(self, didLoad: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error {
-            client?.urlProtocol(self, didFailWithError: error)
-        } else {
-            client?.urlProtocolDidFinishLoading(self)
+        lifetime.complete { [self] in
+            if let error {
+                client?.urlProtocol(self, didFailWithError: error)
+            } else {
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
-        // Don't invalidate here — deinit handles it. See OAuthURLProtocol for details.
     }
 }
 
@@ -1795,10 +1913,7 @@ final class DualAuthHTTPClient: HTTPClient {
 /// Applies all the same request body patching as EagerStreamingURLProtocol.
 private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
-    private lazy var innerSession: URLSession = {
-        URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-    }()
-    private var innerTask: URLSessionDataTask?
+    private let lifetime = ProtocolLoadLifetime()
     #if DEBUG
     /// [T-ios-llmcapture-entry-crosstalk] This request instance's capture
     /// entry, so response/usage updates target it and not `_entries.last`.
@@ -1854,62 +1969,62 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        let task = innerSession.uploadTask(with: mutable as URLRequest, from: bodyData)
-        innerTask = task
-        task.resume()
+        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self)
     }
 
-    override func stopLoading() {
-        innerTask?.cancel()
-        innerTask = nil
-        innerSession.invalidateAndCancel()
-    }
+    override func stopLoading() { lifetime.stop() }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        #if DEBUG
-        if let http = response as? HTTPURLResponse {
-            let respHeaders = (http.allHeaderFields as? [String: String])
-                ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
-            LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
-        }
-        #endif
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        completionHandler(.allow)
+        if !lifetime.deliver({
+            #if DEBUG
+            if let http = response as? HTTPURLResponse {
+                let respHeaders = (http.allHeaderFields as? [String: String])
+                    ?? Dictionary(uniqueKeysWithValues: http.allHeaderFields.map { ("\($0.key)", "\($0.value)") })
+                LastAPIRequestBody.shared.setHTTPResponse(statusCode: http.statusCode, headers: respHeaders, on: captureToken)
+            }
+            #endif
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            completionHandler(lifetime.isOpen ? .allow : .cancel)
+        }) { completionHandler(.cancel) }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
-            if let body = String(data: data, encoding: .utf8) {
-                LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
+        lifetime.deliver {
+            if let http = dataTask.response as? HTTPURLResponse, http.statusCode >= 400 {
+                if let body = String(data: data, encoding: .utf8) {
+                    LastAPIErrorBody.shared.set(body, statusCode: http.statusCode)
+                }
             }
-        }
-        #if DEBUG
-        if let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty {
-            LastAPIRequestBody.shared.appendResponseBody(chunk, on: captureToken)
-        }
-        #endif
-        // Filter out "data: [DONE]" (OpenAI SSE convention some proxies append)
-        if let str = String(data: data, encoding: .utf8),
-           str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" {
-            return
-        }
-        if let str = String(data: data, encoding: .utf8), str.contains("data: [DONE]") {
-            let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
-            if let filteredData = filtered.data(using: .utf8), !filteredData.isEmpty {
-                client?.urlProtocol(self, didLoad: filteredData)
+            #if DEBUG
+            if let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty {
+                LastAPIRequestBody.shared.appendResponseBody(chunk, on: captureToken)
             }
-            return
+            #endif
+            // Filter out "data: [DONE]" (OpenAI SSE convention some proxies append)
+            if let str = String(data: data, encoding: .utf8),
+               str.trimmingCharacters(in: .whitespacesAndNewlines) == "data: [DONE]" {
+                return
+            }
+            if let str = String(data: data, encoding: .utf8), str.contains("data: [DONE]") {
+                let filtered = str.replacingOccurrences(of: "data: [DONE]", with: "")
+                if let filteredData = filtered.data(using: .utf8), !filteredData.isEmpty {
+                    client?.urlProtocol(self, didLoad: filteredData)
+                }
+                return
+            }
+            client?.urlProtocol(self, didLoad: data)
         }
-        client?.urlProtocol(self, didLoad: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error {
-            client?.urlProtocol(self, didFailWithError: error)
-        } else {
-            client?.urlProtocolDidFinishLoading(self)
+        lifetime.complete { [self] in
+            if let error {
+                client?.urlProtocol(self, didFailWithError: error)
+            } else {
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
     }
 }
