@@ -41,6 +41,7 @@
     "Open full snapshot" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "查看完整快照"}}}},
     "Snapshot unavailable" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "快照暂不可用"}}}},
     "The local snapshot archive is missing. Reopen this conversation to rebuild it from its saved history." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "本地快照归档文件缺失。请重新打开此会话，从已保存的历史记录重建快照。"}}}},
+    "Preview text is unavailable; the complete result remains in conversation history." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "预览文本暂不可用，完整结果仍保存在会话历史中。"}}}},
     "Preview unavailable; open the full snapshot." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "无法安全生成预览，请查看完整快照。"}}}},
     "ChatGPT subscription" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "ChatGPT 订阅"}}}},
     "Claude subscription" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "Claude 订阅"}}}},

@@ -1225,7 +1225,7 @@ extension AIChatViewModel {
                }).value {
                 // This is explicitly a preview, as it always was (200 lines).
                 // Byte-bounded reads also handle a multi-megabyte single line.
-                let caption = "\n\n[File snapshot preview: up to 200 lines / 8 KiB; open the original file for full contents.]"
+                let caption = "\n\n[File snapshot preview: up to 200 lines / 8 KiB.]"
                 snapshot = ToolSnapshot(type: .text, text: preview + caption,
                                         mediaRef: nil, duration: toolDuration)
             } else {
@@ -1236,13 +1236,11 @@ extension AIChatViewModel {
         }
 
         // Persist the original inline capture, not its display-only preview.
-        // Message sync, selective backup and Fork/Duplicate must remain whole
-        // even when SessionFile upload is disabled or capped at 1 MiB. This
-        // short-lived copy is released after this batch is written to SQLite.
+        // This keeps message copies and backups complete while the VM retains
+        // only a bounded view. The extra full value lives through this SQLite
+        // write and is then released with the current tool batch.
         let persistentSnapshot = snapshot
-        if let sid = sessionId {
-            snapshot = await ChatStore.shared.boundedTextSnapshot(snapshot, sessionId: sid)
-        }
+        snapshot = await ChatStore.shared.boundedDisplaySnapshot(snapshot, sessionId: sessionId)
         let snapshotResolver = await ChatStore.shared.mediaFileURLResolver()
         let snapshotItem = ToolSnapshotItem(
             id: tu.id, toolName: tu.name, snapshot: snapshot, mediaResolver: snapshotResolver

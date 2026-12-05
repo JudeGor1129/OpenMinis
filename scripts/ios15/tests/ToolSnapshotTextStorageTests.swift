@@ -21,6 +21,7 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         let decoded = try JSONDecoder().decode(ToolSnapshot.self, from: old)
         XCTAssertNil(decoded.textArchiveRef)
         XCTAssertNil(decoded.mediaRef)
+        XCTAssertNil(decoded.isDisplayPreview)
         XCTAssertEqual(decoded.text, "old capture")
         let compact = try archive(snapshot(String(repeating: "old\n", count: 3000)), at: directory())
         let bytes = try JSONEncoder().encode(compact)
@@ -52,6 +53,8 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         XCTAssertEqual(compact.duration, 1.25)
         XCTAssertLessThanOrEqual(try XCTUnwrap(compact.text).utf8.count, 8192)
         XCTAssertTrue(original.hasPrefix(compact.text!))
+        XCTAssertEqual(compact.isDisplayPreview, true)
+        XCTAssertNil(snapshot(original).isDisplayPreview)
         let saved = try Data(contentsOf: root.appendingPathComponent(ref.relativePath))
         XCTAssertEqual(saved, Data(original.utf8))
         let hash = SHA256.hash(data: saved).map { String(format: "%02x", $0) }.joined()
@@ -69,6 +72,15 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         XCTAssertNotEqual(later.textArchiveRef, first.textArchiveRef)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(first.textArchiveRef!.relativePath), encoding: .utf8), original.text)
     }
+    func testMissingArchiveStillProducesMarkedBoundedPreview() {
+        let giant = "a" + String(repeating: "\u{301}", count: 100000)
+        let original = snapshot(giant)
+        let display = ToolSnapshotTextStorage.previewSnapshot(original)
+        XCTAssertEqual(display.isDisplayPreview, true)
+        XCTAssertNil(display.textArchiveRef)
+        XCTAssertEqual(original.text, giant)
+        XCTAssertLessThanOrEqual(display.text!.utf8.count, 8192)
+    }
     func testPreviewBoundsUTF8AndHugeGraphemes() {
         let text = String(repeating: "🙂汉", count: 2000)
         for limit in [0, 1, 2, 3, 4, 5, 7, 8, 8191, 8192, 9000] {
@@ -82,16 +94,19 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         XCTAssertTrue(ToolSnapshotTextStorage.needsArchive(giant))
         XCTAssertLessThanOrEqual(ToolSnapshotTextStorage.preview(giant).utf8.count, 8192)
     }
-    func testCorruptArchiveKeepsOriginal() async throws {
+    func testCorruptArchiveFallsBackToBoundedPreview() async throws {
         let root = try directory()
         let original = snapshot(String(repeating: "large", count: 4000))
-        let first = try archive(original, at: root)
-        let path = root.appendingPathComponent(first.textArchiveRef!.relativePath)
-        try Data("damaged".utf8).write(to: path)
-        XCTAssertThrowsError(try archive(original, at: root))
         let store = ChatStore(root: root)
-        let fallback = await store.boundedTextSnapshot(original, sessionId: "sid")
-        XCTAssertEqual(fallback, original)
+        let first = await store.boundedDisplaySnapshot(original, sessionId: "sid")
+        let ref = try XCTUnwrap(first.textArchiveRef)
+        let path = root.appendingPathComponent(ref.relativePath)
+        try Data("damaged".utf8).write(to: path)
+        let fallback = await store.boundedDisplaySnapshot(original, sessionId: "sid")
+        XCTAssertLessThanOrEqual(fallback.text!.utf8.count, 8192)
+        XCTAssertNil(fallback.textArchiveRef)
+        XCTAssertEqual(fallback.isDisplayPreview, true)
+        XCTAssertEqual(original.text, String(repeating: "large", count: 4000))
         let records = await store.dirtyRecords()
         XCTAssertTrue(records.isEmpty)
         XCTAssertEqual(try String(contentsOf: path, encoding: .utf8), "damaged")
@@ -102,25 +117,43 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         try Data("not a directory".utf8).write(to: root.appendingPathComponent("sid"))
         let original = snapshot(String(repeating: "complete", count: 3000))
         let store = ChatStore(root: root)
-        let fallback = await store.boundedTextSnapshot(original, sessionId: "sid")
-        XCTAssertEqual(fallback, original)
+        let fallback = await store.boundedDisplaySnapshot(original, sessionId: "sid")
+        XCTAssertLessThanOrEqual(fallback.text!.utf8.count, 8192)
+        XCTAssertNil(fallback.textArchiveRef)
+        XCTAssertEqual(fallback.isDisplayPreview, true)
+        XCTAssertEqual(original.text, String(repeating: "complete", count: 3000))
         let records = await store.dirtyRecords()
         XCTAssertTrue(records.isEmpty)
     }
-    func testActorAdapterMarksTextAttachmentOnlyAfterSuccess() async throws {
+    func testClearingChatRemovesOnlyTheHiddenSnapshotCache() async throws {
+        let root = try directory()
+        let store = ChatStore(root: root)
+        let cache = root.appendingPathComponent("sid/.tool-snapshot-cache", isDirectory: true)
+        let attachments = root.appendingPathComponent("sid/attachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: true)
+        try Data("cache".utf8).write(to: cache.appendingPathComponent("snapshot.txt"))
+        let userAttachment = attachments.appendingPathComponent("user.txt")
+        try Data("keep".utf8).write(to: userAttachment)
+        await store.deleteToolSnapshotCache(sessionId: "sid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        XCTAssertEqual(try String(contentsOf: userAttachment, encoding: .utf8), "keep")
+    }
+    func testActorAdapterCreatesHiddenLocalCacheWithoutSync() async throws {
         let root = try directory()
         let store = ChatStore(root: root)
         let original = snapshot(String(repeating: "persistent", count: 2000))
-        let compact = await store.boundedTextSnapshot(original, sessionId: "sid")
+        let compact = await store.boundedDisplaySnapshot(original, sessionId: "sid")
         let ref = try XCTUnwrap(compact.textArchiveRef)
+        XCTAssertTrue(ref.relativePath.hasPrefix("sid/.tool-snapshot-cache/"))
         XCTAssertNil(compact.mediaRef)
         let records = await store.dirtyRecords()
-        XCTAssertEqual(records, ["SessionFile:sid:attachments/" + URL(fileURLWithPath: ref.relativePath).lastPathComponent])
+        XCTAssertTrue(records.isEmpty)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(ref.relativePath), encoding: .utf8), original.text)
-        let again = await store.boundedTextSnapshot(compact, sessionId: "sid")
+        let again = await store.boundedDisplaySnapshot(compact, sessionId: "sid")
         XCTAssertEqual(again, compact)
         let finalRecords = await store.dirtyRecords()
-        XCTAssertEqual(finalRecords.count, 1)
+        XCTAssertTrue(finalRecords.isEmpty)
     }
     func testCancellationLeavesNoArchiveOrTemporaryFile() async throws {
         let root = try directory()
@@ -136,34 +169,31 @@ final class ToolSnapshotTextStorageTests: XCTestCase {
         XCTAssertTrue(cancelled)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
-    func testInlineHistorySurvivesCopyOrSyncWithoutSessionFiles() async throws {
+    func testMessageHistoryRebuildsLocalCacheAfterCopy() async throws {
         let source = try directory()
         let destination = try directory()
-        // Above the default 1 MiB attachment sync limit. The live call site
-        // persists this original, not its display snapshot (source guarded).
         let original = snapshot("BEGIN\n" + String(repeating: "x", count: 1_100_000) + "\nEND")
         let store = ChatStore(root: source)
-        let display = await store.boundedTextSnapshot(original, sessionId: "a")
+        let display = await store.boundedDisplaySnapshot(original, sessionId: "a")
         XCTAssertNotNil(display.textArchiveRef)
         let messageBytes = try JSONEncoder().encode(original)
         try FileManager.default.removeItem(at: source)
-        // Message-only copy/backup/sync carries everything required to rebuild
-        // the archive, without referring to the deleted source session.
         let copied = try JSONDecoder().decode(ToolSnapshot.self, from: messageBytes)
         XCTAssertEqual(copied, original)
         XCTAssertNil(copied.textArchiveRef)
         let newStore = ChatStore(root: destination)
-        let rebuilt = await newStore.boundedTextSnapshot(copied, sessionId: "b")
+        let rebuilt = await newStore.boundedDisplaySnapshot(copied, sessionId: "b")
         let ref = try XCTUnwrap(rebuilt.textArchiveRef)
-        XCTAssertTrue(ref.relativePath.hasPrefix("b/attachments/"))
+        XCTAssertTrue(ref.relativePath.hasPrefix("b/.tool-snapshot-cache/"))
         XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent(ref.relativePath), encoding: .utf8), original.text)
     }
-    func testRemoteDisplayIsBoundedButDoesNotUploadAnArchive() async throws {
+    func testRemoteDisplayUsesSameHiddenBoundedCache() async throws {
         let root = try directory()
         let store = ChatStore(root: root)
         let original = snapshot(String(repeating: "remote file input\n", count: 20000))
-        let display = await store.boundedTextSnapshot(original, sessionId: "remote", syncArchive: false)
+        let display = await store.boundedDisplaySnapshot(original, sessionId: "remote")
         let ref = try XCTUnwrap(display.textArchiveRef)
+        XCTAssertTrue(ref.relativePath.hasPrefix("remote/.tool-snapshot-cache/"))
         XCTAssertLessThanOrEqual(display.text!.utf8.count, 8192)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(ref.relativePath), encoding: .utf8), original.text)
         let records = await store.dirtyRecords()

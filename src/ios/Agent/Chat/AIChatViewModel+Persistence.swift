@@ -854,8 +854,7 @@ extension AIChatViewModel {
                     // media resolver. Cache remote previews locally too, but
                     // never upload files merely because a remote chat opened.
                     // Raw messages remain unchanged (full inline snapshots).
-                    finalSnap = await ChatStore.shared.boundedTextSnapshot(
-                        finalSnap, sessionId: sessionId, syncArchive: remoteDeviceId == nil)
+                    finalSnap = await ChatStore.shared.boundedDisplaySnapshot(finalSnap, sessionId: sessionId)
                     guard self.sessionId == sessionId else { return }
                     loadedSnapshots.append(ToolSnapshotItem(
                         id: tr.toolUseId, toolName: toolName, snapshot: finalSnap, mediaResolver: resolver

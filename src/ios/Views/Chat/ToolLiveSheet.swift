@@ -1458,21 +1458,23 @@ struct ToolLiveSheet: View {
             }
         case .text:
             VStack(spacing: 0) {
-                if let ref = item.snapshot.textArchiveRef {
+                if item.snapshot.isDisplayPreview == true {
                     HStack {
                         Text(AppLocalized("Snapshot preview"))
                             .font(.footnote)
                             .foregroundStyle(ChatColors.secondaryText)
                         Spacer()
-                        Button(AppLocalized("Open full snapshot")) {
-                            let url = item.mediaResolver(ref)
-                            if FileManager.default.isReadableFile(atPath: url.path) {
-                                snapshotPreviewFile = url
-                            } else {
-                                snapshotArchiveUnavailable = true
+                        if let ref = item.snapshot.textArchiveRef {
+                            Button(AppLocalized("Open full snapshot")) {
+                                let url = item.mediaResolver(ref)
+                                if FileManager.default.isReadableFile(atPath: url.path) {
+                                    snapshotPreviewFile = url
+                                } else {
+                                    snapshotArchiveUnavailable = true
+                                }
                             }
+                            .frame(minHeight: 44)
                         }
-                        .frame(minHeight: 44)
                     }
                     .padding(.horizontal, 12)
                 }
@@ -1485,10 +1487,10 @@ struct ToolLiveSheet: View {
     private func textSnapshotContent(_ item: ToolSnapshotItem) -> some View {
         // An empty byte-safe preview can be a single oversized grapheme.
         // Archived snapshots never fall back to unbounded tool input/output.
-        if item.snapshot.textArchiveRef != nil {
+        if item.snapshot.isDisplayPreview == true {
             snapshotTextContent((item.snapshot.text?.isEmpty == false)
                 ? item.snapshot.text!
-                : AppLocalized("Preview unavailable; open the full snapshot."))
+                : AppLocalized("Preview text is unavailable; the complete result remains in conversation history."))
         } else if case .fileWriteTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
             fileEditorContent(text, toolResult: block.content)
         } else if case .fileEditTool = block.kind {

@@ -22,7 +22,8 @@ def section(start, end):
 models = 'import Foundation\n'
 models += 'struct MediaRef' + section('struct MediaRef', '/// A tool call requested')
 models += 'struct ToolSnapshot' + section('struct ToolSnapshot', '/// Result of executing')
-adapter = '    func boundedTextSnapshot' + section('    func boundedTextSnapshot', '    /// Resolve the on-disk URL')
+cleanup = '    func deleteToolSnapshotCache' + section('    func deleteToolSnapshotCache', '    func boundedDisplaySnapshot')
+adapter = '    func boundedDisplaySnapshot' + section('    func boundedDisplaySnapshot', '    /// Resolve the on-disk URL')
 models += '''
 struct FixtureLogger { func warning(_ message: String) {} }
 actor ChatStore {
@@ -32,25 +33,35 @@ actor ChatStore {
     init(root: URL) { minisBaseURL = root }
     func markDirty(recordType: String, recordId: String) { records.append(recordType + ":" + recordId) }
     func dirtyRecords() -> [String] { records }
-''' + adapter + '\n}\n'
+''' + cleanup + adapter + '\n}\n'
 archive = IOS/'Shared/ToolSnapshotTextStorage.swift'
 concurrent = (IOS/'Agent/Chat/AIChatViewModel+ConcurrentTools.swift').read_text()
 persistence = (IOS/'Agent/Chat/AIChatViewModel+Persistence.swift').read_text()
 ui = (IOS/'Views/Chat/ToolLiveSheet.swift').read_text()
+localization = (IOS/'Localizable.xcstrings').read_text()
+backup_tree = (IOS/'Agent/Backup/BackupFileTreeExporter.swift').read_text()
 pbx = (IOS/'Minis.xcodeproj/project.pbxproj').read_text()
+delete_messages = store.split('    func deleteMessages(sessionId: String) {', 1)[1].split('    /// [T-ios-rerun-from-tool-block-position]', 1)[0]
 checks = {
+    'clear messages removes only the rebuildable cache': 'deleteToolSnapshotCache(sessionId: sessionId)' in delete_messages,
+    'cache cleanup is limited to the hidden directory': '"\\(sessionId)/.tool-snapshot-cache"' in cleanup,
     'dedicated optional archive field': 'let textArchiveRef: MediaRef?' in models,
-    'source compatible initializer': 'textArchiveRef: MediaRef? = nil' in models,
+    'source compatible initializer': 'isDisplayPreview: Bool? = nil' in models and 'textArchiveRef: MediaRef? = nil' in models,
+    'display-only marker excluded from durable entry': concurrent.index('let persistentSnapshot = snapshot') < concurrent.index('snapshot = await ChatStore.shared.boundedDisplaySnapshot'),
+    'UI bounds marked previews even without archive': 'if item.snapshot.isDisplayPreview == true {' in ui and 'Preview text is unavailable; the complete result remains in conversation history.' in ui,
+    'unarchived preview message localized': 'Preview text is unavailable; the complete result remains in conversation history.' in localization,
     'production adapter forwards cancellation': 'onCancel: { worker.cancel() }' in adapter,
-    'failed archive keeps original': 'catch {' in adapter and 'return snapshot' in adapter.split('catch {', 1)[1],
-    'live snapshots archived before history retention': concurrent.index('boundedTextSnapshot(snapshot,') < concurrent.index('let snapshotItem = ToolSnapshotItem(', concurrent.index('// Create snapshot')),
+    'archive cache has no optional SessionFile upload': 'markDirty(' not in adapter,
+    'cache lives in a dot directory': '"\\(sessionId)/.tool-snapshot-cache"' in adapter,
+    'backup scan explicitly skips hidden cache files': '.skipsHiddenFiles' in backup_tree.split('func export(root:', 1)[1].split('    ///', 1)[0],
+    'archive failure still bounds the display copy': 'catch {' in adapter and 'ToolSnapshotTextStorage.previewSnapshot(snapshot)' in adapter.split('catch {', 1)[1],
+    'live snapshots archived before history retention': concurrent.index('boundedDisplaySnapshot(snapshot,') < concurrent.index('let snapshotItem = ToolSnapshotItem(', concurrent.index('// Create snapshot')),
     'file snapshots no longer read whole files': 'String(contentsOf: hostURL' not in concurrent and 'BoundedTextFileReader.readPreview' in concurrent,
-    'restored snapshots use same adapter': 'finalSnap = await ChatStore.shared.boundedTextSnapshot(' in persistence,
-    'remote previews bounded without upload': 'syncArchive: remoteDeviceId == nil' in persistence and 'if syncArchive, let ref = bounded.textArchiveRef' in adapter,
-    'original captured before display compaction': concurrent.index('let persistentSnapshot = snapshot') < concurrent.index('snapshot = await ChatStore.shared.boundedTextSnapshot'),
+    'restored snapshots use same adapter': 'finalSnap = await ChatStore.shared.boundedDisplaySnapshot(' in persistence,
+    'durable capture saved before display compaction': concurrent.index('let persistentSnapshot = snapshot') < concurrent.index('snapshot = await ChatStore.shared.boundedDisplaySnapshot'),
     'full original used by message persistence': 'snapshotEntry: (toolName: tu.name, snapshot: persistentSnapshot)' in concurrent,
     'bounded display used by long-lived history': 'id: tu.id, toolName: tu.name, snapshot: snapshot, mediaResolver: snapshotResolver' in concurrent,
-    'archived previews cannot fall back to unbounded input': 'if item.snapshot.textArchiveRef != nil {' in ui and 'Preview unavailable; open the full snapshot.' in ui,
+
     'missing archive is disclosed': 'isReadableFile(atPath: url.path)' in ui and 'snapshotArchiveUnavailable = true' in ui,
     'existing snapshot persistence retained': 'snapshot: snap, pageURL:' in persistence,
     'full text UI uses dedicated reference': 'if let ref = item.snapshot.textArchiveRef {' in ui,

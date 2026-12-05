@@ -29,6 +29,17 @@ enum ToolSnapshotTextStorage {
         return ""
     }
 
+    /// Keep a durable snapshot's full text intact while producing a bounded
+    /// display-only value. Used when no session ID exists or disk archival
+    /// fails, so storage pressure cannot reintroduce an unbounded UI owner.
+    static func previewSnapshot(_ snapshot: ToolSnapshot) -> ToolSnapshot {
+        guard snapshot.type == .text, let text = snapshot.text,
+              needsArchive(text) else { return snapshot }
+        return ToolSnapshot(type: .text, text: preview(text), mediaRef: snapshot.mediaRef,
+                            duration: snapshot.duration, textArchiveRef: snapshot.textArchiveRef,
+                            isDisplayPreview: true)
+    }
+
     /// No side effects for images, small text, or snapshots already archived.
     /// The old capture remains the caller's fallback if any write/verification
     /// throws. Only the successful return may replace its in-memory text.
@@ -42,7 +53,7 @@ enum ToolSnapshotTextStorage {
                            mimeType: "text/plain", originalFileName: "tool-snapshot.txt")
         return ToolSnapshot(type: snapshot.type, text: preview(text),
                             mediaRef: snapshot.mediaRef, duration: snapshot.duration,
-                            textArchiveRef: ref)
+                            textArchiveRef: ref, isDisplayPreview: true)
     }
 
     static func archive(_ text: String, in directory: URL) throws -> URL {

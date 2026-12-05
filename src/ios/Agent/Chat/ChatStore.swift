@@ -237,14 +237,18 @@ struct ToolSnapshot: Codable, Hashable {
     /// Complete historical text; deliberately NOT mediaRef (which must keep
     /// meaning image data to old/current model-history and screenshot code).
     let textArchiveRef: MediaRef?
+    /// Ephemeral UI projection marker. Optional to keep older persisted rows
+    /// decodable. Durable message snapshots leave this nil.
+    let isDisplayPreview: Bool?
 
     init(type: SnapshotType, text: String?, mediaRef: MediaRef?, duration: TimeInterval?,
-         textArchiveRef: MediaRef? = nil) {
+         textArchiveRef: MediaRef? = nil, isDisplayPreview: Bool? = nil) {
         self.type = type
         self.text = text
         self.mediaRef = mediaRef
         self.duration = duration
         self.textArchiveRef = textArchiveRef
+        self.isDisplayPreview = isDisplayPreview
     }
 }
 
@@ -3914,6 +3918,7 @@ actor ChatStore {
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
+        deleteToolSnapshotCache(sessionId: sessionId)
     }
 
     /// [T-ios-rerun-from-tool-block-position] Rewrite a single message row's
@@ -4124,13 +4129,20 @@ actor ChatStore {
         return ref
     }
 
-    /// [T-tool-snapshot-text-budget] Persist complete text before replacing it
-    /// with a preview. Text archives never enter the image/model media field.
-    func boundedTextSnapshot(_ snapshot: ToolSnapshot, sessionId: String,
-                             syncArchive: Bool = true) async -> ToolSnapshot {
-        guard snapshot.type == .text, snapshot.textArchiveRef == nil,
-              let text = snapshot.text, ToolSnapshotTextStorage.needsArchive(text) else { return snapshot }
-        let relativeDirectory = "\(sessionId)/attachments"
+    func deleteToolSnapshotCache(sessionId: String) {
+        let cache = minisBaseURL
+            .appendingPathComponent("\(sessionId)/.tool-snapshot-cache", isDirectory: true)
+        try? FileManager.default.removeItem(at: cache)
+    }
+
+    func boundedDisplaySnapshot(_ snapshot: ToolSnapshot, sessionId: String?) async -> ToolSnapshot {
+        guard let sessionId, snapshot.type == .text, snapshot.textArchiveRef == nil,
+              let text = snapshot.text, ToolSnapshotTextStorage.needsArchive(text) else {
+            return ToolSnapshotTextStorage.previewSnapshot(snapshot)
+        }
+        // Hidden session-local derived cache. Session-file sync and backup
+        // tree scans skip it, while RawMessage keeps the durable full text.
+        let relativeDirectory = "\(sessionId)/.tool-snapshot-cache"
         let directory = minisBaseURL.appendingPathComponent(relativeDirectory, isDirectory: true)
         let worker = Task.detached(priority: .utility) {
             try ToolSnapshotTextStorage.boundedSnapshot(snapshot, in: directory,
@@ -4140,14 +4152,12 @@ actor ChatStore {
             let bounded = try await withTaskCancellationHandler(operation: {
                 try await worker.value
             }, onCancel: { worker.cancel() })
-            if syncArchive, let ref = bounded.textArchiveRef {
-                markDirty(recordType: "SessionFile", recordId: "\(sessionId):attachments/\(URL(fileURLWithPath: ref.relativePath).lastPathComponent)")
-            }
             return bounded
         } catch {
-            // Archive failure must never turn an intact capture into a preview.
-            logger.warning("[SnapshotBudget] archive unavailable; keeping original snapshot: \(error.localizedDescription)")
-            return snapshot
+            // RawMessage remains authoritative, so the display owner can still
+            // release the large String when the optional local cache fails.
+            logger.warning("[SnapshotBudget] local display archive unavailable: \(error.localizedDescription)")
+            return ToolSnapshotTextStorage.previewSnapshot(snapshot)
         }
     }
 
