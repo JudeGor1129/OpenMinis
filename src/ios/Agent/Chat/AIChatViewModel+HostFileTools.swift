@@ -287,11 +287,16 @@ extension AIChatViewModel {
         guard let url = resolution.url else {
             return FileToolResult(output: "Error: Unresolved path: \(rawPath)", success: false)
         }
-        let offset = max(1, Self.hostInt(dict["offset"]) ?? 1)
-        let lineLimit = Self.hostInt(dict["lines"])
-        let charLimit = min(Self.hostInt(dict["max_length"]) ?? Self.kMaxToolResultChars, 80_000)
-        let direction = ((dict["direction"] as? String) ?? "head").lowercased()
-
+        let options: BoundedTextFileReader.Options
+        do {
+            options = try .init(offset: Self.hostInt(dict["offset"]) ?? 1,
+                                lines: Self.hostInt(dict["lines"]),
+                                maxLength: Self.hostInt(dict["max_length"]) ?? Self.kMaxToolResultChars,
+                                tail: ((dict["direction"] as? String) ?? "head").lowercased() == "tail")
+        } catch {
+            return FileToolResult(output: "Error: 'lines' and 'max_length' must be non-negative.", success: false)
+        }
+        let outputLimit = Self.kMaxToolResultChars
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default
             var isDirectory: ObjCBool = false
@@ -301,39 +306,18 @@ extension AIChatViewModel {
             guard !isDirectory.boolValue else {
                 return ("Error: \(url.path) is a directory (use host_list_files).", false)
             }
-            let data: Data
             do {
-                data = try Data(contentsOf: url, options: .mappedIfSafe)
+                let read = try BoundedTextFileReader.read(url: url, options: options)
+                return (read.hostOutput(path: url.path, root: root, outputLimit: outputLimit), true)
+            } catch BoundedTextFileReader.ReadError.invalidUTF8 {
+                return ("Error: \(url.path) is not valid UTF-8. Use the iSH shell for other encodings.", false)
             } catch {
                 return ("Error reading \(url.path): \(error.localizedDescription)", false)
             }
-            let sample = data.prefix(min(data.count, 512))
-            if sample.contains(0) {
-                let preview = data.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
-                return ("[\(url.path) | \(data.count) bytes | binary file]\nHex preview: \(preview)", true)
-            }
-            guard var text = String(data: data, encoding: .utf8) else {
-                return ("Error: \(url.path) is \(data.count) bytes but not valid UTF-8. Use the iSH shell for other encodings.", false)
-            }
-            var lines = text.components(separatedBy: "\n")
-            let totalLines = lines.count
-            if direction == "tail" {
-                let keep = lineLimit ?? lines.count
-                if keep < lines.count { lines = Array(lines.suffix(keep)) }
-            } else {
-                let startIndex = min(offset - 1, max(0, lines.count))
-                let endIndex = lineLimit.map { min(startIndex + $0, lines.count) } ?? lines.count
-                lines = Array(lines[startIndex..<endIndex])
-            }
-            text = lines.joined(separator: "\n")
-            var header = "\(url.path) (root=\(root.lowercased() == "ish" ? "ish" : "ios"), \(data.count) bytes, \(totalLines) lines)"
-            if let lineLimit { header += " [showing \(lines.count) lines]" }
-            if text.count > charLimit {
-                text = String(text.prefix(charLimit)) + "\n…[truncated at \(charLimit) characters]"
-            }
-            return ("\(header)\n\n\(text)", true)
         }.value
-        return FileToolResult(output: Self.hostClamp(result.0, limit: Self.kMaxToolResultChars), success: result.1)
+        // hostOutput reserves metadata space and clips in the requested
+        // direction; hostClamp here would turn a tail back into a prefix.
+        return FileToolResult(output: result.0, success: result.1)
     }
 
     // MARK: - host_search_files

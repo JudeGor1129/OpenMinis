@@ -835,22 +835,28 @@ extension AIChatViewModel {
             for part in raw.parts {
                 if case .toolResult(let tr) = part, let snap = tr.snapshot {
                     let toolName = toolNameById[tr.toolUseId] ?? "tool"
-                    // For file_write: ensure snapshot contains file content, not just tool result
-                    let finalSnap: ToolSnapshot
-                    if toolName == "file_write",
+                    // Old-format file_write snapshots only held a status line.
+                    // Reconstruct from the historical tool input, never today's
+                    // on-disk file; archive before shortening a large capture.
+                    var finalSnap: ToolSnapshot
+                    if toolName == "file_write", snap.textArchiveRef == nil,
                        let text = snap.text, text.hasPrefix("Wrote to ") || text.hasPrefix("Appended to ") {
-                        // Old-format snapshot — recover file content from ToolUse input or disk
                         let fileContent = Self.recoverFileWriteContent(for: tr.toolUseId, in: rawMessages)
                         if let fileContent, !fileContent.isEmpty {
-                            let lines = fileContent.components(separatedBy: "\n")
-                            let preview = lines.prefix(200).joined(separator: "\n")
-                            finalSnap = ToolSnapshot(type: .text, text: preview, mediaRef: nil, duration: snap.duration)
+                            finalSnap = ToolSnapshot(type: .text, text: fileContent, mediaRef: nil, duration: snap.duration)
                         } else {
                             finalSnap = snap
                         }
                     } else {
                         finalSnap = snap
                     }
+                    // Both local and remote histories use ChatStore's local
+                    // media resolver. Cache remote previews locally too, but
+                    // never upload files merely because a remote chat opened.
+                    // Raw messages remain unchanged (full inline snapshots).
+                    finalSnap = await ChatStore.shared.boundedTextSnapshot(
+                        finalSnap, sessionId: sessionId, syncArchive: remoteDeviceId == nil)
+                    guard self.sessionId == sessionId else { return }
                     loadedSnapshots.append(ToolSnapshotItem(
                         id: tr.toolUseId, toolName: toolName, snapshot: finalSnap, mediaResolver: resolver
                     ))

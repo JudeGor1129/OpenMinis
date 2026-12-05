@@ -56,7 +56,12 @@ grep -q 'is a credential store' "$impl"
 echo "  keychain prefixes denied before any read or write"
 
 echo "== bounded traversal and output =="
-grep -q '80_000' "$impl"
+reader=src/ios/Agent/Chat/BoundedTextFileReader.swift
+grep -q 'static let maximumCharacters = 80_000' "$reader"
+grep -q 'self.maxLength = min(maxLength, maximumCharacters)' "$reader"
+grep -q 'BoundedTextFileReader.read(url:' "$impl"
+grep -q 'read.hostOutput(path:' "$impl"
+grep -q 'byteBudget' "$reader"
 grep -q 'Self.kMaxToolResultChars' "$impl"
 grep -q 'max_scanned' "$impl"
 grep -q 'max_files' "$impl"

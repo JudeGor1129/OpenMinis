@@ -287,131 +287,33 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error: Invalid path: \(path)", success: false)
         }
 
-        let offset = max(1, (dict["offset"] as? Int) ?? 1)
-        let maxLines = dict["lines"] as? Int  // nil means no line limit
-        // T-FILEREAD-CAP: hard upper bound on returned content length.
-        // Pre-cap, the agent could ask for `max_length=1_000_000` and we'd
-        // happily inline a 400 KB base64 image into a tool_result —
-        // observed on Android as a 43 s StaticLayout / LineBreaker stall
-        // when that 800 KB string later renders as a single message bubble.
-        // Mirror the Android FileReadTool 80 KB cap so both platforms refuse
-        // the same oversized reads regardless of the agent-supplied value.
-        let kMaxFileReadChars = 80_000
-        let requested = (dict["max_length"] as? Int) ?? Self.kMaxToolResultChars
-        let maxLength = min(requested, kMaxFileReadChars)
-        let direction = (dict["direction"] as? String)?.lowercased() ?? "head"
-
+        let options: BoundedTextFileReader.Options
+        do {
+            options = try .init(offset: (dict["offset"] as? Int) ?? 1,
+                                lines: dict["lines"] as? Int,
+                                maxLength: (dict["max_length"] as? Int) ?? Self.kMaxToolResultChars,
+                                tail: (dict["direction"] as? String)?.lowercased() == "tail")
+        } catch {
+            return FileToolResult(output: "Error: 'lines' and 'max_length' must be non-negative", success: false)
+        }
         guard FileManager.default.fileExists(atPath: hostURL.path) else {
             return FileToolResult(output: "Error: No such file: \(path)", success: false)
         }
-
-        // Check for binary content (null bytes in first 512 bytes)
-        let fileData: Data
+        let result: BoundedTextFileReader.Result
         do {
-            fileData = try Data(contentsOf: hostURL)
+            result = try await Task.detached(priority: .userInitiated) {
+                try BoundedTextFileReader.read(url: hostURL, options: options)
+            }.value
+        } catch BoundedTextFileReader.ReadError.invalidUTF8 {
+            return FileToolResult(output: "Error: \(path) is not valid UTF-8 text", success: false)
         } catch {
             return FileToolResult(output: "Error reading \(path): \(error.localizedDescription)", success: false)
         }
-
-        let sampleSize = min(fileData.count, 512)
-        let sample = fileData.prefix(sampleSize)
-        if sample.contains(0) {
-            let hexPreview = fileData.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
-            return FileToolResult(
-                output: "[\(path) | \(fileData.count) bytes | binary file]\nHex preview: \(hexPreview)",
-                success: true
-            )
+        // Binary previews historically return without a minis_url footer.
+        if result.binaryPreview != nil {
+            return FileToolResult(output: result.fileOutput(path: path), success: true)
         }
-
-        guard let fullText = String(data: fileData, encoding: .utf8) else {
-            return FileToolResult(output: "Error: \(path) is not valid UTF-8 text", success: false)
-        }
-
-        let allLines = fullText.components(separatedBy: "\n")
-        let totalLines = allLines.count
-
-        // Apply offset/direction and line limit
-        let selectedLines: ArraySlice<String>
-        let displayStart: Int  // 1-based line number of first returned line
-        let displayEnd: Int    // 1-based line number of last returned line
-
-        if direction == "tail" {
-            let lineLimit = maxLines ?? allLines.count
-            let sliced = allLines.suffix(lineLimit)
-            selectedLines = sliced
-            displayStart = allLines.count - sliced.count + 1
-            displayEnd = allLines.count
-        } else {
-            let startIdx = min(offset - 1, allLines.count)
-            let lineLimit = maxLines ?? (allLines.count - startIdx)
-            let endIdx = min(startIdx + lineLimit, allLines.count)
-            selectedLines = allLines[startIdx..<endIdx]
-            displayStart = startIdx + 1
-            displayEnd = endIdx
-        }
-        var content = selectedLines.joined(separator: "\n")
-
-        // Apply max_length truncation.
-        //
-        // [T-fileread-truncation-header] The header used to keep reporting the
-        // line range chosen BEFORE this truncation, so a 1324-line file cut at
-        // 80 000 chars still announced "showing lines 1-1324 of 1324" — the
-        // agent read that as "the whole file arrived" and never paged on. The
-        // `(truncated at N chars)` note contradicted the range right next to
-        // it, and offered nothing actionable.
-        //
-        // So the truncated branch now recomputes which lines actually survived
-        // and hands back the offset to resume from. Everything here is inside
-        // `content.count > maxLength`; the untruncated path is byte-identical
-        // to before.
-        var wasTruncated = false
-        var effectiveStart = displayStart
-        var effectiveEnd = displayEnd
-        var nextOffset: Int?
-        if content.count > maxLength {
-            wasTruncated = true
-            if direction == "tail" {
-                // tail means "the end of the file". Taking a prefix here threw
-                // away the very lines that were asked for and returned the
-                // start of the tail window instead.
-                content = String(content.suffix(maxLength))
-                // Drop a leading partial line so the first line is whole.
-                if let firstNewline = content.firstIndex(of: "\n"),
-                   content.distance(from: content.startIndex, to: firstNewline) < content.count - 1 {
-                    content = String(content[content.index(after: firstNewline)...])
-                }
-                effectiveStart = displayEnd - content.components(separatedBy: "\n").count + 1
-                // No next_offset for tail: paging forward from the end of the
-                // file is meaningless, and inventing one would send the agent
-                // somewhere it did not ask to go.
-            } else {
-                content = String(content.prefix(maxLength))
-                // Back off to the last complete line. A half-line would either
-                // be re-read whole on the next page (duplicated) or silently
-                // stitched onto the next chunk (corrupted).
-                if let lastNewline = content.lastIndex(of: "\n") {
-                    content = String(content[content.startIndex..<lastNewline])
-                }
-                effectiveEnd = displayStart + content.components(separatedBy: "\n").count - 1
-                if effectiveEnd < totalLines { nextOffset = effectiveEnd + 1 }
-            }
-        }
-
-        let rangeInfo = "showing lines \(effectiveStart)-\(effectiveEnd) of \(totalLines)"
-        var header = "[\(path) | \(fileData.count) bytes | \(totalLines) lines | \(rangeInfo)"
-        if wasTruncated {
-            header += " | truncated at \(maxLength) chars"
-            if let nextOffset {
-                // Named to match the tool's own `offset` parameter so the model
-                // can copy it straight into the next call.
-                header += ", next_offset=\(nextOffset)"
-            } else {
-                header += ", retry with a smaller lines value"
-            }
-        }
-        header += "]"
-
-        var output = "\(header)\n\(content)"
+        var output = result.fileOutput(path: path)
         if let minisURL = linuxPathToMinisURL(path) {
             output += "\nminis_url: \(minisURL)"
         }

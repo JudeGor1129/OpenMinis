@@ -1180,8 +1180,9 @@ extension AIChatViewModel {
             return nil
         }()
 
-        // Create snapshot from tool output.
-        let snapshot: ToolSnapshot
+        // Create snapshot from tool output. Large text is archived below,
+        // before the result can enter the VM's full historical snapshot list.
+        var snapshot: ToolSnapshot
         switch tu.name {
         case "browser_use":
             if let imagePath = (msgIdx < messages.count && blockIdx < messages[msgIdx].blocks.count)
@@ -1218,10 +1219,15 @@ extension AIChatViewModel {
         case "file_write", "file_edit":
             if let path = toolArgs["path"] as? String,
                let hostURL = await resolvePathForDirectRead(path),
-               let fileContent = try? String(contentsOf: hostURL, encoding: .utf8) {
-                let lines = fileContent.components(separatedBy: "\n")
-                let preview = lines.prefix(200).joined(separator: "\n")
-                snapshot = ToolSnapshot(type: .text, text: preview, mediaRef: nil, duration: toolDuration)
+               let preview = try? await Task.detached(priority: .utility, operation: {
+                   try BoundedTextFileReader.readPreview(at: hostURL, maxLines: 200,
+                                                        maxUTF8Bytes: ToolSnapshotTextStorage.previewUTF8Limit - 256)
+               }).value {
+                // This is explicitly a preview, as it always was (200 lines).
+                // Byte-bounded reads also handle a multi-megabyte single line.
+                let caption = "\n\n[File snapshot preview: up to 200 lines / 8 KiB; open the original file for full contents.]"
+                snapshot = ToolSnapshot(type: .text, text: preview + caption,
+                                        mediaRef: nil, duration: toolDuration)
             } else {
                 snapshot = ToolSnapshot(type: .text, text: toolOutput, mediaRef: nil, duration: toolDuration)
             }
@@ -1229,6 +1235,14 @@ extension AIChatViewModel {
             snapshot = ToolSnapshot(type: .text, text: toolOutput, mediaRef: nil, duration: toolDuration)
         }
 
+        // Persist the original inline capture, not its display-only preview.
+        // Message sync, selective backup and Fork/Duplicate must remain whole
+        // even when SessionFile upload is disabled or capped at 1 MiB. This
+        // short-lived copy is released after this batch is written to SQLite.
+        let persistentSnapshot = snapshot
+        if let sid = sessionId {
+            snapshot = await ChatStore.shared.boundedTextSnapshot(snapshot, sessionId: sid)
+        }
         let snapshotResolver = await ChatStore.shared.mediaFileURLResolver()
         let snapshotItem = ToolSnapshotItem(
             id: tu.id, toolName: tu.name, snapshot: snapshot, mediaResolver: snapshotResolver
@@ -1389,7 +1403,7 @@ extension AIChatViewModel {
         return ToolExecOutcome(
             toolId: tu.id, toolName: tu.name,
             resultPart: resultPart,
-            snapshotEntry: (toolName: tu.name, snapshot: snapshot),
+            snapshotEntry: (toolName: tu.name, snapshot: persistentSnapshot),
             snapshotItem: snapshotItem,
             cancelled: cancelledHere
         )

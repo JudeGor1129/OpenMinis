@@ -72,6 +72,8 @@ jobs:
           bash scripts/ios15/check-structured-memory.sh 2>&1 | tee ci-logs/structured-memory.txt
           bash scripts/ios15/check-rootfs-build-settings.sh 2>&1 | tee ci-logs/rootfs-build-settings.txt
           bash scripts/ios15/check-host-file-tools.sh 2>&1 | tee ci-logs/host-file-tools.txt
+          python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
+          python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
           bash scripts/ios15/check-privileged-helper.sh 2>&1 | tee ci-logs/system-access.txt
           python3 scripts/ios15/check-embedded-toolchain-integration.py 2>&1 | tee ci-logs/embedded-toolchain-source-gate.txt
           bash scripts/ios15/check-embedded-toolchain-runtime-diagnostics.sh 2>&1 | tee ci-logs/embedded-toolchain-runtime-source-gate.txt
@@ -109,7 +111,9 @@ jobs:
     needs: []
     # Cross-compiles the same arm64 iOS App; avoid the hosted arm64 queue outage.
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    # #438 reached app link/post-processing but hit the 120-minute job cap.
+    # Allow the unchanged checks, dependency build and packaging to finish.
+    timeout-minutes: 180
     env:
       # Match #418, deps/build_ish.sh, the getcpu overlay, and the AOJIT image lock.
       ISH_COMMIT: ${{ github.event_name == 'push' && '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f' || inputs.ish_commit }}
@@ -145,6 +149,12 @@ jobs:
           bash scripts/ios15/check-embedded-adapter.sh --require-swift 2>&1 | tee ci-logs/embedded-adapter-contract.txt
           bash scripts/ios15/check-embedded-project-snapshot.sh --require-swift 2>&1 | tee ci-logs/embedded-project-snapshot-contract.txt
           bash scripts/ios15/check-embedded-project-materializer.sh --require-swift 2>&1 | tee ci-logs/embedded-project-materializer-contract.txt
+      - name: Test memory bounds before native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
+          python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
       - uses: actions/setup-go@v5
         with:
           go-version-file: deps/rclone-mobile/go.mod

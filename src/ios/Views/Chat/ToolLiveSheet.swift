@@ -10,6 +10,7 @@
 //
 
 import Combine
+import QuickLook
 import SwiftUI
 import UIKit
 import WebKit
@@ -900,6 +901,10 @@ struct ToolLiveSheet: View {
         }
     }
     @StateObject private var resourceMonitor = SystemResourceMonitor()
+    /// Only an explicit tap opens the complete archived snapshot. Historical
+    /// thumbnails and the tool sheet itself keep their bounded previews.
+    @State private var snapshotPreviewFile: URL?
+    @State private var snapshotArchiveUnavailable = false
 
     /// [T-ios-tool-result-lazy-render] Number of 40-line chunks currently
     /// revealed in the non-live (detail) text view. Large tool results
@@ -1079,6 +1084,12 @@ struct ToolLiveSheet: View {
         }
         .onChange(of: activeSheet?.id) { _ in
             if let s = activeSheet { lastPresentedSheet = s }
+        }
+        .quickLookPreview($snapshotPreviewFile)
+        .alert(AppLocalized("Snapshot unavailable"), isPresented: $snapshotArchiveUnavailable) {
+            Button(AppLocalized("OK"), role: .cancel) {}
+        } message: {
+            Text(AppLocalized("The local snapshot archive is missing. Reopen this conversation to rebuild it from its saved history."))
         }
     }
 
@@ -1446,22 +1457,53 @@ struct ToolLiveSheet: View {
                 textContent
             }
         case .text:
-            if case .fileWriteTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
-                fileEditorContent(text, toolResult: block.content)
-            } else if case .fileEditTool = block.kind {
-                fileDiffContent()
-            } else if case .fileReadTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
-                fileEditorContent(text)
-            } else if case .memoryTool = block.kind {
-                let content = memoryWriteContentFromArgs() ?? item.snapshot.text ?? block.content
-                memoryEditorContent(content, action: memoryActionName(), resultText: block.content)
-            } else if case .browserTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
-                browserTextResultContent(text)
-            } else if let text = item.snapshot.text, !text.isEmpty {
-                snapshotTextContent(text)
-            } else {
-                textContent
+            VStack(spacing: 0) {
+                if let ref = item.snapshot.textArchiveRef {
+                    HStack {
+                        Text(AppLocalized("Snapshot preview"))
+                            .font(.footnote)
+                            .foregroundStyle(ChatColors.secondaryText)
+                        Spacer()
+                        Button(AppLocalized("Open full snapshot")) {
+                            let url = item.mediaResolver(ref)
+                            if FileManager.default.isReadableFile(atPath: url.path) {
+                                snapshotPreviewFile = url
+                            } else {
+                                snapshotArchiveUnavailable = true
+                            }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .padding(.horizontal, 12)
+                }
+                textSnapshotContent(item)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func textSnapshotContent(_ item: ToolSnapshotItem) -> some View {
+        // An empty byte-safe preview can be a single oversized grapheme.
+        // Archived snapshots never fall back to unbounded tool input/output.
+        if item.snapshot.textArchiveRef != nil {
+            snapshotTextContent((item.snapshot.text?.isEmpty == false)
+                ? item.snapshot.text!
+                : AppLocalized("Preview unavailable; open the full snapshot."))
+        } else if case .fileWriteTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
+            fileEditorContent(text, toolResult: block.content)
+        } else if case .fileEditTool = block.kind {
+            fileDiffContent()
+        } else if case .fileReadTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
+            fileEditorContent(text)
+        } else if case .memoryTool = block.kind {
+            let content = memoryWriteContentFromArgs() ?? item.snapshot.text ?? block.content
+            memoryEditorContent(content, action: memoryActionName(), resultText: block.content)
+        } else if case .browserTool = block.kind, let text = item.snapshot.text, !text.isEmpty {
+            browserTextResultContent(text)
+        } else if let text = item.snapshot.text, !text.isEmpty {
+            snapshotTextContent(text)
+        } else {
+            textContent
         }
     }
 

@@ -234,6 +234,18 @@ struct ToolSnapshot: Codable, Hashable {
     let text: String?        // For .text snapshots (last N lines of output)
     let mediaRef: MediaRef?  // For .image snapshots (browser screenshot)
     let duration: TimeInterval?  // Execution duration in seconds
+    /// Complete historical text; deliberately NOT mediaRef (which must keep
+    /// meaning image data to old/current model-history and screenshot code).
+    let textArchiveRef: MediaRef?
+
+    init(type: SnapshotType, text: String?, mediaRef: MediaRef?, duration: TimeInterval?,
+         textArchiveRef: MediaRef? = nil) {
+        self.type = type
+        self.text = text
+        self.mediaRef = mediaRef
+        self.duration = duration
+        self.textArchiveRef = textArchiveRef
+    }
 }
 
 /// Result of executing a tool.
@@ -4110,6 +4122,33 @@ actor ChatStore {
         markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(subdir)/\(fileId).\(ext)")
 
         return ref
+    }
+
+    /// [T-tool-snapshot-text-budget] Persist complete text before replacing it
+    /// with a preview. Text archives never enter the image/model media field.
+    func boundedTextSnapshot(_ snapshot: ToolSnapshot, sessionId: String,
+                             syncArchive: Bool = true) async -> ToolSnapshot {
+        guard snapshot.type == .text, snapshot.textArchiveRef == nil,
+              let text = snapshot.text, ToolSnapshotTextStorage.needsArchive(text) else { return snapshot }
+        let relativeDirectory = "\(sessionId)/attachments"
+        let directory = minisBaseURL.appendingPathComponent(relativeDirectory, isDirectory: true)
+        let worker = Task.detached(priority: .utility) {
+            try ToolSnapshotTextStorage.boundedSnapshot(snapshot, in: directory,
+                                                       relativeDirectory: relativeDirectory)
+        }
+        do {
+            let bounded = try await withTaskCancellationHandler(operation: {
+                try await worker.value
+            }, onCancel: { worker.cancel() })
+            if syncArchive, let ref = bounded.textArchiveRef {
+                markDirty(recordType: "SessionFile", recordId: "\(sessionId):attachments/\(URL(fileURLWithPath: ref.relativePath).lastPathComponent)")
+            }
+            return bounded
+        } catch {
+            // Archive failure must never turn an intact capture into a preview.
+            logger.warning("[SnapshotBudget] archive unavailable; keeping original snapshot: \(error.localizedDescription)")
+            return snapshot
+        }
     }
 
     /// Resolve the on-disk URL for a MediaRef.
