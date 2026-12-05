@@ -64,9 +64,13 @@ methods = [
     'testPollOnlyContinuesOnExplicitPending', 'testRefreshUsesAbsoluteMillisecondsAndRelativeSeconds',
     'testAccountRefreshMustConfirmTheSamePersonalAccount', 'testCreditsRemainDecimalAndUnknownPlanIsNotInvented',
     'testCheckInUsesServerFlagsRatherThanRewardAssumptions', 'testCatalogIsAccountScopedAndPreservesServerCapabilities',
+    'testQuotaDescriptorRecognizesWorkBuddyWithoutRelayProbes',
 ]
 core = [str(IOS/'Providers/WorkBuddy'/(x+'.swift')) for x in
         ['WorkBuddyOAuthManager','WorkBuddyCredits','WorkBuddyModelsAPI']]
+# Compile the actual descriptor and adapters too: they use a distinct
+# ProviderKind enum and cannot be substituted by the app ProviderType stub.
+core += [str(IOS/'Providers/Quota'/(x+'.swift')) for x in ['QuotaModels','QuotaRules','QuotaAdapters']]
 ui = [str(IOS/'Providers/WorkBuddy/WorkBuddyCreditStore.swift')]
 ui += [str(IOS/'Views/Providers'/(x+'.swift')) for x in ['WorkBuddyLoginSheet','WorkBuddyCreditsSection']]
 def run(command, **kwargs):
@@ -102,4 +106,4 @@ let package = Package(name: "WorkBuddyFixtures", platforms: [.macOS(.v12)],
     run(['xcrun','--sdk','iphoneos','swiftc','-swift-version','5','-typecheck',
          '-target','arm64-apple-ios15.0','-sdk',sdk,'-module-name','WorkBuddyCompileFixture',
          str(dependencies),str(ui_dependencies),*core,*ui])
-print('PASS: 8 production XCTest fixtures and all six WorkBuddy sources type-check for iOS 15. Full app linking and device behavior remain separate.')
+print('PASS: 9 production XCTest fixtures, all six WorkBuddy sources and the three quota production files type-check for iOS 15. Full app linking and device behavior remain separate.')

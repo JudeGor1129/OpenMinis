@@ -125,6 +125,28 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertThrowsError(try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": 1]]))
     }
 
+    func testQuotaDescriptorRecognizesWorkBuddyWithoutRelayProbes() throws {
+        let kind = try XCTUnwrap(QuotaInstanceDescriptor.ProviderKind(rawValue: "workBuddy"))
+        var descriptor = QuotaInstanceDescriptor(instanceId: "fixture", label: "WorkBuddy",
+            providerKind: kind, isOAuth: true, isEnabled: true, customBaseURL: nil)
+        for host in [nil, "https://api.deepseek.com", "https://relay.example/v1"] as [String?] {
+            for channel in [false, true] {
+                descriptor.customBaseURL = host
+                descriptor.isOpenCodeChannel = channel
+                XCTAssertEqual(QuotaVendorDetector.vendor(for: descriptor), .unknown)
+                XCTAssertEqual(QuotaAdapterRegistry.adapter(for: descriptor).adapterId, "unsupported.unknown")
+            }
+        }
+        descriptor.isOpenCodeChannel = false
+        descriptor.customBaseURL = nil
+        descriptor.providerKind = .githubCopilot
+        XCTAssertEqual(QuotaVendorDetector.vendor(for: descriptor), .githubCopilot)
+        descriptor.providerKind = .openAI
+        XCTAssertEqual(QuotaVendorDetector.vendor(for: descriptor), .codexSubscription)
+        descriptor.customBaseURL = "https://api.deepseek.com"
+        XCTAssertEqual(QuotaVendorDetector.vendor(for: descriptor), .deepSeek)
+    }
+
     func testCatalogIsAccountScopedAndPreservesServerCapabilities() throws {
         let response: [String: Any] = ["code": 0, "data": [
             "agents": [["name": "cli", "models": ["image-capable", "text-only", "disabled"]]],

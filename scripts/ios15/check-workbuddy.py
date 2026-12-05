@@ -43,6 +43,23 @@ chat = src('Providers/OpenAI/OpenAIProvider.swift')
 store = src('Providers/ProviderConfigStore.swift')
 backup = src('Agent/Backup/BackupSecrets.swift')
 require('case workBuddy' in src('Providers/ProviderTypes.swift'), 'workBuddy type registered')
+quota = src('Providers/Quota/QuotaAdapters.swift')
+def quota_errors(text):
+    errors = []
+    kind = section(text, 'enum ProviderKind:', '\n    }')
+    cases = re.findall(r'^\s*case ([^\n]+)', kind, re.M)
+    names = {name.strip() for line in cases for name in line.split(',')}
+    if 'workBuddy' not in names:
+        errors.append('missing WorkBuddy descriptor case')
+    detector = section(text, 'static func vendor(for d:', 'static func vendor(forHost')
+    if not before(detector, 'd.providerKind == .workBuddy', 'if d.isOpenCodeChannel') or not before(detector, 'd.providerKind == .workBuddy', 'if let host = d.customHost'):
+        errors.append('WorkBuddy must not fall through to channel or relay detection')
+    return errors
+require(not quota_errors(quota), 'real quota descriptor recognizes WorkBuddy before generic host detection')
+require(bool(quota_errors(quota.replace('githubCopilot, workBuddy, unsupported', 'githubCopilot, unsupported', 1))), 'negative quota fixture rejects the exact #436 missing-enum defect')
+require(bool(quota_errors(quota.replace(' || d.providerKind == .workBuddy', '', 1))), 'negative quota fixture rejects WorkBuddy relay fallthrough')
+swift_checks = (ROOT/'scripts/ios15/check-workbuddy-swift.py').read_text()
+require("['QuotaModels','QuotaRules','QuotaAdapters']" in swift_checks, 'Swift fixture compiles real quota sources, not a duplicate descriptor stub')
 require('KimiDeviceLoginSheet' in src('Views/Providers/AddProviderView.swift') and 'WorkBuddyLoginSheet(instanceId: pendingInstanceId)' in src('Views/Providers/AddProviderView.swift'), 'separate settings entry, existing login retained')
 require('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in auth and 'kSecAttrSynchronizable as String: false' in auth, 'local-only Keychain storage')
 require('SecItemUpdate' in auth and 'updateOAuthToken' not in auth and 'loadOAuthToken' not in auth, 'atomic and separate credential update')

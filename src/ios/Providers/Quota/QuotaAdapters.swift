@@ -27,7 +27,7 @@ import Foundation
 struct QuotaInstanceDescriptor: Sendable, Equatable {
     enum ProviderKind: String, Sendable {
         case openAI, anthropic, gemini, antigravity, openRouter, openAIResponses
-        case xAI, kimiCode, githubCopilot, unsupported
+        case xAI, kimiCode, githubCopilot, workBuddy, unsupported
     }
 
     var instanceId: String
@@ -56,7 +56,9 @@ struct QuotaInstanceDescriptor: Sendable, Equatable {
 
 enum QuotaVendorDetector {
     static func vendor(for d: QuotaInstanceDescriptor) -> QuotaVendor {
-        if d.providerKind == .unsupported { return .unknown }
+        // WorkBuddy owns a separate account-bound credits path. Even an imported
+        // custom base or channel flag must not route it to a relay quota probe.
+        if d.providerKind == .unsupported || d.providerKind == .workBuddy { return .unknown }
         if d.isOpenCodeChannel { return .openCode }
         if let host = d.customHost {
             if let v = vendor(forHost: host) { return v }
