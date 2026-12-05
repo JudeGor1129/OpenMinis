@@ -75,6 +75,7 @@ enum QuotaVendorDetector {
         case .xAI: return .xAI
         case .kimiCode: return .kimiCode
         case .githubCopilot: return .githubCopilot
+        case .workBuddy: return .unknown // Dedicated authenticated credits section; never probe relay endpoints.
         case .unsupported: return .unknown
         }
     }

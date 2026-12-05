@@ -20,7 +20,7 @@ import Foundation
 
 enum ProviderTypeM: String, CaseIterable {
     case openAI, openAIResponses, anthropic, gemini, xAI
-    case openRouter, kimiCode, githubCopilot, antigravity, unsupported
+    case openRouter, kimiCode, githubCopilot, workBuddy, antigravity, unsupported
 }
 
 /// Mirror of `supportsVoice(for:)`. `compoundParts` stands in for the Xunfei
@@ -35,7 +35,7 @@ func supportsVoice(type: ProviderTypeM, base: String, compoundParts: Int? = nil)
         return true
     case .anthropic:
         return b.contains("minimax")
-    case .antigravity, .kimiCode, .githubCopilot, .unsupported:
+    case .antigravity, .kimiCode, .githubCopilot, .workBuddy, .unsupported:
         return false
     }
 }
@@ -58,7 +58,7 @@ func sourceOf(_ rel: String) -> String {
 
 print("\n[1] Types with no voice path are rejected")
 
-for t in [ProviderTypeM.antigravity, .kimiCode, .githubCopilot, .unsupported] {
+for t in [ProviderTypeM.antigravity, .kimiCode, .githubCopilot, .workBuddy, .unsupported] {
     check("\(t.rawValue) → false", supportsVoice(type: t, base: ""), false)
     // …and not rescued by a base URL that looks like a voice vendor.
     check("\(t.rawValue) → false even with a voice-looking base",
@@ -125,8 +125,8 @@ print("\n[6] The shipping source matches this mirror")
 
 let factory = sourceOf("Providers/Voice/VoiceProviderFactory.swift")
 check("supportsVoice exists", factory.contains("static func supportsVoice(for instance: ProviderInstance) -> Bool"))
-check("it rejects the four no-voice types together",
-      factory.contains("case .antigravity, .kimiCode, .githubCopilot, .unsupported:"))
+check("it rejects the five no-voice types together",
+      factory.contains("case .antigravity, .kimiCode, .githubCopilot, .workBuddy, .unsupported:"))
 check("anthropic is gated on minimax",
       factory.contains("return normalizedBase.contains(\"minimax\")"))
 check("xfyun is the only key-dependent probe branch",

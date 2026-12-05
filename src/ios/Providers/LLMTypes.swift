@@ -781,6 +781,10 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
             supportedModalities: ProviderType.kimiCode.defaultModality,
             supportedAuth: [.apiKey, .oauth]
         ),
+        "WorkBuddy": ModelCapabilities(
+            supportedModalities: ProviderType.workBuddy.defaultModality,
+            supportedAuth: [.oauth]
+        ),
         "GitHub Copilot": ModelCapabilities(
             supportedModalities: ProviderType.githubCopilot.defaultModality,
             supportedAuth: [.oauth]

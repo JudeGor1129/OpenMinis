@@ -630,6 +630,12 @@
 		AF33E6343034F2870B3B8008 /* AOJITSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75E48B66950F6BA245CC4ED7 /* AOJITSettingsView.swift */; };
 		B28755BC4F980D40888A4F1B /* AOJITRuntimeStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7F88AB4A4EDDEE24F836AC /* AOJITRuntimeStatus.swift */; };
 		7BE9C2CF56E63D5014D697FE /* AOJITRestore in Resources */ = {isa = PBXBuildFile; fileRef = 8FD907D2C52452223B5F086F /* AOJITRestore */; };
+		00825E3CD020D2313F1C2DFA /* WorkBuddyOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF2D21D6DA5751FBDE80E1B6 /* WorkBuddyOAuthManager.swift */; };
+		25F054CAE14AC0A39D3B8100 /* WorkBuddyModelsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9AFD91C178387ADFC53FF98 /* WorkBuddyModelsAPI.swift */; };
+		B0EC5B19D14536A4EC06C5C0 /* WorkBuddyCredits.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8123296765BE210EEDC081C /* WorkBuddyCredits.swift */; };
+		C0B42E1B2C4C5705E38FD766 /* WorkBuddyCreditStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74A81B3D4B14D5C7B3C172F9 /* WorkBuddyCreditStore.swift */; };
+		850A8AB000490A7D97E23BCA /* WorkBuddyLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E578553924B0E0076E93E4 /* WorkBuddyLoginSheet.swift */; };
+		88523BF1365B2D3524C6D49E /* WorkBuddyCreditsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1426,6 +1432,12 @@
 		75E48B66950F6BA245CC4ED7 /* AOJITSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Rootfs/AOJITSettingsView.swift"; sourceTree = "<group>"; };
 		CF7F88AB4A4EDDEE24F836AC /* AOJITRuntimeStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "iSH/AOJITRuntimeStatus.swift"; sourceTree = "<group>"; };
 		8FD907D2C52452223B5F086F /* AOJITRestore */ = {isa = PBXFileReference; lastKnownFileType = folder; path = AOJITRestore; sourceTree = "<group>"; };
+		FF2D21D6DA5751FBDE80E1B6 /* WorkBuddyOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyOAuthManager.swift; path = "Providers/WorkBuddy/WorkBuddyOAuthManager.swift"; sourceTree = SOURCE_ROOT; };
+		F9AFD91C178387ADFC53FF98 /* WorkBuddyModelsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyModelsAPI.swift; path = "Providers/WorkBuddy/WorkBuddyModelsAPI.swift"; sourceTree = SOURCE_ROOT; };
+		E8123296765BE210EEDC081C /* WorkBuddyCredits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyCredits.swift; path = "Providers/WorkBuddy/WorkBuddyCredits.swift"; sourceTree = SOURCE_ROOT; };
+		74A81B3D4B14D5C7B3C172F9 /* WorkBuddyCreditStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyCreditStore.swift; path = "Providers/WorkBuddy/WorkBuddyCreditStore.swift"; sourceTree = SOURCE_ROOT; };
+		66E578553924B0E0076E93E4 /* WorkBuddyLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyLoginSheet.swift; path = "Views/Providers/WorkBuddyLoginSheet.swift"; sourceTree = SOURCE_ROOT; };
+		8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyCreditsSection.swift; path = "Views/Providers/WorkBuddyCreditsSection.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1779,6 +1791,7 @@
 				E5C000030 /* OpenAI */,
 				E7A000030 /* OpenRouter */,
 				EXA000030 /* xAI */,
+				46CDC82AB08A82F6075A0925 /* WorkBuddy */,
 				42A3821DABA8773E8A5BA57E /* Voice */,
 			);
 			path = Providers;
@@ -2689,6 +2702,19 @@
 			name = Upgrade115;
 			sourceTree = "<group>";
 		};
+		46CDC82AB08A82F6075A0925 /* WorkBuddy */ = {
+			isa = PBXGroup;
+			children = (
+				FF2D21D6DA5751FBDE80E1B6 /* WorkBuddyOAuthManager.swift */,
+				F9AFD91C178387ADFC53FF98 /* WorkBuddyModelsAPI.swift */,
+				E8123296765BE210EEDC081C /* WorkBuddyCredits.swift */,
+				74A81B3D4B14D5C7B3C172F9 /* WorkBuddyCreditStore.swift */,
+				66E578553924B0E0076E93E4 /* WorkBuddyLoginSheet.swift */,
+				8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */,
+			);
+			name = WorkBuddy;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -3129,6 +3155,12 @@
 				E5OARC023 /* OAuthRefreshSingleFlight.swift in Sources */,
 				E5KIMI0A1 /* KimiOAuthRefreshCoordinator.swift in Sources */,
 				E5KIMI0B1 /* KimiDeviceFlow.swift in Sources */,
+				00825E3CD020D2313F1C2DFA /* WorkBuddyOAuthManager.swift in Sources */,
+				25F054CAE14AC0A39D3B8100 /* WorkBuddyModelsAPI.swift in Sources */,
+				B0EC5B19D14536A4EC06C5C0 /* WorkBuddyCredits.swift in Sources */,
+				C0B42E1B2C4C5705E38FD766 /* WorkBuddyCreditStore.swift in Sources */,
+				850A8AB000490A7D97E23BCA /* WorkBuddyLoginSheet.swift in Sources */,
+				88523BF1365B2D3524C6D49E /* WorkBuddyCreditsSection.swift in Sources */,
 				E5KIMI0C1 /* KimiOAuthManager.swift in Sources */,
 				E5KIMI0D1 /* KimiModelsAPI.swift in Sources */,
 				E52000009 /* AnthropicModelsAPI.swift in Sources */,

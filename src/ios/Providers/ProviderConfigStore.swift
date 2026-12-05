@@ -993,6 +993,9 @@ final class ProviderConfigStore: ObservableObject {
             updated.imageEndpointResolved = nil
         }
         config.instances[idx] = updated
+        if updated.providerType == .workBuddy && !updated.isEnabled {
+            WorkBuddyCreditStore.shared.cancelClaims(instanceId: updated.id)
+        }
         save()
     }
 
@@ -1027,6 +1030,10 @@ final class ProviderConfigStore: ObservableObject {
     }
 
     func removeInstance(_ instanceId: String) {
+        if instance(for: instanceId)?.providerType == .workBuddy {
+            WorkBuddyOAuthManager.shared.logout(instanceId: instanceId)
+            WorkBuddyCreditStore.shared.clear(instanceId: instanceId, forgetOptIn: true)
+        }
         // Collect entry UUIDs to remove from groups before deleting entries
         let removedEntryIds = Set(config.modelEntries.filter { $0.providerInstanceId == instanceId }.map(\.id))
         // Capture groups that go empty as a side effect of this removal so we
@@ -3011,6 +3018,8 @@ final class ProviderConfigStore: ObservableObject {
             let kimiBase = customBase ?? "https://api.kimi.com/coding"
             let kimiAppendV1 = customBase == nil ? true : appendV1  // default base …/coding needs /v1 appended
             return try await OpenAIModelsAPI.fetchModels(apiKey: token, baseURL: kimiBase, appendV1Suffix: kimiAppendV1, forceRefresh: forceRefresh, userAgent: nil)
+        case (.workBuddy, _):
+            return try await WorkBuddyModelsAPI.fetchModels(instanceId: instance.id)
         case (.githubCopilot, _):
             // [T-copilot-provider] Always the OAuth path — there is no API-key
             // form of Copilot. The session token is minted on demand, so a
@@ -3117,6 +3126,12 @@ final class ProviderConfigStore: ObservableObject {
     /// Fetch models from the provider API, falling back to models.dev when the API
     /// returns an empty list or fails (e.g. custom base URL without /v1/models support).
     static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> ModelFetchResult {
+        // Only the account-scoped catalog is authoritative. A failed request
+        // must not synthesize usable WorkBuddy models from another vendor.
+        if instance.providerType == .workBuddy {
+            let models = try await WorkBuddyModelsAPI.fetchModels(instanceId: instance.id)
+            return ModelFetchResult(models: models, source: "api", warnings: [])
+        }
         var warnings: [String] = []
         let isThirdParty = isThirdPartyOpenAICompat(instance)
 
@@ -3197,6 +3212,7 @@ final class ProviderConfigStore: ObservableObject {
         case .xAI: return "https://api.x.ai"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .workBuddy: return WorkBuddyAPI.origin + "/v2"
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .openRouter: return "https://openrouter.ai/api"
         case .antigravity: return nil // No public base URL
@@ -3436,7 +3452,7 @@ enum ProviderKeychainHelper {
     /// (invalidates the L1 resolveCurrentEntry cache) and drops this instance's
     /// L2 credential cache entry so the next `hasAnyCredential` re-reads Keychain.
     /// [T-new-session-hang-credential-cache]
-    private static func notifyAuthChanged(instanceId: String) {
+    static func notifyAuthChanged(instanceId: String) {
         ProviderCredentialCache.shared.invalidate(instanceId)
         Task { @MainActor in ProviderConfigStore.shared.authRevision &+= 1 }
     }

@@ -73,6 +73,8 @@ enum LLMProviderFactory {
             return openCode(makeXAIProvider(instance: instance, model: entry.model))
         case .kimiCode:
             return openCode(makeKimiProvider(instance: instance, model: entry.model))
+        case .workBuddy:
+            return openCode(makeWorkBuddyProvider(instance: instance, model: entry.model))
         case .githubCopilot:
             return openCode(makeCopilotProvider(instance: instance, model: entry.model))
         case .unsupported:
@@ -94,6 +96,23 @@ enum LLMProviderFactory {
     @discardableResult
     static func applyAzure(_ provider: OpenAIProvider, instance: ProviderInstance) -> OpenAIProvider {
         if instance.azureMode { provider.isAzure = true }
+        return provider
+    }
+
+    /// Bind the request to the session selected at provider construction.
+    /// Re-login cannot redirect an existing turn to a different account.
+    static func makeWorkBuddyProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        let id = instance.id
+        let binding = WorkBuddyOAuthManager.shared.binding(instanceId: id)
+        // The transport reads the one atomic credentials set below, not a
+        // second bearer via OpenAIProvider's generic token provider.
+        let provider = OpenAIProvider(apiKey: "", model: model,
+                                      customBaseURL: WorkBuddyAPI.origin + "/v2", appendV1Suffix: false)
+        provider.authorizedRequestHeaders = { url in
+            guard WorkBuddyAPI.isChatURL(url) else { throw WorkBuddyError.untrustedEndpoint }
+            guard let binding else { throw WorkBuddyError.signInRequired }
+            return try await WorkBuddyOAuthManager.shared.chatHeaders(for: binding)
+        }
         return provider
     }
 

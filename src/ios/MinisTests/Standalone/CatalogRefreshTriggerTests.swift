@@ -39,12 +39,12 @@ func checkEq<T: Equatable>(_ l: String, _ a: T, _ b: T) {
 
 enum ProviderType: String, CaseIterable {
     case anthropic, gemini, openAI, openAIResponses, antigravity
-    case openRouter, xAI, kimiCode, githubCopilot, unsupported
+    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, unsupported
 
     /// Verbatim from ProviderTypes.swift:76.
     var oauthSupportsModelDiscovery: Bool {
         switch self {
-        case .anthropic, .gemini, .antigravity, .openRouter, .xAI, .kimiCode, .githubCopilot:
+        case .anthropic, .gemini, .antigravity, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy:
             return true
         case .openAI:      return false   // fetchModelsOAuth() is compiled-in
         case .openAIResponses: return false
@@ -53,7 +53,7 @@ enum ProviderType: String, CaseIterable {
     }
 
     /// Whether `builtInModels` is non-empty — only Copilot is deliberately empty.
-    var hasBuiltInModels: Bool { self != .githubCopilot && self != .unsupported }
+    var hasBuiltInModels: Bool { self != .githubCopilot && self != .workBuddy && self != .unsupported }
 }
 
 enum CredentialType { case apiKey, oauth }
@@ -124,7 +124,7 @@ check("…which the OLD gate did not (this is GH#265)", legacyFiresOneShotRefres
 
 // All five providers the report named, plus Copilot which has no built-in list
 // at all and therefore MUST fetch.
-for t in [ProviderType.xAI, .kimiCode, .antigravity, .anthropic, .gemini, .githubCopilot] {
+for t in [ProviderType.xAI, .kimiCode, .antigravity, .anthropic, .gemini, .githubCopilot, .workBuddy] {
     check("\(t.rawValue) OAuth refreshes", firesOneShotRefresh(Instance(providerType: t, credentialType: .oauth)))
 }
 // The two that deliberately do NOT: their OAuth branch returns a compiled-in
@@ -197,7 +197,7 @@ checkEq("an empty-string base URL likewise",
                                        customBaseURL: "", storedAPIKey: nil)), nil)
 // Types deliberately NOT extended — routing them through the helper would read
 // as support that does not exist.
-for t in [ProviderType.openRouter, .xAI, .kimiCode, .gemini, .antigravity, .githubCopilot] {
+for t in [ProviderType.openRouter, .xAI, .kimiCode, .gemini, .antigravity, .githubCopilot, .workBuddy] {
     let inst = Instance(providerType: t, credentialType: .apiKey,
                         customBaseURL: "https://relay.example/v1", storedAPIKey: nil)
     checkEq("\(t.rawValue) keeps its .noCredential guard", modelFetchAPIKey(for: inst), nil)
@@ -286,8 +286,8 @@ check("ProviderInstanceDetailView read", !detail.isEmpty)
 // 1 — the capability bit and its gate.
 check("oauthSupportsModelDiscovery is a property of the TYPE",
       types.contains("var oauthSupportsModelDiscovery: Bool"))
-check("its true-list names the seven discovering providers",
-      types.contains("case .anthropic, .gemini, .antigravity, .openRouter, .xAI, .kimiCode, .githubCopilot:"))
+check("its true-list names the eight discovering providers",
+      types.contains("case .anthropic, .gemini, .antigravity, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy:"))
 check("openAI answers false explicitly", types.contains("case .openAI:\n            // OpenAIModelsAPI.fetchModelsOAuth() is a compiled-in list.\n            return false"))
 check("addInstance gates on the capability bit, not a provider name",
       store.contains("if hasManualToken || instance.providerType.oauthSupportsModelDiscovery {"))

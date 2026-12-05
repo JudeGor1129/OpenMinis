@@ -120,6 +120,8 @@ extension AIChatViewModel {
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeXAIProvider(instance: instance, model: entry.model)))
         case .kimiCode:
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeKimiProvider(instance: instance, model: entry.model)))
+        case .workBuddy:
+            return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyProvider(instance: instance, model: entry.model)))
         case .githubCopilot:
             // [T-copilot-no-chat-warning] No warning in the chat.
             //
@@ -310,6 +312,8 @@ extension AIChatViewModel {
                 provider.appendV1Suffix = xaiAppendV1
                 return LLMProviderFactory.applyCustomUserAgent(provider, instance: instance)
             }
+        case .workBuddy:
+            return LLMProviderFactory.makeWorkBuddyProvider(instance: instance, model: entry.model)
         case .githubCopilot:
             // OAuth only; the builder owns the base URL and headers.
             return LLMProviderFactory.makeCopilotProvider(instance: instance, model: entry.model)

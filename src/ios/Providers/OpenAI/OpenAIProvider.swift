@@ -137,6 +137,27 @@ final class OpenAIProvider: LLMProvider {
     /// request builders stay free of provider-specific branching.
     var perRequestHeaders: (@Sendable ([String: Any]) -> [String: String])?
 
+    /// Atomic account credentials for providers whose user/tenant headers must
+    /// rotate together with the token. Nil leaves existing providers unchanged.
+    /// The hook validates the final URL before any account material is attached.
+    var authorizedRequestHeaders: (@Sendable (URL) async throws -> [String: String])?
+
+    private func applyAuthorizedRequestHeaders(to request: inout URLRequest) async throws {
+        guard let hook = authorizedRequestHeaders else { return }
+        guard let url = request.url, request.httpMethod == "POST" else { throw WorkBuddyError.untrustedEndpoint }
+        let headers = try await hook(url)
+        try Task.checkCancellation()
+        // No imported/custom headers (including Host and Cookie) may change
+        // the authenticated route. Ordinary providers keep all their headers.
+        request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
+        request.httpShouldHandleCookies = false
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+    }
+
+    private func makeChatStreamSession() -> URLSession {
+        authorizedRequestHeaders == nil ? makeStreamingSession() : WorkBuddyAPI.makeSession(timeout: 600)
+    }
+
     /// [T-model-use-image-passthrough GH#62] Arbitrary extra fields merged into the
     /// /images/generations JSON body, so `minis-model-use` can pass provider-specific
     /// params our fixed schema never modeled (e.g. Volcengine Seedream's `image` for
@@ -607,7 +628,7 @@ final class OpenAIProvider: LLMProvider {
         // exact prose stream the same as a streamMessage caller would
         // see.
         let isCodexOAuthBackend = !useChat && !forceResponsesAPI && isOAuth && customBaseURL == nil
-        if isCodexOAuthBackend {
+        if isCodexOAuthBackend || authorizedRequestHeaders != nil {
             return try await sendMessageViaStream(
                 messages: messages,
                 systemPrompt: systemPrompt,
@@ -692,7 +713,7 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. Invalidated on every exit path below so the
         // connection is torn down rather than returned to a long-lived pool.
-        let session = makeStreamingSession()
+        let session = makeChatStreamSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
@@ -1051,6 +1072,8 @@ final class OpenAIProvider: LLMProvider {
         for (key, value) in perRequestHeaders?(body) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
+        try await applyAuthorizedRequestHeaders(to: &request)
+
         // [T-ios-openai-body-oom] Must run BEFORE serializing: an out-of-memory
         // inside JSONSerialization aborts the process and cannot be caught. This
         // is the agent loop's request path, where the body grows with every turn.
@@ -1063,40 +1086,42 @@ final class OpenAIProvider: LLMProvider {
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         #if DEBUG
-        // Capture the actual on-wire body bytes for debug.llmRequests, so parity
-        // checks can compare exactly what DeepSeek received (byte-for-byte).
-        //
-        // Skip the capture on very large bodies: this makes a full second copy of
-        // the serialized request as a String, so on a long conversation it doubles
-        // the very allocation that D.2 crashes on. Release is unaffected (the whole
-        // block is DEBUG-only), but a debug build should not OOM where the shipped
-        // build would not. Byte-parity checks are done on ordinary-sized requests.
-        if let onWireBody = request.httpBody {
-            if onWireBody.count <= Self.maxDebugCaptureBytes,
-               let bodyStr = String(data: onWireBody, encoding: .utf8) {
-                LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
-            } else {
-                LastAPIRequestBody.shared.set(
-                    "<body omitted: \(onWireBody.count) bytes exceeds the debug capture limit>",
-                    provider: "OpenAI"
-                )
+        if authorizedRequestHeaders == nil {
+            // Capture the actual on-wire body bytes for debug.llmRequests, so parity
+            // checks can compare exactly what DeepSeek received (byte-for-byte).
+            //
+            // Skip the capture on very large bodies: this makes a full second copy of
+            // the serialized request as a String, so on a long conversation it doubles
+            // the very allocation that D.2 crashes on. Release is unaffected (the whole
+            // block is DEBUG-only), but a debug build should not OOM where the shipped
+            // build would not. Byte-parity checks are done on ordinary-sized requests.
+            if let onWireBody = request.httpBody {
+                if onWireBody.count <= Self.maxDebugCaptureBytes,
+                   let bodyStr = String(data: onWireBody, encoding: .utf8) {
+                    LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
+                } else {
+                    LastAPIRequestBody.shared.set(
+                        "<body omitted: \(onWireBody.count) bytes exceeds the debug capture limit>",
+                        provider: "OpenAI"
+                    )
+                }
             }
+            let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
+                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            }
+            LastAPIRequestBody.shared.setRequestMeta(
+                url: url.absoluteString,
+                method: "POST",
+                headers: maskedHeaders
+            )
+            logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
         }
-        let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
-        }
-        LastAPIRequestBody.shared.setRequestMeta(
-            url: url.absoluteString,
-            method: "POST",
-            headers: maskedHeaders
-        )
-        logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
         #endif
 
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the
         // one the 22:11 stall happened on.
-        let session = makeStreamingSession()
+        let session = makeChatStreamSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
@@ -1207,6 +1232,8 @@ final class OpenAIProvider: LLMProvider {
             request.setValue(value, forHTTPHeaderField: key)
         }
 
+        try await applyAuthorizedRequestHeaders(to: &request)
+
         var allMessages = messages
         if let sys = systemPrompt, !sys.isEmpty {
             allMessages.insert(["role": "system", "content": sys], at: 0)
@@ -1259,23 +1286,25 @@ final class OpenAIProvider: LLMProvider {
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         #if DEBUG
-        logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
-        // Capture into LastAPIRequestBody so debug.llmRequests sees the
-        // standard streamMessage / sendMessage path (not just streamRaw).
-        // Compact / title generation go through this build path; without
-        // capture here, those requests never appear in the ring.
-        if let onWireBody = request.httpBody,
-           let bodyStr = String(data: onWireBody, encoding: .utf8) {
-            LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
+        if authorizedRequestHeaders == nil {
+            logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
+            // Capture into LastAPIRequestBody so debug.llmRequests sees the
+            // standard streamMessage / sendMessage path (not just streamRaw).
+            // Compact / title generation go through this build path; without
+            // capture here, those requests never appear in the ring.
+            if let onWireBody = request.httpBody,
+               let bodyStr = String(data: onWireBody, encoding: .utf8) {
+                LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
+            }
+            let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
+                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            }
+            LastAPIRequestBody.shared.setRequestMeta(
+                url: url.absoluteString,
+                method: "POST",
+                headers: maskedHeaders
+            )
         }
-        let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
-        }
-        LastAPIRequestBody.shared.setRequestMeta(
-            url: url.absoluteString,
-            method: "POST",
-            headers: maskedHeaders
-        )
         #endif
 
         return request
@@ -1288,6 +1317,7 @@ final class OpenAIProvider: LLMProvider {
         maxTokens: Int,
         stream: Bool
     ) async throws -> URLRequest {
+        guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         let url: URL
         let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
 
@@ -1699,6 +1729,7 @@ final class OpenAIProvider: LLMProvider {
         headers: [String: String],
         bodyObject: [String: Any]?
     ) async throws -> RawPassthroughResult {
+        guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         let url: URL
         if let ep = endpoint, ep.hasPrefix("/") {
             guard let u = hostRootURL(ep) else {
@@ -1767,6 +1798,7 @@ final class OpenAIProvider: LLMProvider {
         size: String? = nil,
         quality: String? = nil
     ) async throws -> LLMResponse {
+        guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         // [T-model-use-image-passthrough GH#62] Honor an explicit endpoint path
         // override (non-standard providers). Falls back to the default path.
         // [T-model-use-endpoint-override] The absolute-path override wins over
@@ -1970,6 +2002,7 @@ final class OpenAIProvider: LLMProvider {
         size: String? = nil,
         quality: String? = nil
     ) async throws -> LLMResponse {
+        guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         let url: URL
         if isAzure, let azure = azureURL(path: "/images/edits") {
             url = azure   // [T-ios-azure-openai]
@@ -2298,6 +2331,11 @@ final class OpenAIProvider: LLMProvider {
     }
 
     func mapHTTPError(statusCode: Int, body: String) -> LLMError {
+        if authorizedRequestHeaders != nil {
+            if statusCode == 401 { return .invalidAPIKey(detail: WorkBuddyError.signInRequired.localizedDescription) }
+            if statusCode == 429 { return .rateLimited }
+            return .providerError(message: WorkBuddyError.http(statusCode).localizedDescription)
+        }
         if statusCode == 401 || statusCode == 403 { return .invalidAPIKey(detail: "HTTP \(statusCode): \(String(body.prefix(200)))") }
         if statusCode == 429 { return .rateLimited }
 

@@ -372,6 +372,7 @@ struct MinisApp: App {
                     ShortcutNotificationDelegate.shared.register()
                     _ = MinisUserAskSheetPresenter.shared
                     QuotaStore.shared.start()
+                    WorkBuddyCreditStore.shared.start()
                     Task { @MainActor in await UserAskCenter.shared.recoverAll() }
                     // Register App Shortcuts with the system so Siri and Spotlight discover them
                     if #available(iOS 17.0, *) {
@@ -688,6 +689,7 @@ struct MinisApp: App {
                         case .openAI: hasOAuthTok = ProviderKeychainHelper.loadOAuthToken(instanceId: inst.id, as: CodexTokenStorage.self) != nil
                         case .xAI: hasOAuthTok = ProviderKeychainHelper.loadOAuthToken(instanceId: inst.id, as: XAITokenStorage.self) != nil
                         case .kimiCode: hasOAuthTok = ProviderKeychainHelper.loadOAuthToken(instanceId: inst.id, as: KimiTokenStorage.self) != nil
+                        case .workBuddy: hasOAuthTok = WorkBuddySessionStore.load(inst.id) != nil
                         default: hasOAuthTok = false
                         }
                         let hasManual = ProviderKeychainHelper.loadOAuthString(instanceId: inst.id, account: "manual-oauth-token") != nil
