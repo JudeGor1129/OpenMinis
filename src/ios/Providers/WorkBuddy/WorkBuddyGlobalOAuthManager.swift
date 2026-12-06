@@ -14,7 +14,9 @@ enum WorkBuddyGlobalAPI {
     enum Route {
         case begin
         case token(String)
-        case account
+        // product.json selects cli-external-link -> ExternalLinkAuthenticationProvider.
+        // Its account poll is state-bound; /account belongs to account-scoped-external-link.
+        case loginAccount(String)
         case accounts
         case refresh
         case models(String?)
@@ -23,7 +25,7 @@ enum WorkBuddyGlobalAPI {
             switch self {
             case .begin: return prefix + "/auth/state"
             case .token: return prefix + "/auth/token"
-            case .account: return prefix + "/account"
+            case .loginAccount: return prefix + "/login/account"
             case .accounts: return prefix + "/accounts"
             case .refresh: return prefix + "/auth/token/refresh"
             case .models(let enterprise):
@@ -44,7 +46,7 @@ enum WorkBuddyGlobalAPI {
         var query: [URLQueryItem] {
             switch self {
             case .begin: return [.init(name: "platform", value: platform)]
-            case .token(let state): return [.init(name: "state", value: state)]
+            case .token(let state), .loginAccount(let state): return [.init(name: "state", value: state)]
             default: return []
             }
         }
@@ -55,6 +57,26 @@ enum WorkBuddyGlobalAPI {
             default: return false
             }
         }
+
+        var excludesAccountContext: Bool {
+            switch self {
+            case .begin, .token, .loginAccount: return true
+            default: return false
+            }
+        }
+    }
+
+    // Fixed local stage codes only. Never include server bodies, state, UID or tokens.
+    enum LoginStage: String {
+        case begin = "WBAI-01", token = "WBAI-02", account = "WBAI-03"
+    }
+
+    static func parseLoginReply<T>(_ reply: Reply, stage: LoginStage,
+                                   parse: ([String: Any]) throws -> T) throws -> T {
+        do { return try parse(reply.payload()) }
+        catch WorkBuddyGlobalError.invalidResponse {
+            throw WorkBuddyGlobalError.invalidLoginResponse(stage)
+        }
     }
 
     struct Reply {
@@ -63,12 +85,12 @@ enum WorkBuddyGlobalAPI {
 
         var code: Int? {
             guard let value = json["code"] as? NSNumber,
-                  CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
-            return Int(exactly: value.intValue)
+                  CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return nil }
+            return Int(exactly: value.doubleValue)
         }
 
         func pending(_ expected: Int) -> Bool {
-            code == expected && (200..<500).contains(status) && status != 429
+            code == expected && ((200..<300).contains(status) || (400..<500).contains(status) && status != 429)
         }
 
         func dataValue() throws -> Any {
@@ -111,6 +133,16 @@ enum WorkBuddyGlobalAPI {
                             refreshToken: String? = nil, extraHeaders: [String: String] = [:]) throws -> URLRequest {
         if case .models(let enterprise) = route, let enterprise,
            identifier(enterprise) == nil { throw WorkBuddyGlobalError.untrustedEndpoint }
+        switch route {
+        case .token(let state), .loginAccount(let state):
+            guard identifier(state) != nil else { throw WorkBuddyGlobalError.untrustedEndpoint }
+        default: break
+        }
+        if route.excludesAccountContext {
+            guard extraHeaders.keys.allSatisfy({ !["x-user-id", "x-enterprise-id"].contains($0.lowercased()) }) else {
+                throw WorkBuddyGlobalError.invalidResponse
+            }
+        }
         var components = URLComponents(string: origin + route.path)
         if !route.query.isEmpty { components?.queryItems = route.query }
         guard let url = components?.url else { throw WorkBuddyGlobalError.untrustedEndpoint }
@@ -125,6 +157,8 @@ enum WorkBuddyGlobalAPI {
         }
         if route.unauthenticated {
             request.setValue("true", forHTTPHeaderField: "X-No-Authorization")
+        }
+        if route.excludesAccountContext {
             request.setValue("true", forHTTPHeaderField: "X-No-User-Id")
             request.setValue("true", forHTTPHeaderField: "X-No-Enterprise-Id")
             request.setValue("true", forHTTPHeaderField: "X-No-Department-Info")
@@ -333,9 +367,12 @@ enum WorkBuddyGlobalSessionStore {
 enum WorkBuddyGlobalError: LocalizedError {
     case untrustedEndpoint, invalidResponse, signInRequired, timedOut, pluginDisabled, accountChanged, storage, network
     case response(status: Int, code: Int?)
+    case invalidLoginResponse(WorkBuddyGlobalAPI.LoginStage)
 
     var errorDescription: String? {
         switch self {
+        case .invalidLoginResponse(let stage):
+            return String(format: AppLocalized("WorkBuddy AI returned an invalid sign-in response (%@)."), stage.rawValue)
         case .untrustedEndpoint: return AppLocalized("WorkBuddy AI returned an untrusted endpoint.")
         case .invalidResponse: return AppLocalized("WorkBuddy AI returned an invalid response.")
         case .signInRequired: return AppLocalized("WorkBuddy AI authorization expired. Sign in again.")
@@ -425,14 +462,15 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
             guard logins[instanceId] == revision else { throw CancellationError() }
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw WorkBuddyGlobalError.timedOut }
         }
-        let begin = try await WorkBuddyGlobalAPI.reply(.begin).payload()
+        let beginReply = try await WorkBuddyGlobalAPI.reply(.begin)
         try requireCurrent()
-        let handoff = try WorkBuddyGlobalAPI.handoff(begin)
+        let handoff = try WorkBuddyGlobalAPI.parseLoginReply(beginReply, stage: .begin,
+                                                            parse: WorkBuddyGlobalAPI.handoff)
         present(handoff.url)
         let grant = try await poll(.token(handoff.state), pending: 11217, accessToken: nil,
-                                   requireCurrent: requireCurrent) { try WorkBuddyGlobalGrant.parse($0) }
-        let account = try await poll(.account, pending: 12151, accessToken: grant.accessToken,
-                                     requireCurrent: requireCurrent) { try WorkBuddyGlobalAccount.parse($0) }
+                                   stage: .token, requireCurrent: requireCurrent) { try WorkBuddyGlobalGrant.parse($0) }
+        let account = try await poll(.loginAccount(handoff.state), pending: 12151, accessToken: grant.accessToken,
+                                     stage: .account, requireCurrent: requireCurrent) { try WorkBuddyGlobalAccount.parse($0) }
         try requireCurrent()
         guard stored(instanceId) == previous else { throw WorkBuddyGlobalError.accountChanged }
         let value = WorkBuddyGlobalTokenStorage(sessionID: UUID(), grant: grant, account: account)
@@ -443,7 +481,7 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
     }
 
     private func poll<T>(_ route: WorkBuddyGlobalAPI.Route, pending: Int, accessToken: String?,
-                         requireCurrent: () throws -> Void,
+                         stage: WorkBuddyGlobalAPI.LoginStage, requireCurrent: () throws -> Void,
                          parse: ([String: Any]) throws -> T) async throws -> T {
         while true {
             try requireCurrent()
@@ -452,7 +490,7 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
             let response = try await WorkBuddyGlobalAPI.reply(route, accessToken: accessToken)
             try requireCurrent()
             if response.pending(pending) { continue }
-            return try parse(response.payload())
+            return try WorkBuddyGlobalAPI.parseLoginReply(response, stage: stage, parse: parse)
         }
     }
 

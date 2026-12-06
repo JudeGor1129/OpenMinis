@@ -163,4 +163,74 @@ require(not attempt_errors(login), 'late login cancellation cannot overwrite ret
 for old in ['let attempt = UUID()', 'guard attemptID == attempt, !finished else { return }\n                running = false', 'attemptID = nil']:
     require(bool(attempt_errors(login.replace(old, '', 1))), f'negative login fixture rejects loss of {old.splitlines()[0]}')
 
+# cli-external-link is not account-scoped-external-link. These mutation guards
+# bind the real manager call site as well as its route builder; they do not run Swift.
+def global_login_errors(text):
+    errors = []
+    required = [
+        ('case loginAccount(String)', 'state-bearing route'),
+        ('case .loginAccount: return prefix + "/login/account"', 'official CLI account path'),
+        ('case .token(let state), .loginAccount(let state): return [.init(name: "state", value: state)]', 'state query'),
+        ('guard identifier(state) != nil else', 'validated state'),
+        ('case .begin, .token, .loginAccount: return true', 'account context exclusion'),
+        ('extraHeaders.keys.allSatisfy', 'rejected old account headers'),
+        ('!["x-user-id", "x-enterprise-id"].contains($0.lowercased())', 'case-independent header rejection'),
+        ('Int(exactly: value.doubleValue)', 'integer-only business codes'),
+        ('value.doubleValue.isFinite', 'finite business codes'),
+        ('((200..<300).contains(status) || (400..<500).contains(status) && status != 429)', 'no redirect or rate-limit polling'),
+    ]
+    for value, label in required:
+        if value not in text: errors.append(label)
+    manager = section(text, 'func login(instanceId:', 'private func poll<T>')
+    if not all(x in manager for x in ['poll(.token(handoff.state)', 'poll(.loginAccount(handoff.state)',
+        'pending: 12151, accessToken: grant.accessToken', 'stage: .token', 'stage: .account',
+        'guard stored(instanceId) == previous', 'stage: .begin']):
+        errors.append('real login uses fresh grant plus original handoff state and stage')
+    poll = section(text, 'private func poll<T>', 'func authorizedHeaders(')
+    if not before(poll, 'if response.pending(pending) { continue }', 'parseLoginReply(response, stage: stage, parse: parse)'):
+        errors.append('only explicit pending continues before stage-aware parsing')
+    request = section(text, 'static func makeRequest(', 'static func reply(')
+    if 'if route.excludesAccountContext {' not in request or not all(x in request for x in
+        ['"X-No-User-Id"', '"X-No-Enterprise-Id"', '"X-No-Department-Info"', '"X-No-Tenant-Id"']):
+        errors.append('login account must not inherit previous account context')
+    diagnostic = section(text, 'static func parseLoginReply<T>', 'struct Reply {')
+    if not all(x in diagnostic for x in ['catch WorkBuddyGlobalError.invalidResponse',
+                                        'throw WorkBuddyGlobalError.invalidLoginResponse(stage)']):
+        errors.append('parser errors use safe fixed stage codes')
+    if not all(x in text for x in ['case begin = "WBAI-01", token = "WBAI-02", account = "WBAI-03"',
+                                  'sign-in response (%@)."), stage.rawValue']):
+        errors.append('stage display is fixed local metadata')
+    return errors
+require(not global_login_errors(global_auth), 'real global login uses the documented state-bound CLI account flow')
+for old, new in [
+    ('case loginAccount(String)', 'case account'),
+    ('case .loginAccount: return prefix + "/login/account"', 'case .loginAccount: return prefix + "/account"'),
+    ('case .token(let state), .loginAccount(let state): return', 'case .token(let state): return'),
+    ('guard identifier(state) != nil else', 'guard true else'),
+    ('case .begin, .token, .loginAccount: return true', 'case .begin, .token: return true'),
+    ('!["x-user-id", "x-enterprise-id"].contains($0.lowercased())', 'true'),
+    ('poll(.loginAccount(handoff.state)', 'poll(.loginAccount("stale-state")'),
+    ('pending: 12151, accessToken: grant.accessToken', 'pending: 12151, accessToken: nil'),
+    ('Int(exactly: value.doubleValue)', 'Int(exactly: value.intValue)'),
+    ('((200..<300).contains(status) || (400..<500).contains(status) && status != 429)', '(200..<500).contains(status) && status != 429'),
+    ('parseLoginReply(response, stage: stage, parse: parse)', 'parse(response.payload())'),
+    ('throw WorkBuddyGlobalError.invalidLoginResponse(stage)', 'throw WorkBuddyGlobalError.invalidResponse'),
+]:
+    require(old in global_auth and bool(global_login_errors(global_auth.replace(old, new, 1))),
+            'negative CLI login fixture rejects: ' + old)
+regression_methods = ['GlobalLoginAccountCarriesStateAndFreshBearerWithoutAccountContext',
+    'GlobalPollRejectsRedirectsMalformedCodesAndWrongStage',
+    'GlobalLoginStagesIdentifyParserFailureWithoutResponseContents',
+    'GlobalLoginStagePreservesRejectionCancellationAndTrustFailures',
+    'CheckInRejectsMissingAndNonBooleanFlagsWithoutInventingEligibility']
+fixture_source = src('MinisTests/WorkBuddyTests.swift')
+require(all('func test' + name + '(' in fixture_source for name in regression_methods),
+        'Swift runner retains all five new login/check-in regression fixtures')
+key = 'WorkBuddy AI returned an invalid sign-in response (%@).'
+require(all('%@' in strings[key]['localizations'][locale]['stringUnit']['value'] for locale in ['en', 'zh-Hans']),
+        'stage-aware sign-in error has bilingual format placeholders')
+zh_inactive = strings['The provider reports that check-in is inactive. No claim will be sent while it is inactive. Refresh later to check again.']['localizations']['zh-Hans']['stringUnit']['value']
+require('当前不可签到' in zh_inactive and '暂无法据此确认原因' in zh_inactive and '未启用' not in zh_inactive,
+        'inactive translation does not invent a disabled-feature cause')
+
 print(f'WorkBuddy: {count} source/negative checks passed. Swift compiler, XCTest, and live endpoints not exercised here.')

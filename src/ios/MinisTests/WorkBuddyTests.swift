@@ -301,13 +301,13 @@ final class WorkBuddyTests: XCTestCase {
         let state = try XCTUnwrap(WorkBuddyGlobalAPI.makeRequest(.begin).url)
         XCTAssertEqual(state.absoluteString, "https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.token("state-A.123")).url?.query, "state=state-A.123")
-        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.account).url?.path, "/v2/plugin/account")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.loginAccount("state-A.123")).url?.path, "/v2/plugin/login/account")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.accounts).url?.path, "/v2/plugin/accounts")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models("enterprise-A")).url?.path,
                        "/console/enterprises/enterprise-A/config/models")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models(nil)).url?.path,
                        "/console/enterprises/personal/config/models")
-        for route in [WorkBuddyGlobalAPI.Route.account, .refresh] {
+        for route in [WorkBuddyGlobalAPI.Route.loginAccount("state-A.123"), .refresh] {
             XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(route).url?.host, "www.workbuddy.ai")
         }
         XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models("../escape")))
@@ -365,6 +365,145 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertThrowsError(try WorkBuddyGlobalAccount.parse([
             "uid": "fixture-user", "type": "personal", "pluginEnabled": false,
         ]))
+    }
+
+    func testGlobalLoginAccountCarriesStateAndFreshBearerWithoutAccountContext() throws {
+        let state = "fixture-state-A.123"
+        let request = try WorkBuddyGlobalAPI.makeRequest(.loginAccount(state), accessToken: "fixture-access")
+        XCTAssertEqual(request.url?.absoluteString, "https://www.workbuddy.ai/v2/plugin/login/account?state=" + state)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Domain"), "www.workbuddy.ai")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-No-Authorization"))
+        for header in ["X-No-User-Id", "X-No-Enterprise-Id", "X-No-Department-Info", "X-No-Tenant-Id"] {
+            XCTAssertEqual(request.value(forHTTPHeaderField: header), "true", header)
+        }
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-User-Id"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Enterprise-Id"))
+        for route in [WorkBuddyGlobalAPI.Route.begin, .token(state), .loginAccount(state)] {
+            for header in ["X-User-Id", "x-user-id", "X-Enterprise-Id", "X-ENTERPRISE-ID"] {
+                XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(route,
+                    extraHeaders: [header: "fixture-previous-account"]), header)
+            }
+        }
+        for bad in ["", "../other", "a&state=other", "bad\nstate"] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.token(bad)))
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.loginAccount(bad)))
+        }
+        let token = try WorkBuddyGlobalAPI.makeRequest(.token(state))
+        XCTAssertEqual(token.value(forHTTPHeaderField: "X-No-Authorization"), "true")
+        XCTAssertNil(token.value(forHTTPHeaderField: "Authorization"))
+        let models = try WorkBuddyGlobalAPI.makeRequest(.models(nil), accessToken: "fixture-access",
+            extraHeaders: ["X-User-Id": "fixture-user"])
+        XCTAssertEqual(models.value(forHTTPHeaderField: "X-User-Id"), "fixture-user")
+        XCTAssertNil(models.value(forHTTPHeaderField: "X-No-User-Id"))
+    }
+
+    func testGlobalPollRejectsRedirectsMalformedCodesAndWrongStage() throws {
+        for code in [11217, 12151] {
+            for status in [200, 201, 400] {
+                XCTAssertTrue(WorkBuddyGlobalAPI.Reply(status: status, json: ["code": code]).pending(code))
+            }
+            for status in [199, 300, 307, 399, 429, 500] {
+                XCTAssertFalse(WorkBuddyGlobalAPI.Reply(status: status, json: ["code": code]).pending(code))
+            }
+            XCTAssertFalse(WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": code]).pending(code == 11217 ? 12151 : 11217))
+            for bad in [true, false, "\(code)", NSNull(), Double(code) + 0.5] as [Any] {
+                let reply = WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": bad])
+                XCTAssertNil(reply.code)
+                XCTAssertFalse(reply.pending(code))
+                XCTAssertThrowsError(try reply.payload())
+            }
+        }
+        XCTAssertNil(WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": 0.5]).code)
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": 0.5, "data": [:]]).payload())
+    }
+
+    func testGlobalLoginStagesIdentifyParserFailureWithoutResponseContents() throws {
+        func expectInvalid<T>(_ reply: WorkBuddyGlobalAPI.Reply, stage: WorkBuddyGlobalAPI.LoginStage,
+                              parse: ([String: Any]) throws -> T) {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.parseLoginReply(reply, stage: stage, parse: parse)) { error in
+                guard case WorkBuddyGlobalError.invalidLoginResponse(let value) = error else {
+                    return XCTFail("Expected only a local login-stage error")
+                }
+                XCTAssertEqual(value.rawValue, stage.rawValue)
+                XCTAssertTrue(error.localizedDescription.contains(stage.rawValue))
+                for secret in ["fixture-sensitive-body", "fixture-access", "fixture-user", "fixture-state"] {
+                    XCTAssertFalse(error.localizedDescription.contains(secret))
+                }
+            }
+        }
+        expectInvalid(.init(status: 200, json: ["code": 0, "data": "fixture-sensitive-body"]),
+                      stage: .begin, parse: WorkBuddyGlobalAPI.handoff)
+        expectInvalid(.init(status: 200, json: ["code": 0, "data": ["accessToken": false, "state": "fixture-state"]]),
+                      stage: .token) { try WorkBuddyGlobalGrant.parse($0) }
+        expectInvalid(.init(status: 200, json: ["code": 0, "data": ["uid": true, "type": "personal", "accessToken": "fixture-access"]]),
+                      stage: .account) { try WorkBuddyGlobalAccount.parse($0) }
+        let account = try WorkBuddyGlobalAPI.parseLoginReply(.init(status: 200,
+            json: ["code": 0, "data": ["uid": "fixture-user", "type": "personal"]]), stage: .account) {
+                try WorkBuddyGlobalAccount.parse($0)
+        }
+        XCTAssertEqual(account.uid, "fixture-user")
+    }
+
+    func testGlobalLoginStagePreservesRejectionCancellationAndTrustFailures() throws {
+        for status in [401, 403, 429, 500] {
+            let reply = WorkBuddyGlobalAPI.Reply(status: status, json: ["code": 1001, "msg": "fixture-sensitive-body"])
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.parseLoginReply(reply, stage: .account) {
+                try WorkBuddyGlobalAccount.parse($0)
+            }) { error in
+                guard case WorkBuddyGlobalError.response(let actualStatus, let code) = error else {
+                    return XCTFail("HTTP rejection must not become a parser error")
+                }
+                XCTAssertEqual(actualStatus, status)
+                XCTAssertEqual(code, 1001)
+                XCTAssertFalse(error.localizedDescription.contains("fixture-sensitive-body"))
+            }
+        }
+        let success = WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": 0, "data": [:]])
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.parseLoginReply(success, stage: .account) { _ -> String in
+            throw CancellationError()
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.parseLoginReply(success, stage: .begin) {
+            try WorkBuddyGlobalAPI.handoff($0)
+        }) { error in
+            guard case WorkBuddyGlobalError.untrustedEndpoint = error else {
+                return XCTFail("Untrusted handoff must remain rejected")
+            }
+        }
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.parseLoginReply(.init(status: 200,
+            json: ["code": 0, "data": ["uid": "fixture-user", "type": "personal", "pluginEnabled": false]]),
+            stage: .account) { try WorkBuddyGlobalAccount.parse($0) }) { error in
+                guard case WorkBuddyGlobalError.pluginDisabled = error else {
+                    return XCTFail("Plugin eligibility failure must not become a parser error")
+                }
+        }
+    }
+
+    func testCheckInRejectsMissingAndNonBooleanFlagsWithoutInventingEligibility() throws {
+        let invalid: [[String: Any]] = [[:], ["code": 0], ["code": 0, "data": [:]],
+            ["code": 1, "data": ["active": true, "today_checked_in": false]],
+            ["code": false, "data": ["active": true, "today_checked_in": false]],
+            ["code": 0, "data": ["active": NSNull()]],
+            ["code": 0, "data": ["active": "false"]],
+            ["code": 0, "data": ["active": 0]],
+            ["code": 0, "data": ["active": true]],
+            ["code": 0, "data": ["active": true, "today_checked_in": NSNull()]],
+            ["code": 0, "data": ["active": true, "today_checked_in": "false"]],
+            ["code": 0, "data": ["active": true, "today_checked_in": 0]]]
+        for value in invalid { XCTAssertThrowsError(try WorkBuddyCheckInStatus.parse(value)) }
+        let inactive = try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": false]])
+        for enabled in [false, true] {
+            let presentation = WorkBuddyCheckInPresentation(status: inactive, isBusy: false,
+                isEnabled: enabled, error: nil)
+            XCTAssertEqual(presentation.state, .inactive)
+            XCTAssertFalse(presentation.canClaim)
+            XCTAssertTrue(presentation.canRefresh)
+            XCTAssertNotEqual(presentation.message, WorkBuddyCheckInPresentation(status: nil,
+                isBusy: false, isEnabled: enabled, error: nil).message)
+        }
     }
 
     func testGlobalCatalogPreservesAccountScopedRows() throws {
