@@ -690,6 +690,7 @@ struct MinisApp: App {
                         case .xAI: hasOAuthTok = ProviderKeychainHelper.loadOAuthToken(instanceId: inst.id, as: XAITokenStorage.self) != nil
                         case .kimiCode: hasOAuthTok = ProviderKeychainHelper.loadOAuthToken(instanceId: inst.id, as: KimiTokenStorage.self) != nil
                         case .workBuddy: hasOAuthTok = WorkBuddySessionStore.load(inst.id) != nil
+                        case .workBuddyGlobal: hasOAuthTok = WorkBuddyGlobalSessionStore.load(inst.id) != nil
                         default: hasOAuthTok = false
                         }
                         let hasManual = ProviderKeychainHelper.loadOAuthString(instanceId: inst.id, account: "manual-oauth-token") != nil

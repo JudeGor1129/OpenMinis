@@ -176,7 +176,7 @@ enum BackupSecretsCollector {
             // hand, the same way.
             return ProviderKeychainHelper.loadOAuthToken(instanceId: id, as: CopilotTokenStorage.self)
                 .flatMap { try? JSONEncoder().encode($0) }
-        case .antigravity, .openAIResponses, .openRouter, .workBuddy, .unsupported:
+        case .antigravity, .openAIResponses, .openRouter, .workBuddy, .workBuddyGlobal, .unsupported:
             return nil
         }
     }

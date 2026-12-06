@@ -30,7 +30,7 @@ models = wb['WorkBuddyModelsAPI']
 pbx = src('Minis.xcodeproj/project.pbxproj')
 pbx_sources = section(pbx, 'E51000041 /* Sources */ = {', 'runOnlyForDeploymentPostprocessing')
 registrations = re.findall(r'path = "((?:Providers/WorkBuddy/|Views/Providers/WorkBuddy)[^"\n]+\.swift)"; sourceTree = SOURCE_ROOT;', pbx)
-require(len(registrations) == 6 and len(set(registrations)) == 6, 'six distinct WorkBuddy source references')
+require(len(registrations) == 7 and len(set(registrations)) == 7, 'seven distinct WorkBuddy source references')
 for path in registrations:
     name = Path(path).name
     require((IOS / path).is_file() and pbx_sources.count(f'{name} in Sources') == 1, f'{name} appears in the Minis compile phase')
@@ -42,25 +42,52 @@ factory = src('Providers/LLMProviderFactory.swift')
 chat = src('Providers/OpenAI/OpenAIProvider.swift')
 store = src('Providers/ProviderConfigStore.swift')
 backup = src('Agent/Backup/BackupSecrets.swift')
-require('case workBuddy' in src('Providers/ProviderTypes.swift'), 'workBuddy type registered')
+require('case workBuddy' in src('Providers/ProviderTypes.swift') and 'case workBuddyGlobal' in src('Providers/ProviderTypes.swift'), 'workBuddy and workBuddyGlobal types registered')
 quota = src('Providers/Quota/QuotaAdapters.swift')
 def quota_errors(text):
     errors = []
     kind = section(text, 'enum ProviderKind:', '\n    }')
     cases = re.findall(r'^\s*case ([^\n]+)', kind, re.M)
     names = {name.strip() for line in cases for name in line.split(',')}
-    if 'workBuddy' not in names:
+    if 'workBuddy' not in names or 'workBuddyGlobal' not in names:
         errors.append('missing WorkBuddy descriptor case')
     detector = section(text, 'static func vendor(for d:', 'static func vendor(forHost')
-    if not before(detector, 'd.providerKind == .workBuddy', 'if d.isOpenCodeChannel') or not before(detector, 'd.providerKind == .workBuddy', 'if let host = d.customHost'):
-        errors.append('WorkBuddy must not fall through to channel or relay detection')
+    guard_line = ('if d.providerKind == .unsupported || d.providerKind == .workBuddy '
+                  '|| d.providerKind == .workBuddyGlobal { return .unknown }')
+    if guard_line not in detector or not before(detector, guard_line, 'if d.isOpenCodeChannel'):
+        errors.append('both WorkBuddy kinds must exit before channel or relay detection')
     return errors
 require(not quota_errors(quota), 'real quota descriptor recognizes WorkBuddy before generic host detection')
-require(bool(quota_errors(quota.replace('githubCopilot, workBuddy, unsupported', 'githubCopilot, unsupported', 1))), 'negative quota fixture rejects the exact #436 missing-enum defect')
-require(bool(quota_errors(quota.replace(' || d.providerKind == .workBuddy', '', 1))), 'negative quota fixture rejects WorkBuddy relay fallthrough')
+require(bool(quota_errors(quota.replace('githubCopilot, workBuddy, workBuddyGlobal, unsupported', 'githubCopilot, workBuddyGlobal, unsupported', 1))), 'negative quota fixture rejects the exact #436 missing-enum defect')
+require(bool(quota_errors(quota.replace(' || d.providerKind == .workBuddyGlobal {', ' {', 1))), 'negative quota fixture rejects WorkBuddy global relay fallthrough')
+require(bool(quota_errors(quota.replace('d.providerKind == .workBuddy || ', '', 1))), 'negative quota fixture rejects WorkBuddy relay fallthrough')
 swift_checks = (ROOT/'scripts/ios15/check-workbuddy-swift.py').read_text()
 require("['QuotaModels','QuotaRules','QuotaAdapters']" in swift_checks, 'Swift fixture compiles real quota sources, not a duplicate descriptor stub')
-require('KimiDeviceLoginSheet' in src('Views/Providers/AddProviderView.swift') and 'WorkBuddyLoginSheet(instanceId: pendingInstanceId)' in src('Views/Providers/AddProviderView.swift'), 'separate settings entry, existing login retained')
+require("'WorkBuddyGlobalOAuthManager'" in swift_checks and "WorkBuddyGlobalOAuthManager" in swift_checks, 'Swift runner compiles the real global auth source')
+global_auth = wb['WorkBuddyGlobalOAuthManager']
+require('kSecAttrAccount as String: "workbuddy-global-session"' in global_auth
+        and 'kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in global_auth
+        and 'kSecAttrSynchronizable as String: false' in global_auth,
+        'global Keychain session is separate, device-only and non-synchronizing')
+require('completionHandler(nil)' in global_auth and 'httpCookieStorage = nil' in global_auth
+        and 'urlCredentialStorage = nil' in global_auth, 'global transport rejects redirects and cookies')
+require('origin = "https://www.workbuddy.ai"' in global_auth and 'platform = "workbuddy-ai"' in global_auth
+        and 'prefix = "/v2/plugin"' in global_auth, 'global API origin and plugin prefix are fixed')
+require('11217' in global_auth and '12151' in global_auth and 'Task.checkCancellation()' in global_auth,
+        'global login has bounded cancellable polling with only documented pending codes')
+require('let matches = accounts.compactMap { try? WorkBuddyGlobalAccount.parse($0) }' in global_auth
+        and '.filter { $0.identityKey == previous.account.identityKey }' in global_auth
+        and 'matches.count == 1' in global_auth,
+        'global refresh confirms the same account before replacing its session')
+require('status == 401 || status == 403' in global_auth,
+        'global refresh marks rejected 401/403 credentials for sign-in')
+require('instance.providerType == .workBuddyGlobal' in global_auth
+        and 'instance.customBaseURL == nil' in global_auth,
+        'global chat revalidates provider type, enabled state and absence of custom host')
+require('WorkBuddyGlobalTokenStorage' not in backup and 'WorkBuddyGlobalSessionStore' not in backup,
+        'backup excludes global WorkBuddy sessions')
+require('workbuddy-global-session' not in auth, 'China auth source does not read the global Keychain namespace')
+require('KimiDeviceLoginSheet' in src('Views/Providers/AddProviderView.swift') and 'WorkBuddyLoginSheet(instanceId: pendingInstanceId, providerType: .workBuddy)' in src('Views/Providers/AddProviderView.swift') and 'WorkBuddyLoginSheet(instanceId: pendingInstanceId, providerType: .workBuddyGlobal)' in src('Views/Providers/AddProviderView.swift'), 'separate settings entry, existing China login retained, global login separate')
 require('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in auth and 'kSecAttrSynchronizable as String: false' in auth, 'local-only Keychain storage')
 require('SecItemUpdate' in auth and 'updateOAuthToken' not in auth and 'loadOAuthToken' not in auth, 'atomic and separate credential update')
 require('WorkBuddyTokenStorage' not in backup and 'WorkBuddySessionStore' not in backup, 'backup excludes WorkBuddy tokens')

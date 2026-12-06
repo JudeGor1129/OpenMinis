@@ -75,6 +75,8 @@ enum LLMProviderFactory {
             return openCode(makeKimiProvider(instance: instance, model: entry.model))
         case .workBuddy:
             return openCode(makeWorkBuddyProvider(instance: instance, model: entry.model))
+        case .workBuddyGlobal:
+            return openCode(makeWorkBuddyGlobalProvider(instance: instance, model: entry.model))
         case .githubCopilot:
             return openCode(makeCopilotProvider(instance: instance, model: entry.model))
         case .unsupported:
@@ -112,6 +114,21 @@ enum LLMProviderFactory {
             guard WorkBuddyAPI.isChatURL(url) else { throw WorkBuddyError.untrustedEndpoint }
             guard let binding else { throw WorkBuddyError.signInRequired }
             return try await WorkBuddyOAuthManager.shared.chatHeaders(for: binding)
+        }
+        return provider
+    }
+
+    /// Global WorkBuddy AI uses the same OpenAI-compatible stream route on its
+    /// own fixed origin. Its account session and Keychain namespace are separate.
+    static func makeWorkBuddyGlobalProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
+        let id = instance.id
+        let binding = WorkBuddyGlobalOAuthManager.shared.binding(instanceId: id)
+        let provider = OpenAIProvider(apiKey: "", model: model,
+                                      customBaseURL: WorkBuddyGlobalAPI.origin + "/v2", appendV1Suffix: false)
+        provider.authorizedRequestHeaders = { url in
+            guard WorkBuddyGlobalAPI.isChatURL(url) else { throw WorkBuddyGlobalError.untrustedEndpoint }
+            guard let binding else { throw WorkBuddyGlobalError.signInRequired }
+            return try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
         }
         return provider
     }

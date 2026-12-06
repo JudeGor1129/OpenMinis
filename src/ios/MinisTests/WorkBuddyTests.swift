@@ -296,4 +296,93 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertEqual(models[1].modalityOverride, .textOnly)
         XCTAssertThrowsError(try WorkBuddyModelsAPI.parse(["data": ["models": []]]))
     }
+
+    func testGlobalRoutesStayOnTheInternationalOrigin() throws {
+        let state = try XCTUnwrap(WorkBuddyGlobalAPI.makeRequest(.begin).url)
+        XCTAssertEqual(state.absoluteString, "https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.token("state-A.123")).url?.query, "state=state-A.123")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.account).url?.path, "/v2/plugin/account")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.accounts).url?.path, "/v2/plugin/accounts")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models("enterprise-A")).url?.path,
+                       "/console/enterprises/enterprise-A/config/models")
+        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models(nil)).url?.path,
+                       "/console/enterprises/personal/config/models")
+        for route in [WorkBuddyGlobalAPI.Route.account, .refresh] {
+            XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(route).url?.host, "www.workbuddy.ai")
+        }
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models("../escape")))
+    }
+
+    func testGlobalChatRequiresExactInternationalHTTPSPath() throws {
+        XCTAssertTrue(WorkBuddyGlobalAPI.isChatURL(try XCTUnwrap(
+            URL(string: "https://www.workbuddy.ai/v2/chat/completions"))))
+        for raw in ["http://www.workbuddy.ai/v2/chat/completions",
+                    "https://www.workbuddy.ai:444/v2/chat/completions",
+                    "https://u@www.workbuddy.ai/v2/chat/completions",
+                    "https://www.workbuddy.ai/v2/chat/completions?x=1",
+                    "https://www.workbuddy.ai/v2/chat/completions#x",
+                    "https://www.workbuddy.cn/v2/chat/completions",
+                    "https://copilot.tencent.com/v2/chat/completions",
+                    "https://www.workbuddy.ai/v2/responses"] {
+            XCTAssertFalse(WorkBuddyGlobalAPI.isChatURL(try XCTUnwrap(URL(string: raw))), raw)
+        }
+    }
+
+    func testGlobalHandoffRejectsForeignAndMismatchedStates() throws {
+        let accepted: [String: Any] = ["state": "state-A.123",
+            "authUrl": "https://www.workbuddy.ai/login?platform=workbuddy-ai&state=state-A.123"]
+        XCTAssertEqual(try WorkBuddyGlobalAPI.handoff(accepted).state, "state-A.123")
+        for (label, value) in [
+            ("foreign", ["state": "s", "authUrl": "https://www.workbuddy.cn/login?state=s"]),
+            ("http", ["state": "s", "authUrl": "http://www.workbuddy.ai/login?state=s"]),
+            ("userinfo", ["state": "s", "authUrl": "https://u@www.workbuddy.ai/login?state=s"]),
+            ("fragment", ["state": "s", "authUrl": "https://www.workbuddy.ai/login?state=s#x"]),
+            ("mismatch", ["state": "s", "authUrl": "https://www.workbuddy.ai/login?state=other"]),
+        ] as [(String, [String: Any])] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.handoff(value), label)
+        }
+    }
+
+    func testGlobalGrantAndAccountParsingKeepIdentityBound() throws {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let grant = try WorkBuddyGlobalGrant.parse([
+            "accessToken": "fixture-access", "refreshToken": "fixture-refresh",
+            "expiresIn": 120, "refreshExpiresIn": 3600,
+        ], now: now)
+        XCTAssertEqual(grant.expiresAt, now.addingTimeInterval(120))
+        XCTAssertEqual(grant.refreshToken, "fixture-refresh")
+        XCTAssertThrowsError(try WorkBuddyGlobalGrant.parse([
+            "accessToken": "fixture", "expiresAt": 1_800_000_060.0,
+        ], now: now))
+        let personal = try WorkBuddyGlobalAccount.parse(["uid": "fixture-user", "type": "personal"])
+        let team = try WorkBuddyGlobalAccount.parse([
+            "uid": "fixture-user", "type": "exclusive", "enterpriseId": "fixture-team",
+        ])
+        XCTAssertNotEqual(personal.identityKey, team.identityKey)
+        XCTAssertThrowsError(try WorkBuddyGlobalAccount.parse([
+            "uid": "fixture-user", "type": "personal", "enterpriseId": "fixture-team",
+        ]))
+        XCTAssertThrowsError(try WorkBuddyGlobalAccount.parse([
+            "uid": "fixture-user", "type": "personal", "pluginEnabled": false,
+        ]))
+    }
+
+    func testGlobalCatalogPreservesAccountScopedRows() throws {
+        let rows: [[String: Any]] = [
+            ["id": "chat-a", "name": "Chat A", "tags": ["chat"], "supportsImages": true],
+            ["id": "chat-b", "name": "Chat B", "tags": ["chat", "coding"], "supportsReasoning": true],
+            ["id": "embedding", "name": "Embedding", "tags": ["embedding"]],
+            ["id": "disabled", "name": "Disabled", "tags": ["chat"], "disabled": true],
+            ["id": "chat-a", "name": "Duplicate", "tags": ["chat"]],
+        ]
+        let parsed = try WorkBuddyModelsAPI.parseGlobalRows(rows)
+        XCTAssertEqual(parsed.map(\.id), ["chat-a", "chat-b"])
+        XCTAssertTrue(parsed[0].modalityOverride?.contains(.imageInput) == true)
+        XCTAssertTrue(parsed[1].supportsReasoning == true)
+        XCTAssertTrue(parsed.allSatisfy { $0.provider == "WorkBuddy AI" })
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalRows([]))
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalRows([["id": "embedding", "tags": ["embedding"]]]))
+        XCTAssertEqual(try WorkBuddyModelsAPI.parseGlobalRows([["id": "untagged", "name": "Untagged"]]).map(\.id), ["untagged"])
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalRows([["id": "../../escape", "tags": ["chat"]]]))
+    }
 }

@@ -58,7 +58,7 @@ struct Modality: OptionSet, Equatable {
 
 enum ProviderType: String, CaseIterable {
     case anthropic, gemini, openAI, openAIResponses, antigravity
-    case openRouter, xAI, kimiCode, githubCopilot, unsupported
+    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported
 
     /// Verbatim from ProviderTypes.swift:42.
     var displayName: String {
@@ -72,6 +72,8 @@ enum ProviderType: String, CaseIterable {
         case .xAI: return "xAI (Grok)"
         case .kimiCode: return "Kimi Code"
         case .githubCopilot: return "GitHub Copilot"
+        case .workBuddy: return "WorkBuddy China"
+        case .workBuddyGlobal: return "WorkBuddy AI"
         case .unsupported: return "Unsupported"
         }
     }
@@ -88,6 +90,8 @@ enum ProviderType: String, CaseIterable {
         case .xAI: return .vision
         case .kimiCode: return .vision
         case .githubCopilot: return .vision
+        case .workBuddy: return .textOnly
+        case .workBuddyGlobal: return .textOnly
         case .unsupported: return .vision
         }
     }
@@ -108,6 +112,8 @@ enum ProviderType: String, CaseIterable {
         case .xAI: return "xAI"
         case .kimiCode: return "Kimi"
         case .githubCopilot: return "GitHub Copilot"
+        case .workBuddy: return "WorkBuddy"
+        case .workBuddyGlobal: return "WorkBuddy AI"
         case .unsupported: return nil
         }
     }
@@ -127,6 +133,8 @@ let knownCapabilities: [String: Modality] = [
     "xAI": ProviderType.xAI.defaultModality,
     "Kimi": ProviderType.kimiCode.defaultModality,
     "GitHub Copilot": ProviderType.githubCopilot.defaultModality,
+    "WorkBuddy": ProviderType.workBuddy.defaultModality,
+    "WorkBuddy AI": ProviderType.workBuddyGlobal.defaultModality,
 ]
 /// Verbatim from LLMTypes.swift:677.
 let defaultCapabilities: Modality = .textOnly
@@ -169,7 +177,7 @@ var answered = 0
 for t in ProviderType.allCases {
     answered += 1
     check("\(t.rawValue) has a default modality that is not the textOnly fallthrough",
-          t.defaultModality != .textOnly)
+          t.defaultModality != .textOnly || t == .workBuddy || t == .workBuddyGlobal)
 }
 checkEq("every provider type answers", answered, ProviderType.allCases.count)
 checkEq("Gemini's default is fullMultimodal", ProviderType.gemini.defaultModality, .fullMultimodal)
@@ -177,10 +185,15 @@ checkEq("Antigravity's default is fullMultimodal", ProviderType.antigravity.defa
 for t in [ProviderType.anthropic, .openAI, .openRouter, .openAIResponses, .xAI, .kimiCode, .githubCopilot] {
     checkEq("\(t.rawValue)'s default is vision", t.defaultModality, .vision)
 }
+for t in [ProviderType.workBuddy, .workBuddyGlobal] {
+    checkEq("\(t.rawValue)'s default is textOnly", t.defaultModality, .textOnly)
+}
 // Every default must at least allow image input, or the Vision-Group /
 // image-preflight paths see a provider-default that is worse than useless.
 for t in ProviderType.allCases {
-    check("\(t.rawValue)'s default includes imageInput", t.defaultModality.contains(.imageInput))
+    let expectsImage = t != .workBuddy && t != .workBuddyGlobal
+    check("\(t.rawValue)'s default imageInput is \(expectsImage)",
+          t.defaultModality.contains(.imageInput), expectsImage)
 }
 
 print("\n[2] The display name is NOT the key — the Android mismatch, restated")
@@ -319,12 +332,13 @@ check("ModelEntry read", !entrySrc.isEmpty)
 // The enum-keyed table stays enum-keyed.
 check("defaultModality switches over the enum, not a string",
       types.contains("var defaultModality: ModelModality {") && types.contains("switch self {"))
-checkEq("it still answers all ten cases",
+checkEq("it still answers all twelve cases",
         ["anthropic", "gemini", "openAI", "antigravity", "openRouter",
-         "openAIResponses", "xAI", "kimiCode", "githubCopilot", "unsupported"]
+         "openAIResponses", "xAI", "kimiCode", "githubCopilot", "workBuddy",
+         "workBuddyGlobal", "unsupported"]
             .filter { types.contains("case .\($0): return .") || types.contains("case .\($0):    return .") }
             .count,
-        10)
+        12)
 check("the display names this test mirrors are unchanged",
       types.contains("case .gemini: return \"Google Gemini\"")
         && types.contains("case .xAI: return \"xAI (Grok)\""))
@@ -333,12 +347,13 @@ check("the display names this test mirrors are unchanged",
 check("knownCapabilities is still [String: ModelCapabilities]",
       llm.contains("private static let knownCapabilities: [String: ModelCapabilities] = ["))
 for key in ["Anthropic", "Google", "OpenAI", "Antigravity", "OpenRouter",
-            "xAI", "Kimi", "GitHub Copilot"] {
+            "xAI", "Kimi", "GitHub Copilot", "WorkBuddy", "WorkBuddy AI"] {
     check("row \"\(key)\" still present", llm.contains("\"\(key)\": ModelCapabilities("))
 }
 // The three rows added for this item take their modality FROM the enum rather
 // than restating it, which is what makes the two tables unable to disagree.
-for (key, enumCase) in [("xAI", "xAI"), ("Kimi", "kimiCode"), ("GitHub Copilot", "githubCopilot")] {
+for (key, enumCase) in [("xAI", "xAI"), ("Kimi", "kimiCode"), ("GitHub Copilot", "githubCopilot"),
+                        ("WorkBuddy", "workBuddy"), ("WorkBuddy AI", "workBuddyGlobal")] {
     check("row \"\(key)\" derives its modality from ProviderType.\(enumCase).defaultModality",
           llm.contains("supportedModalities: ProviderType.\(enumCase).defaultModality"))
 }

@@ -785,6 +785,10 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
             supportedModalities: ProviderType.workBuddy.defaultModality,
             supportedAuth: [.oauth]
         ),
+        "WorkBuddy AI": ModelCapabilities(
+            supportedModalities: ProviderType.workBuddyGlobal.defaultModality,
+            supportedAuth: [.oauth]
+        ),
         "GitHub Copilot": ModelCapabilities(
             supportedModalities: ProviderType.githubCopilot.defaultModality,
             supportedAuth: [.oauth]

@@ -1030,9 +1030,14 @@ final class ProviderConfigStore: ObservableObject {
     }
 
     func removeInstance(_ instanceId: String) {
-        if instance(for: instanceId)?.providerType == .workBuddy {
-            WorkBuddyOAuthManager.shared.logout(instanceId: instanceId)
-            WorkBuddyCreditStore.shared.clear(instanceId: instanceId, forgetOptIn: true)
+        if let type = instance(for: instanceId)?.providerType,
+           type == .workBuddy || type == .workBuddyGlobal {
+            if type == .workBuddy {
+                WorkBuddyOAuthManager.shared.logout(instanceId: instanceId)
+                WorkBuddyCreditStore.shared.clear(instanceId: instanceId, forgetOptIn: true)
+            } else {
+                WorkBuddyGlobalOAuthManager.shared.logout(instanceId: instanceId)
+            }
         }
         // Collect entry UUIDs to remove from groups before deleting entries
         let removedEntryIds = Set(config.modelEntries.filter { $0.providerInstanceId == instanceId }.map(\.id))
@@ -1237,7 +1242,7 @@ final class ProviderConfigStore: ObservableObject {
                 dict["oauthGcpProject"] = Data(project.utf8).base64EncodedString()
             }
         }
-        if let url = instance.customBaseURL {
+        if let url = instance.customBaseURL, instance.providerType != .workBuddy, instance.providerType != .workBuddyGlobal {
             dict["customBaseURL"] = url
         }
         if !instance.appendV1Suffix {
@@ -1289,6 +1294,13 @@ final class ProviderConfigStore: ObservableObject {
         let appendV1 = dict["appendV1Suffix"] as? Bool ?? true
         // [T-provider-custom-user-agent] Optional; absent in old exports → nil (default UA).
         let customUserAgent = dict["customUserAgent"] as? String
+        if providerType == .workBuddy || providerType == .workBuddyGlobal {
+            guard credentialType == .oauth, customBaseURL == nil,
+                  dict["customUserAgent"] == nil,
+                  dict["apiKey"] == nil, dict["manualOAuthToken"] == nil, dict["oauthToken"] == nil else {
+                return nil
+            }
+        }
         let instance = ProviderInstance(
             label: resolvedLabel,
             providerType: providerType,
@@ -1336,6 +1348,8 @@ final class ProviderConfigStore: ObservableObject {
                     ?? Self.decodeClaudeTokenFromRawOAuth(blob) {
                     ProviderKeychainHelper.saveOAuthToken(t, instanceId: instance.id)
                 }
+            case .workBuddy, .workBuddyGlobal:
+                break // Device-only sessions are never imported or exported.
             case .openAI:
                 if let t = (try? JSONDecoder().decode(CodexTokenStorage.self, from: blob))
                     ?? Self.decodeCodexTokenFromRawOAuth(blob) {
@@ -3020,6 +3034,8 @@ final class ProviderConfigStore: ObservableObject {
             return try await OpenAIModelsAPI.fetchModels(apiKey: token, baseURL: kimiBase, appendV1Suffix: kimiAppendV1, forceRefresh: forceRefresh, userAgent: nil)
         case (.workBuddy, _):
             return try await WorkBuddyModelsAPI.fetchModels(instanceId: instance.id)
+        case (.workBuddyGlobal, _):
+            return try await WorkBuddyModelsAPI.fetchGlobalModels(instanceId: instance.id)
         case (.githubCopilot, _):
             // [T-copilot-provider] Always the OAuth path — there is no API-key
             // form of Copilot. The session token is minted on demand, so a
@@ -3126,6 +3142,10 @@ final class ProviderConfigStore: ObservableObject {
     /// Fetch models from the provider API, falling back to models.dev when the API
     /// returns an empty list or fails (e.g. custom base URL without /v1/models support).
     static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> ModelFetchResult {
+        if instance.providerType == .workBuddyGlobal {
+            let models = try await WorkBuddyModelsAPI.fetchGlobalModels(instanceId: instance.id)
+            return ModelFetchResult(models: models, source: "api", warnings: [])
+        }
         // Only the account-scoped catalog is authoritative. A failed request
         // must not synthesize usable WorkBuddy models from another vendor.
         if instance.providerType == .workBuddy {
@@ -3213,6 +3233,7 @@ final class ProviderConfigStore: ObservableObject {
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
         case .workBuddy: return WorkBuddyAPI.origin + "/v2"
+        case .workBuddyGlobal: return WorkBuddyGlobalAPI.origin + "/v2"
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .openRouter: return "https://openrouter.ai/api"
         case .antigravity: return nil // No public base URL

@@ -84,6 +84,7 @@ def main():
         assert errors(bad,catalog),'missed mutation '+old
     bad=copy.deepcopy(catalog);bad['Check-in unavailable']['localizations'].pop('zh-Hans')
     assert errors(files,bad),'missing translation not detected'
-    print('PASS: production UI source contracts, 13 negative guards, 16 XCTest declarations and bilingual strings')
+    methods = len(re.findall(r'^\s+func (test\w+)\(', files['tests'], re.M))
+    print(f'PASS: production UI source contracts, 13 negative guards, {methods} XCTest declarations and bilingual strings')
     print('NOT RUN: Swift compilation, XCTest execution, live sign-in or check-in.')
 if __name__=='__main__':main()

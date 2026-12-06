@@ -1554,7 +1554,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // [T-copilot-provider] Copilot's /models reports `supports.thinking`
         // per model, so an explicit false there is authoritative — it belongs
         // with the strict group, not the permissive one.
-        case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .unsupported:
+        case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:
             return false
         }
     }
@@ -1633,7 +1633,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 level = "budget: \(AnthropicAgentProvider.thinkingBudget(for: model, maxTokens: 64000, level: thinkLvl))"
             case .gemini:
                 level = thinkLvl.displayName
-            case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy:
+            case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy, .workBuddyGlobal:
                 level = OpenAIAgentProvider.reasoningEffort(for: model, level: thinkLvl) ?? "—"
             case .unsupported:
                 level = "—"

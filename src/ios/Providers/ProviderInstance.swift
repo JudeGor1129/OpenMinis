@@ -149,7 +149,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         // [T-copilot-provider] Copilot's User-Agent is part of the protocol —
         // the API rejects requests that do not look like the editor plugin — so
         // it must not be user-overridable the way a proxy's UA is.
-        case .gemini, .antigravity, .githubCopilot, .workBuddy, .unsupported:
+        case .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:
             return false
         }
     }
@@ -186,7 +186,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         switch providerType {
         case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot:
             return OpenCodeChannel.looksLikeOpenCodeBaseURL(effectiveCustomBaseURL)
-        case .anthropic, .gemini, .antigravity, .workBuddy, .unsupported:
+        case .anthropic, .gemini, .antigravity, .workBuddy, .workBuddyGlobal, .unsupported:
             return false
         }
     }
@@ -306,6 +306,10 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
     /// The uncached credential probe. Kept separate so the cache wraps it and
     /// tests / diagnostics can force a fresh read.
     func computeHasAnyCredential() -> Bool {
+        if providerType == .workBuddyGlobal {
+            return credentialType == .oauth && effectiveCustomBaseURL == nil
+                && WorkBuddyGlobalSessionStore.load(id)?.requiresSignIn == false
+        }
         if providerType == .workBuddy {
             return credentialType == .oauth && WorkBuddySessionStore.load(id)?.requiresSignIn == false
         }
@@ -354,6 +358,8 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
             ) != nil
         case .workBuddy:
             return false // Handled by the device-only credential path above.
+        case .workBuddyGlobal:
+            return false // Handled by the independent device-only credential path above.
         case .githubCopilot:
             // [T-copilot-provider] The GitHub token is the credential; the
             // session token is derived and may legitimately be absent.

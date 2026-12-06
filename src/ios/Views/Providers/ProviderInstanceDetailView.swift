@@ -12,6 +12,7 @@ struct ProviderInstanceDetailView: View {
     /// [T-copilot-provider] Same device-code shape as Kimi's.
     @State private var showCopilotLogin = false
     @State private var showWorkBuddyLogin = false
+    @State private var showWorkBuddyGlobalLogin = false
     @State private var keyInputText = ""
     @State private var isFetchingModels = false
     /// [T-thinking-rules-ui-fix] Owned HERE, not inside ThinkingRulesSection: a .sheet on a
@@ -94,7 +95,17 @@ struct ProviderInstanceDetailView: View {
             WorkBuddyOAuthManager.shared.cancelLogin(instanceId: instanceId)
         }) {
             if let instance = instance {
-                WorkBuddyLoginSheet(instanceId: instance.id) { success in
+                WorkBuddyLoginSheet(instanceId: instance.id, providerType: .workBuddy) { success in
+                    oauthRefreshTrigger.toggle()
+                    if success { Task { await store.refreshModels(for: instance) } }
+                }
+            }
+        }
+        .sheet(isPresented: $showWorkBuddyGlobalLogin, onDismiss: {
+            WorkBuddyGlobalOAuthManager.shared.cancelLogin(instanceId: instanceId)
+        }) {
+            if let instance = instance {
+                WorkBuddyLoginSheet(instanceId: instance.id, providerType: .workBuddyGlobal) { success in
                     oauthRefreshTrigger.toggle()
                     if success { Task { await store.refreshModels(for: instance) } }
                 }
@@ -247,7 +258,7 @@ struct ProviderInstanceDetailView: View {
             }
 
             // MARK: Custom Base URL
-            if instance.providerType != .workBuddy { customBaseURLSection(instance) }
+            if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal { customBaseURLSection(instance) }
 
             // [T-mimo-shadow-voice] These LLM-config fields are gated by their own
             // providerType/capability checks (supportsCustomUserAgent, API-format
@@ -319,7 +330,7 @@ struct ProviderInstanceDetailView: View {
             }
 
             // MARK: Upstream quota (not Minis token telemetry)
-            if instance.providerType != .workBuddy {
+            if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal {
                 ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
             }
 
@@ -335,7 +346,8 @@ struct ProviderInstanceDetailView: View {
             if instance.credentialType == .oauth
                 && instance.providerType != .antigravity
                 && instance.providerType != .githubCopilot
-                && instance.providerType != .workBuddy {
+                && instance.providerType != .workBuddy
+                && instance.providerType != .workBuddyGlobal {
                 manualOAuthTokenSection(instance)
             }
 
@@ -578,7 +590,9 @@ struct ProviderInstanceDetailView: View {
         // (never auto-deleted) but unusable until the user signs in again.
         let needsReauth = isAuth && (instance.providerType == .workBuddy
             ? WorkBuddyOAuthManager.shared.needsReauthentication(instanceId: instance.id)
-            : ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id))
+            : instance.providerType == .workBuddyGlobal
+                ? WorkBuddyGlobalOAuthManager.shared.needsReauthentication(instanceId: instance.id)
+                : ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id))
         let detail = oauthDetail(instance)
         // Subscribe to auth state changes (Keychain token save/delete)
         let _ = oauthRefreshTrigger
@@ -607,14 +621,14 @@ struct ProviderInstanceDetailView: View {
             }
 
             HStack(spacing: 12) {
-                if needsReauth || (instance.providerType == .workBuddy && isAuth) {
+                if needsReauth || ((instance.providerType == .workBuddy || instance.providerType == .workBuddyGlobal) && isAuth) {
                     Button(AppLocalized("Sign In Again")) {
                         oauthStartSignIn(instance)
                     }
                     .font(.caption.weight(.medium))
                 }
                 if isAuth {
-                    if !needsReauth && instance.providerType != .workBuddy {
+                    if !needsReauth && instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal {
                         Button(AppLocalized("Copy Token")) {
                             Task { await oauthCopyToken(instance) }
                         }
@@ -644,6 +658,8 @@ struct ProviderInstanceDetailView: View {
             showKimiLogin = true
         } else if instance.providerType == .workBuddy {
             showWorkBuddyLogin = true
+        } else if instance.providerType == .workBuddyGlobal {
+            showWorkBuddyGlobalLogin = true
         } else if instance.providerType == .githubCopilot {
             showCopilotLogin = true
         } else {
@@ -670,6 +686,7 @@ struct ProviderInstanceDetailView: View {
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
         case .workBuddy: return WorkBuddyAPI.origin
+        case .workBuddyGlobal: return WorkBuddyGlobalAPI.origin
         case .unsupported: return "—"
         }
     }
@@ -1102,7 +1119,8 @@ struct ProviderInstanceDetailView: View {
     // MARK: - OAuth Helpers
 
     private func oauthIsAuthenticated(_ instance: ProviderInstance) -> Bool {
-        if instance.providerType != .workBuddy, ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
+        if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal,
+           ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
             return true
         }
         switch instance.providerType {
@@ -1116,13 +1134,15 @@ struct ProviderInstanceDetailView: View {
         case .kimiCode: return KimiOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .githubCopilot: return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .workBuddy: return WorkBuddyOAuthManager.shared.isAuthenticated(instanceId: instance.id)
+        case .workBuddyGlobal: return WorkBuddyGlobalOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .unsupported: return false // synced from newer build
         }
     }
 
     private func oauthDetail(_ instance: ProviderInstance) -> String {
         // Manual OAuth token — show masked token
-        if instance.providerType != .workBuddy, ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
+        if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal,
+           ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
             return AppLocalized("Authenticated (manual token)")
         }
         switch instance.providerType {
@@ -1179,6 +1199,8 @@ struct ProviderInstanceDetailView: View {
                 ? AppLocalized("Authenticated") : AppLocalized("Not authenticated")
         case .workBuddy:
             return WorkBuddyOAuthManager.shared.accountLabel(instanceId: instance.id) ?? AppLocalized("Not authenticated")
+        case .workBuddyGlobal:
+            return WorkBuddyGlobalOAuthManager.shared.accountLabel(instanceId: instance.id) ?? AppLocalized("Not authenticated")
         case .githubCopilot:
             return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
                 ? AppLocalized("Authenticated") : AppLocalized("Not authenticated")
@@ -1199,6 +1221,7 @@ struct ProviderInstanceDetailView: View {
         case .kimiCode: return AppLocalized("Sign in with Kimi Code")
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
         case .workBuddy: return AppLocalized("Sign in with WorkBuddy")
+        case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI")
         case .unsupported: return AppLocalized("Sign In")
         }
     }
@@ -1216,6 +1239,7 @@ struct ProviderInstanceDetailView: View {
             case .kimiCode: break // device-code flow runs in KimiDeviceLoginSheet
             case .githubCopilot: break // device-code flow runs in CopilotDeviceLoginSheet
             case .workBuddy: break // WorkBuddyLoginSheet owns the polling task.
+            case .workBuddyGlobal: break // WorkBuddyLoginSheet owns the polling task.
             case .unsupported: break
             }
             // [T-provider-oauth-model-discovery] Reconcile models on a
@@ -1257,6 +1281,8 @@ struct ProviderInstanceDetailView: View {
         case .workBuddy:
             WorkBuddyOAuthManager.shared.logout(instanceId: instance.id)
             WorkBuddyCreditStore.shared.clear(instanceId: instance.id, forgetOptIn: true)
+        case .workBuddyGlobal:
+            WorkBuddyGlobalOAuthManager.shared.logout(instanceId: instance.id)
         case .unsupported: break
         }
     }
@@ -1282,6 +1308,8 @@ struct ProviderInstanceDetailView: View {
             token = try? await KimiOAuthManager.shared.validAccessToken(instanceId: instance.id)
         case .workBuddy:
             return // Device-only sign-in; never copy the session token.
+        case .workBuddyGlobal:
+            return // Device-only sign-in; never copy the international session token.
         case .githubCopilot:
             token = try? await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
         case .unsupported:
@@ -1302,6 +1330,7 @@ struct ProviderInstanceDetailView: View {
         case .kimiCode: return "" // OAuth only
         case .githubCopilot: return "" // OAuth only
         case .workBuddy: return "" // Browser authorization only
+        case .workBuddyGlobal: return "" // Browser authorization only
         case .antigravity: return "API Key..."
         case .openRouter: return "sk-or-..."
         case .openAIResponses: return "sk-..."

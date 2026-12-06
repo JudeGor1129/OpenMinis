@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run production WorkBuddy parsers/presenter and type-check the six iOS sources.
+"""Run production WorkBuddy parsers/presenter and type-check the seven iOS sources.
 
 Uses only synthetic fixtures and build-time stubs for unrelated application
 services. No Keychain methods, network requests, or account operations execute.
@@ -28,7 +28,7 @@ if not shutil.which('swiftc') or not shutil.which('xcrun'):
 stubs = '''import Foundation
 import Combine
 func AppLocalized(_ text: String) -> String { text }
-enum ProviderType { case workBuddy }
+enum ProviderType { case workBuddy, workBuddyGlobal }
 struct ProviderInstance { let id: String; var isEnabled: Bool = true; let providerType: ProviderType = .workBuddy }
 enum ProviderKeychainHelper { static func notifyAuthChanged(instanceId: String) {} }
 @MainActor final class ProviderConfigStore {
@@ -66,7 +66,8 @@ import Combine
 # The real XCTest runner auto-discovers every test, including presenter tests.
 methods = re.findall(r'^\s+func (test\w+)\(', (IOS/'MinisTests/WorkBuddyTests.swift').read_text(), re.M)
 core = [str(IOS/'Providers/WorkBuddy'/(x+'.swift')) for x in
-        ['WorkBuddyOAuthManager','WorkBuddyCredits','WorkBuddyModelsAPI']]
+        ['WorkBuddyOAuthManager','WorkBuddyGlobalOAuthManager','WorkBuddyCredits','WorkBuddyModelsAPI']]
+# Compile the real global transport too.
 # Compile the actual descriptor and adapters too: they use a distinct
 # ProviderKind enum and cannot be substituted by the app ProviderType stub.
 core += [str(IOS/'Providers/Quota'/(x+'.swift')) for x in ['QuotaModels','QuotaRules','QuotaAdapters']]
@@ -105,4 +106,4 @@ let package = Package(name: "WorkBuddyFixtures", platforms: [.macOS(.v12)],
     run(['xcrun','--sdk','iphoneos','swiftc','-swift-version','5','-typecheck',
          '-target','arm64-apple-ios15.0','-sdk',sdk,'-module-name','WorkBuddyCompileFixture',
          str(dependencies),str(ui_dependencies),*core,*ui])
-print(f'PASS: {len(methods)} production XCTest fixtures (including the check-in presenter), all six WorkBuddy sources and the three quota production files type-check for iOS 15. Full app linking and device behavior remain separate.')
+print(f'PASS: {len(methods)} production XCTest fixtures (including the check-in presenter), all seven WorkBuddy sources and the three quota production files type-check for iOS 15. Full app linking and device behavior remain separate.')

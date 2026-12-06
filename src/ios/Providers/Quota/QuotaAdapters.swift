@@ -27,7 +27,7 @@ import Foundation
 struct QuotaInstanceDescriptor: Sendable, Equatable {
     enum ProviderKind: String, Sendable {
         case openAI, anthropic, gemini, antigravity, openRouter, openAIResponses
-        case xAI, kimiCode, githubCopilot, workBuddy, unsupported
+        case xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported
     }
 
     var instanceId: String
@@ -58,7 +58,7 @@ enum QuotaVendorDetector {
     static func vendor(for d: QuotaInstanceDescriptor) -> QuotaVendor {
         // WorkBuddy owns a separate account-bound credits path. Even an imported
         // custom base or channel flag must not route it to a relay quota probe.
-        if d.providerKind == .unsupported || d.providerKind == .workBuddy { return .unknown }
+        if d.providerKind == .unsupported || d.providerKind == .workBuddy || d.providerKind == .workBuddyGlobal { return .unknown }
         if d.isOpenCodeChannel { return .openCode }
         if let host = d.customHost {
             if let v = vendor(forHost: host) { return v }
@@ -77,7 +77,7 @@ enum QuotaVendorDetector {
         case .xAI: return .xAI
         case .kimiCode: return .kimiCode
         case .githubCopilot: return .githubCopilot
-        case .workBuddy: return .unknown // Dedicated authenticated credits section; never probe relay endpoints.
+        case .workBuddy, .workBuddyGlobal: return .unknown // Dedicated authenticated surfaces; never probe relay endpoints.
         case .unsupported: return .unknown
         }
     }

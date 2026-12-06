@@ -43,7 +43,7 @@ extension ResponseIdleTimeoutSetting {
             // OAuth sign-in is Codex. A pasted bearer uses the compatible Chat API.
             return instance.credentialType == .apiKey
                 || ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil
-        case .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy:
+        case .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy, .workBuddyGlobal:
             return true
         case .openAIResponses, .anthropic, .gemini, .antigravity, .unsupported:
             return false

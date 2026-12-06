@@ -85,6 +85,9 @@ struct ProvidersCollection: ConfigCollection {
             let valid = ProviderType.allCases.map(\.rawValue).joined(separator: ", ")
             throw ConfigError.invalidValue("Unknown providerType \"\(typeRaw)\". Valid: \(valid)")
         }
+        if providerType == .workBuddy || providerType == .workBuddyGlobal {
+            throw ConfigError.invalidValue("WorkBuddy providers use an in-app account sign-in only; API keys and custom base URLs are not supported.")
+        }
         guard case .string(let label)? = dict["label"], !label.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw ConfigError.invalidValue("`label` is required")
         }
@@ -182,6 +185,10 @@ struct ProvidersCollection: ConfigCollection {
                     throw ConfigError.typeMismatch(expected: "string")
                 }
                 guard instance(id) != nil else { throw ConfigError.unknownPath("providers.\(id)") }
+                if let inst = instance(id),
+                   inst.providerType == .workBuddy || inst.providerType == .workBuddyGlobal {
+                    throw ConfigError.invalidValue("WorkBuddy credentials are managed only by its in-app sign-in.")
+                }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
                     throw ConfigError.invalidValue("API key cannot be empty")
@@ -269,6 +276,10 @@ struct ProvidersCollection: ConfigCollection {
             },
             writer: { [self] v in
                 guard case .string(let s) = v else { throw ConfigError.typeMismatch(expected: "string") }
+                guard let inst = instance(id) else { throw ConfigError.unknownPath("providers.\(id)") }
+                if inst.providerType == .workBuddy || inst.providerType == .workBuddyGlobal {
+                    throw ConfigError.invalidValue("WorkBuddy endpoints are fixed by its in-app sign-in and cannot be overridden.")
+                }
                 try mutate(id) {
                     $0.customBaseURL = s.isEmpty ? nil : s
                     // Resetting the base means we should re-probe the

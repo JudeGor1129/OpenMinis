@@ -88,7 +88,7 @@ enum ProviderMigration {
             case .kimiCode:
                 // Kimi is a new provider; no legacy singleton tokens to migrate.
                 break
-            case .workBuddy:
+            case .workBuddy, .workBuddyGlobal:
                 break // No legacy singleton credentials.
             case .githubCopilot:
                 // [T-copilot-provider] Also new — never had a singleton token.

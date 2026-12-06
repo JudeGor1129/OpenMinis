@@ -180,6 +180,7 @@ struct AddProviderView: View {
     /// [T-copilot-provider] Same device-code shape as Kimi's.
     @State private var showCopilotLogin = false
     @State private var showWorkBuddyLogin = false
+    @State private var showWorkBuddyGlobalLogin = false
     @State private var oauthAuthTime: Date?
     @State private var showDataSharingConsent = false
     @State private var showImportFile = false
@@ -356,7 +357,18 @@ struct AddProviderView: View {
         .sheet(isPresented: $showWorkBuddyLogin, onDismiss: {
             if !pendingOAuthDone { WorkBuddyOAuthManager.shared.logout(instanceId: pendingInstanceId) }
         }) {
-            WorkBuddyLoginSheet(instanceId: pendingInstanceId) { success in
+            WorkBuddyLoginSheet(instanceId: pendingInstanceId, providerType: .workBuddy) { success in
+                if success {
+                    oauthAuthTime = Date()
+                    oauthMaskedToken = nil
+                    pendingOAuthDone = true
+                }
+            }
+        }
+        .sheet(isPresented: $showWorkBuddyGlobalLogin, onDismiss: {
+            if !pendingOAuthDone { WorkBuddyGlobalOAuthManager.shared.logout(instanceId: pendingInstanceId) }
+        }) {
+            WorkBuddyLoginSheet(instanceId: pendingInstanceId, providerType: .workBuddyGlobal) { success in
                 if success {
                     oauthAuthTime = Date()
                     oauthMaskedToken = nil
@@ -888,6 +900,8 @@ struct AddProviderView: View {
                         showKimiLogin = true
                     } else if selectedType == .workBuddy {
                         showWorkBuddyLogin = true
+                    } else if selectedType == .workBuddyGlobal {
+                        showWorkBuddyGlobalLogin = true
                     } else if selectedType == .githubCopilot {
                         showCopilotLogin = true
                     } else {
@@ -916,7 +930,8 @@ struct AddProviderView: View {
         // stored, shown as a configured credential, and then ignored on every
         // request. There is also no token a user could paste: the credential is
         // minted from a GitHub OAuth token and lives ~25 minutes.
-        if selectedType != .antigravity && selectedType != .githubCopilot && selectedType != .workBuddy && !pendingOAuthDone {
+        if selectedType != .antigravity && selectedType != .githubCopilot
+            && selectedType != .workBuddy && selectedType != .workBuddyGlobal && !pendingOAuthDone {
             Section {
                 TextField(defaultBaseURL, text: $customBaseURLInput)
                     .font(.system(.body, design: .monospaced))
@@ -1007,6 +1022,7 @@ struct AddProviderView: View {
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
         case .workBuddy: return WorkBuddyAPI.origin
+        case .workBuddyGlobal: return WorkBuddyGlobalAPI.origin
         default: return "https://api.example.com"
         }
     }
@@ -1095,6 +1111,7 @@ struct AddProviderView: View {
             // [T-copilot-provider] Same shape — the device flow lives in
             // CopilotDeviceLoginSheet so the risk notice is shown before it starts.
             case .workBuddy: break // Explicit browser sign-in sheet.
+            case .workBuddyGlobal: break // Separate browser sign-in sheet, independently stored.
             case .githubCopilot: break
             case .unsupported: break // free / unsupported — no OAuth
             }
@@ -1129,6 +1146,8 @@ struct AddProviderView: View {
             token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: KimiTokenStorage.self)?.accessToken
         case .workBuddy:
             return nil // No token disclosure for a device-only account.
+        case .workBuddyGlobal:
+            return nil // No token disclosure for the independent device-only account.
         case .githubCopilot:
             // The GitHub token is the credential worth showing; the session
             // token is derived and rotates every ~25 minutes.
@@ -1161,6 +1180,7 @@ struct AddProviderView: View {
             // If we started OAuth but haven't saved, clean up the pending token
             if selectedCredential == .oauth && pendingOAuthDone {
                 if selectedType == .workBuddy { WorkBuddyOAuthManager.shared.logout(instanceId: pendingInstanceId) }
+                if selectedType == .workBuddyGlobal { WorkBuddyGlobalOAuthManager.shared.logout(instanceId: pendingInstanceId) }
                 ProviderKeychainHelper.deleteOAuthToken(instanceId: pendingInstanceId)
                 ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-email")
                 ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-gcp-project")
@@ -1190,6 +1210,7 @@ struct AddProviderView: View {
         // If we started OAuth but never saved, clean up
         if pendingOAuthDone {
             if selectedType == .workBuddy { WorkBuddyOAuthManager.shared.logout(instanceId: pendingInstanceId) }
+            if selectedType == .workBuddyGlobal { WorkBuddyGlobalOAuthManager.shared.logout(instanceId: pendingInstanceId) }
             ProviderKeychainHelper.deleteOAuthToken(instanceId: pendingInstanceId)
             ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-email")
             ProviderKeychainHelper.deleteOAuthString(instanceId: pendingInstanceId, account: "oauth-gcp-project")
@@ -1216,6 +1237,7 @@ struct AddProviderView: View {
         case .kimiCode: return AppLocalized("Sign in with Kimi Code")
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
         case .workBuddy: return AppLocalized("Sign in with WorkBuddy")
+        case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI")
         case .unsupported: return AppLocalized("Sign In")
         }
     }
@@ -1233,6 +1255,7 @@ struct AddProviderView: View {
         case .kimiCode: return "" // OAuth only
         case .githubCopilot: return "" // OAuth only
         case .workBuddy: return "" // Browser authorization only
+        case .workBuddyGlobal: return "" // Browser authorization only
         case .unsupported: return ""
         }
     }
@@ -1249,6 +1272,7 @@ struct AddProviderView: View {
         case .kimiCode: return "Kimi Code"
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy"
+        case .workBuddyGlobal: return "WorkBuddy AI"
         case .unsupported: return AppLocalized("Unsupported")
         }
     }
@@ -1277,7 +1301,7 @@ struct AddProviderView: View {
         // there was ignored by the factory. Offering a credential the provider
         // cannot use is worse than offering none: it looks like the supported
         // path and fails with no explanation.
-        case .githubCopilot, .workBuddy:
+        case .githubCopilot, .workBuddy, .workBuddyGlobal:
             return [.oauth]
         case .openAIResponses, .gemini:
             return [.apiKey]
@@ -1314,6 +1338,8 @@ struct AddProviderView: View {
             return AppLocalized("Use a Kimi Coding API key.")
         case (.workBuddy, _):
             return AppLocalized("Sign in with WorkBuddy — unofficial integration")
+        case (.workBuddyGlobal, _):
+            return AppLocalized("Sign in with WorkBuddy AI — unofficial integration")
         case (.githubCopilot, _):
             // [T-copilot-provider] The risk warning belongs where the user
             // decides, not only inside the sign-in sheet.
@@ -1352,6 +1378,8 @@ struct AddProviderView: View {
                 .foregroundStyle(.indigo)
         case .workBuddy:
             Image(systemName: "person.crop.circle.badge.checkmark").foregroundStyle(.blue)
+        case .workBuddyGlobal:
+            Image(systemName: "globe.americas.fill").foregroundStyle(.teal)
         case .githubCopilot:
             Image(systemName: "chevron.left.forwardslash.chevron.right")
                 .foregroundStyle(.primary)
@@ -1373,6 +1401,7 @@ struct AddProviderView: View {
         case .kimiCode: return .indigo
         case .githubCopilot: return .primary
         case .workBuddy: return .blue
+        case .workBuddyGlobal: return .teal
         case .unsupported: return .gray
         }
     }

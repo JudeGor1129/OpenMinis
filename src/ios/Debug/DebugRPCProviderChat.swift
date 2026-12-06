@@ -42,7 +42,7 @@ enum DebugRPCProvider {
             case .xAI: supportedCreds = ["apiKey", "oauth"]
             case .kimiCode: supportedCreds = ["oauth"]
             // [T-copilot-provider] OAuth only — there is no API-key form.
-            case .githubCopilot, .workBuddy: supportedCreds = ["oauth"]
+            case .githubCopilot, .workBuddy, .workBuddyGlobal: supportedCreds = ["oauth"]
             case .unsupported: supportedCreds = []
             }
             let customBaseSupported: Bool
@@ -50,7 +50,7 @@ enum DebugRPCProvider {
             case .openAI, .openRouter, .openAIResponses, .gemini, .xAI, .kimiCode: customBaseSupported = true
             // Copilot's host is fixed; a custom base would just break the
             // header/endpoint contract the integration depends on.
-            case .anthropic, .antigravity, .githubCopilot, .workBuddy, .unsupported: customBaseSupported = false
+            case .anthropic, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported: customBaseSupported = false
             }
             return [
                 "id": type.rawValue,
@@ -98,6 +98,12 @@ enum DebugRPCProvider {
             customBaseURL: customBaseURL,
             appendV1Suffix: appendV1Suffix
         )
+        if providerType == .workBuddy || providerType == .workBuddyGlobal {
+            guard credentialType == .oauth, customBaseURL == nil,
+                  (apiKey ?? "").isEmpty, (oauthToken ?? "").isEmpty else {
+                throw DebugRPCErr(-32602, "WorkBuddy must use its in-app account login; no API key, manual token or custom base URL is accepted.")
+            }
+        }
 
         // [T-empty-key-compat-endpoints] Keyless is a valid configuration for
         // a third-party OpenAI/Anthropic-compatible endpoint with a custom
@@ -143,6 +149,9 @@ enum DebugRPCProvider {
         }
         if let label = params["label"] as? String { instance.label = label }
         if params.keys.contains("customBaseURL") {
+            if instance.providerType == .workBuddy || instance.providerType == .workBuddyGlobal {
+                throw DebugRPCErr(-32602, "WorkBuddy endpoints are fixed and cannot be overridden.")
+            }
             instance.customBaseURL = params["customBaseURL"] as? String
         }
         if let v1 = params["appendV1Suffix"] as? Bool { instance.appendV1Suffix = v1 }
@@ -163,6 +172,9 @@ enum DebugRPCProvider {
         }
         store.updateInstance(instance)
         if let key = params["apiKey"] as? String {
+            if instance.providerType == .workBuddy || instance.providerType == .workBuddyGlobal {
+                throw DebugRPCErr(-32602, "WorkBuddy credentials are managed by its in-app account login.")
+            }
             if key.isEmpty {
                 ProviderKeychainHelper.deleteAPIKey(instanceId: instance.id)
             } else {
@@ -170,6 +182,9 @@ enum DebugRPCProvider {
             }
         }
         if let token = params["oauthToken"] as? String {
+            if instance.providerType == .workBuddy || instance.providerType == .workBuddyGlobal {
+                throw DebugRPCErr(-32602, "WorkBuddy credentials are managed by its in-app account login.")
+            }
             if token.isEmpty {
                 ProviderKeychainHelper.deleteOAuthString(instanceId: instance.id, account: "manual-oauth-token")
             } else {

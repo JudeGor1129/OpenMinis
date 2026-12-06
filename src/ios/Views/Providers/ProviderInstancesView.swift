@@ -392,7 +392,9 @@ private struct InstanceRow: View {
                 let authed = Self.probeOAuthAuthenticated(instance)
                 needsReauth = authed && (instance.providerType == .workBuddy
                     ? WorkBuddyOAuthManager.shared.needsReauthentication(instanceId: instance.id)
-                    : ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id))
+                    : instance.providerType == .workBuddyGlobal
+                        ? WorkBuddyGlobalOAuthManager.shared.needsReauthentication(instanceId: instance.id)
+                        : ProviderKeychainHelper.oauthNeedsReauth(instanceId: instance.id))
                 configured = authed && !needsReauth
                 summary = needsReauth ? AppLocalized("Sign-in expired")
                     : authed ? AppLocalized("Authenticated")
@@ -410,7 +412,8 @@ private struct InstanceRow: View {
     /// capturing `self` (the row is a short-lived struct; the cache outlives it).
     private static func probeOAuthAuthenticated(_ instance: ProviderInstance) -> Bool {
         // Manual OAuth token is always considered authenticated
-        if instance.providerType != .workBuddy, ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
+        if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal,
+           ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil {
             return true
         }
         switch instance.providerType {
@@ -423,7 +426,10 @@ private struct InstanceRow: View {
         case .xAI: return XAIOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .kimiCode: return KimiOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .githubCopilot: return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
-        case .workBuddy: return WorkBuddyOAuthManager.shared.isAuthenticated(instanceId: instance.id)
+        case .workBuddy:
+            return WorkBuddyOAuthManager.shared.isAuthenticated(instanceId: instance.id)
+        case .workBuddyGlobal:
+            return WorkBuddyGlobalOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .unsupported: return false // synced from newer build
         }
     }
