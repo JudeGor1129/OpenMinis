@@ -29,7 +29,14 @@ stubs = '''import Foundation
 import Combine
 func AppLocalized(_ text: String) -> String { text }
 enum ProviderType { case workBuddy, workBuddyGlobal }
-struct ProviderInstance { let id: String; var isEnabled: Bool = true; let providerType: ProviderType = .workBuddy }
+struct ProviderInstance {
+    let id: String
+    var isEnabled: Bool = true
+    var credentialType: ProviderCredential = .oauth
+    var customBaseURL: String? = nil
+    let providerType: ProviderType = .workBuddyGlobal
+}
+enum ProviderCredential { case apiKey, oauth }
 enum ProviderKeychainHelper { static func notifyAuthChanged(instanceId: String) {} }
 @MainActor final class ProviderConfigStore {
     static let shared = ProviderConfigStore()

@@ -430,9 +430,9 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
         let handoff = try WorkBuddyGlobalAPI.handoff(begin)
         present(handoff.url)
         let grant = try await poll(.token(handoff.state), pending: 11217, accessToken: nil,
-                                   requireCurrent: requireCurrent) { WorkBuddyGlobalGrant.parse($0) }
+                                   requireCurrent: requireCurrent) { try WorkBuddyGlobalGrant.parse($0) }
         let account = try await poll(.account, pending: 12151, accessToken: grant.accessToken,
-                                     requireCurrent: requireCurrent) { WorkBuddyGlobalAccount.parse($0) }
+                                     requireCurrent: requireCurrent) { try WorkBuddyGlobalAccount.parse($0) }
         try requireCurrent()
         guard stored(instanceId) == previous else { throw WorkBuddyGlobalError.accountChanged }
         let value = WorkBuddyGlobalTokenStorage(sessionID: UUID(), grant: grant, account: account)
@@ -532,7 +532,7 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
             let accountsReply = try await WorkBuddyGlobalAPI.reply(.accounts, accessToken: grant.accessToken)
             try Task.checkCancellation()
             guard isCurrent(binding), stored(binding.instanceID) == previous else { throw WorkBuddyGlobalError.accountChanged }
-            guard let accounts = accountsReply.payload()["accounts"] as? [[String: Any]] else { throw WorkBuddyGlobalError.invalidResponse }
+            guard let accounts = try accountsReply.payload()["accounts"] as? [[String: Any]] else { throw WorkBuddyGlobalError.invalidResponse }
             let matches = accounts.compactMap { try? WorkBuddyGlobalAccount.parse($0) }
                 .filter { $0.identityKey == previous.account.identityKey }
             guard matches.count == 1, let account = matches.first else { throw WorkBuddyGlobalError.accountChanged }
