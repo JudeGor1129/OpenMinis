@@ -46,7 +46,9 @@ jobs:
   navigation-check:
     # Avoid the hosted arm64 capacity failure confirmed in check-run annotations.
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    # #454 passed WorkBuddy tests/typecheck, then hit 15m during later contracts.
+    # Preserve every check; allow the complete unchanged suite to finish.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
