@@ -62,6 +62,44 @@ struct WorkBuddyCheckInStatus: Equatable {
     }
 }
 
+/// Read-only compatibility for the official China account status endpoints.
+/// The personal web page's account adapter uses the legacy route; an SDK
+/// activity route is tried only when that deployment returns 404/405.
+enum WorkBuddyCheckInReader {
+    enum Source: Equatable {
+        case activity, legacy
+
+        var route: WorkBuddyAPI.Route {
+            switch self {
+            case .activity: return .checkInActivityStatus
+            case .legacy: return .checkInStatus
+            }
+        }
+    }
+    struct Reading: Equatable {
+        let status: WorkBuddyCheckInStatus
+        let source: Source
+    }
+
+    @MainActor
+    static func read(source: Source? = nil,
+                     fetch: @MainActor (WorkBuddyAPI.Route) async throws -> WorkBuddyAPI.Reply) async throws -> Reading {
+        try Task.checkCancellation()
+        let selected = source ?? .legacy
+        let response = try await fetch(selected.route)
+        try Task.checkCancellation()
+        // Fallback is deployment compatibility only. Never search the alternate
+        // endpoint for a more permissive result after inactive/401/403/429,
+        // malformed data, network errors, or a business rejection.
+        if source == nil && response.isUnsupportedRoute {
+            let alternate = try await fetch(Source.activity.route)
+            try Task.checkCancellation()
+            return Reading(status: try WorkBuddyCheckInStatus.parse(alternate.success()), source: .activity)
+        }
+        return Reading(status: try WorkBuddyCheckInStatus.parse(response.success()), source: selected)
+    }
+}
+
 /// Pure UI projection of the existing domestic check-in contract. It never
 /// refreshes, claims, or infers eligibility from the balance or reward amount.
 struct WorkBuddyCheckInPresentation {

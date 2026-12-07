@@ -167,7 +167,7 @@ enum WorkBuddyAPI {
     ])
 
     enum Route: Sendable {
-        case begin, token(String), loginAccount(String), refresh, accounts, models, credits, checkInStatus, claim
+        case begin, token(String), loginAccount(String), refresh, accounts, models, credits, checkInStatus, checkInActivityStatus, claim
 
         var path: String {
             switch self {
@@ -179,12 +179,13 @@ enum WorkBuddyAPI {
             case .models: return "/console/enterprises/personal/models"
             case .credits: return "/billing/meter/get-user-resource-summary"
             case .checkInStatus: return "/billing/meter/checkin-status"
+            case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"
             case .claim: return "/billing/meter/daily-checkin"
             }
         }
         var isPost: Bool {
             switch self {
-            case .begin, .refresh, .credits, .checkInStatus, .claim: return true
+            case .begin, .refresh, .credits, .checkInStatus, .checkInActivityStatus, .claim: return true
             default: return false
             }
         }
@@ -202,7 +203,33 @@ enum WorkBuddyAPI {
     struct Reply {
         let http: Int
         let json: [String: Any]
+        let bodyIsEmpty: Bool
+        let bodyIsJSONObject: Bool
+
+        init(http: Int, json: [String: Any], bodyIsEmpty: Bool = false, bodyIsJSONObject: Bool = true) {
+            self.http = http
+            self.json = json
+            self.bodyIsEmpty = bodyIsEmpty
+            self.bodyIsJSONObject = bodyIsJSONObject
+        }
+
         var code: Int? { WorkBuddyAPI.code(in: json) }
+        var isUnsupportedRoute: Bool {
+            guard (404...405).contains(http), json["data"] == nil else { return false }
+            if bodyIsEmpty { return json.isEmpty }
+            return bodyIsJSONObject && json["code"] != nil && code == 0
+        }
+        static func decodeReply(http: Int, body: Data) throws -> Reply {
+            let decoded = try? JSONSerialization.jsonObject(with: body)
+            let json = decoded as? [String: Any] ?? [:]
+            let bodyIsJSONObject = decoded is [String: Any]
+            let bodyIsEmpty = body.isEmpty
+            if (200..<300).contains(http), (bodyIsEmpty || !bodyIsJSONObject || json.isEmpty) {
+                throw WorkBuddyError.invalidResponse
+            }
+            return Reply(http: http, json: json, bodyIsEmpty: bodyIsEmpty,
+                         bodyIsJSONObject: bodyIsJSONObject)
+        }
         func success() throws -> [String: Any] {
             guard (200..<300).contains(http) else { throw WorkBuddyError.http(http) }
             if let code, code != 0 { throw WorkBuddyError.rejected(code) }
@@ -274,9 +301,7 @@ enum WorkBuddyAPI {
             let (data, response) = try await metadataSession.data(for: request)
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw WorkBuddyError.invalidResponse }
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            if (200..<300).contains(http.statusCode), json.isEmpty { throw WorkBuddyError.invalidResponse }
-            return Reply(http: http.statusCode, json: json)
+            return try WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)
         } catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
         catch let error as WorkBuddyError { throw error }

@@ -29,10 +29,9 @@ enum WorkBuddyGlobalAPI {
             case .accounts: return prefix + "/accounts"
             case .refresh: return prefix + "/auth/token/refresh"
             case .models(let enterprise):
-                if let enterprise, !enterprise.isEmpty {
-                    return "/console/enterprises/\(enterprise)/config/models"
-                }
-                return "/console/enterprises/personal/config/models"
+                // Account catalog used by the international web model picker;
+                // /config/models is a separate CLI enterprise config feed.
+                return "/console/enterprises/\(enterprise ?? "personal")/models"
             }
         }
 
@@ -132,7 +131,9 @@ enum WorkBuddyGlobalAPI {
     static func makeRequest(_ route: Route, accessToken: String? = nil,
                             refreshToken: String? = nil, extraHeaders: [String: String] = [:]) throws -> URLRequest {
         if case .models(let enterprise) = route, let enterprise,
-           identifier(enterprise) == nil { throw WorkBuddyGlobalError.untrustedEndpoint }
+           identifier(enterprise) == nil || [".", "..", "personal"].contains(enterprise) {
+            throw WorkBuddyGlobalError.untrustedEndpoint
+        }
         switch route {
         case .token(let state), .loginAccount(let state):
             guard identifier(state) != nil else { throw WorkBuddyGlobalError.untrustedEndpoint }

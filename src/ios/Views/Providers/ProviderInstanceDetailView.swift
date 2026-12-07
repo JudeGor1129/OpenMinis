@@ -435,9 +435,11 @@ struct ProviderInstanceDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                             .textSelection(.enabled)
-                        Text(AppLocalized("You may need to add the model ID manually."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if instance.providerType != .workBuddyGlobal {
+                            Text(AppLocalized("You may need to add the model ID manually."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

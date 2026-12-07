@@ -178,14 +178,19 @@ final class WorkBuddyCreditStore: ObservableObject {
         func requirePermission() throws {
             guard stillPermitted() else { throw CancellationError() }
         }
-        func status(_ headers: [String: String]) async throws -> WorkBuddyCheckInStatus {
-            let reply = try await WorkBuddyAPI.reply(.checkInStatus, headers: headers, beforeSend: requirePermission)
+        func status(_ headers: [String: String], source: WorkBuddyCheckInReader.Source? = nil) async throws -> WorkBuddyCheckInReader.Reading {
+            let reading = try await WorkBuddyCheckInReader.read(source: source) { route in
+                try requirePermission()
+                return try await WorkBuddyAPI.reply(route, headers: headers, beforeSend: requirePermission)
+            }
             try requirePermission()
-            return try WorkBuddyCheckInStatus.parse(reply.success())
+            return reading
         }
         do {
             let headers = try await auth.authorizedHeaders(for: bound)
-            var current = try await status(headers)
+            let reading = try await status(headers)
+            let statusSource = reading.source
+            var current = reading.status
             if intent != .refresh && current.active && !current.checkedIn {
                 let fresh = try await auth.authorizedHeaders(for: bound)
                 let now = ProcessInfo.processInfo.systemUptime
@@ -197,7 +202,7 @@ final class WorkBuddyCreditStore: ObservableObject {
                         self.lastClaim[bound.uid] = ProcessInfo.processInfo.systemUptime
                     })
                     _ = try result.payload()
-                    current = try await status(fresh)
+                    current = try await status(fresh, source: statusSource).status
                     guard current.checkedIn else { throw WorkBuddyDataError.checkInFailed }
                 } else if intent == .manual {
                     value.error = WorkBuddyDataError.checkInFailed.localizedDescription

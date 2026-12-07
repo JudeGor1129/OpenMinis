@@ -222,15 +222,221 @@ regression_methods = ['GlobalLoginAccountCarriesStateAndFreshBearerWithoutAccoun
     'GlobalPollRejectsRedirectsMalformedCodesAndWrongStage',
     'GlobalLoginStagesIdentifyParserFailureWithoutResponseContents',
     'GlobalLoginStagePreservesRejectionCancellationAndTrustFailures',
-    'CheckInRejectsMissingAndNonBooleanFlagsWithoutInventingEligibility']
+    'CheckInRejectsMissingAndNonBooleanFlagsWithoutInventingEligibility',
+    'GlobalModelCatalogRoutesUseOfficialAccountModelsEndpoint',
+    'GlobalCatalogParsesOfficialEnvelopeAndExplicitCLIAllowlist',
+    'CheckInActiveFlagRemainsAuthoritativeForClaimEligibility',
+    'CheckInReaderFallsBackOnlyOnUnsupportedStatusRoutes',
+    'DomesticRouteUnsupportedDetectionRejectsBusinessAndMalformedReplies']
 fixture_source = src('MinisTests/WorkBuddyTests.swift')
 require(all('func test' + name + '(' in fixture_source for name in regression_methods),
-        'Swift runner retains all five new login/check-in regression fixtures')
+        'Swift runner retains login, catalog and check-in regression fixtures')
 key = 'WorkBuddy AI returned an invalid sign-in response (%@).'
 require(all('%@' in strings[key]['localizations'][locale]['stringUnit']['value'] for locale in ['en', 'zh-Hans']),
         'stage-aware sign-in error has bilingual format placeholders')
 zh_inactive = strings['The provider reports that check-in is inactive. No claim will be sent while it is inactive. Refresh later to check again.']['localizations']['zh-Hans']['stringUnit']['value']
 require('当前不可签到' in zh_inactive and '暂无法据此确认原因' in zh_inactive and '未启用' not in zh_inactive,
         'inactive translation does not invent a disabled-feature cause')
+
+# The model-picker endpoint and CLI-agent allowlist come from the public
+# WorkBuddy web client snapshot; this checks only local source, never the user's
+# account response or credentials.
+def global_catalog_errors(text, auth_text):
+    errors = []
+    fetch = section(text, '@MainActor\n    static func fetchGlobalModels', '    enum GlobalCatalogError')
+    if not all(x in fetch for x in [
+        'manager.binding(instanceId: instanceId)',
+        'manager.authorizedAccessToken(for: binding)',
+        '.models(account.enterpriseID)',
+        '"X-User-Id": userID', '"X-Requested-With": "XMLHttpRequest"',
+        '"X-Request-ID": UUID().uuidString',
+        'manager.isCurrent(binding)', 'parseGlobalCatalog(response)']):
+        errors.append('fetch must retain bound identity/token, official scope and strict response parser')
+    route = section(auth_text, 'case .models(let enterprise):', '        var method: String')
+    if 'return "/console/enterprises/\\(enterprise ?? "personal")/models"' not in route:
+        errors.append('personal and enterprise account catalog route')
+    request = section(auth_text, 'static func makeRequest(', 'static func reply(')
+    if not all(x in request for x in ['case .models(let enterprise)', 'identifier(enterprise) == nil',
+                                      '"."', '".."', '"personal"']):
+        errors.append('scope components validated and personal alias rejected')
+    parser = section(text, '    static func parseGlobalCatalog', '    static func parse(_ response:')
+    if not all(x in parser for x in ['response.dataValue()', 'catalog["models"] as? [[String: Any]]',
+        'catalog["agents"]', '$0["name"] as? String == "cli"',
+        'rawIDs as? [String]', 'return try parseGlobalRows(rows, cliIDs: cliIDs)',
+        'GlobalCatalogError.malformed']):
+        errors.append('one response unwrap, model array and strict optional CLI agent list')
+    if 'scopedRows = cliIDs.compactMap { byID.removeValue(forKey: $0) }' not in parser:
+        errors.append('explicit CLI allowlist preserves order, drops missing IDs and deduplicates')
+    if 'item["tags"]' in parser and 'if cliIDs.isEmpty, let tags' not in parser:
+        errors.append('chat-tag fallback must not override an explicit CLI allowlist')
+    if 'GlobalCatalogError.noUsableModels' not in parser:
+        errors.append('empty usable catalog has a separate diagnostic')
+    if 'WorkBuddyGlobalAPI.reply(' not in fetch or 'URLSession.shared' in fetch:
+        errors.append('no unbound or generic URL session model request')
+    return errors
+
+models_source = wb['WorkBuddyModelsAPI']
+require(not global_catalog_errors(models_source, global_auth),
+        'global model refresh uses official account catalog and explicit CLI model allowlist')
+for old, new in [
+    ('.models(account.enterpriseID)', '.models(nil)'),
+    ('manager.authorizedAccessToken(for: binding)', '"fixture-token"'),
+    ('response.dataValue()', 'response.payload()'),
+    ('catalog["models"] as? [[String: Any]]', 'catalog["agents"] as? [[String: Any]]'),
+    ('$0["name"] as? String == "cli"', '$0["name"] as? String == "default"'),
+    ('scopedRows = cliIDs.compactMap { byID.removeValue(forKey: $0) }', 'scopedRows = rows'),
+    ('if cliIDs.isEmpty, let tags', 'if let tags'),
+    ('WorkBuddyGlobalAPI.reply(', 'WorkBuddyAPI.reply('),
+]:
+    require(old in models_source and bool(global_catalog_errors(models_source.replace(old, new, 1), global_auth)),
+            'negative global catalog fixture rejects: ' + old)
+
+catalog_route_tests = fixture_source.split('func testGlobalModelCatalogRoutesUseOfficialAccountModelsEndpoint()', 1)[1].split('func testGlobalChatRequiresExactInternationalHTTPSPath()', 1)[0]
+require('https://www.workbuddy.ai/console/enterprises/personal/models' in catalog_route_tests
+        and 'https://www.workbuddy.ai/console/enterprises/fixture-enterprise/models' in catalog_route_tests
+        and '"../personal"' in catalog_route_tests,
+        'global personal and enterprise catalog routes plus scope traversal negatives are tested')
+catalog_tests = fixture_source.split('func testGlobalCatalogParsesOfficialEnvelopeAndExplicitCLIAllowlist()', 1)[1].split('func testInactiveCheckInNeverBecomesClaimableFromBalanceOrRefresh()', 1)[0]
+require(all(x in catalog_tests for x in ['"craft-b", "chat-a", "craft-b", "missing"',
+        'XCTAssertEqual(models.map(\\.id), ["craft-b", "chat-a"])',
+        'WorkBuddyModelsAPI.GlobalCatalogError, .malformed',
+        'WorkBuddyModelsAPI.GlobalCatalogError, .noUsableModels', 'status: 503']),
+        'catalog response shape, CLI order, malformed envelope and failures are covered')
+
+# Domestic status/claim stays on the already observed first-party contract. The
+# account's active=false has no safe client-side override or speculative retry.
+require('case .checkInStatus: return "/billing/meter/checkin-status"' in auth
+        and 'case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"' in auth
+        and 'case .claim: return "/billing/meter/daily-checkin"' in auth
+        and 'var isUnsupportedRoute: Bool' in auth
+        and 'case .begin, .refresh, .credits, .checkInStatus, .checkInActivityStatus, .claim: return true' in auth,
+        'domestic status/claim routes and POST verbs remain explicitly bounded')
+require('current.active && !current.checkedIn' in credits
+        and 'guard active else { return .init(active: false, checkedIn: false, credit: nil) }' in wb['WorkBuddyCredits']
+        and 'check-in is inactive. No claim will be sent while it is inactive.' in wb['WorkBuddyCredits'],
+        'domestic inactive status is never upgraded into a claim')
+require('领取请求' in zh_inactive and '暂无法据此确认原因' in zh_inactive and '未启用' not in zh_inactive,
+        'inactive translation states uncertainty without unlocking a claim')
+inactive_test = fixture_source.split('func testCheckInActiveFlagRemainsAuthoritativeForClaimEligibility()', 1)[1].split('func testGlobalCatalogPreservesAccountScopedRows()', 1)[0]
+require('XCTAssertEqual(view.canClaim, active)' in inactive_test
+        and 'WorkBuddyCheckInPresentation(status: unavailable' in inactive_test
+        and 'testInactiveCheckInNeverBecomesClaimableFromBalanceOrRefresh' in fixture_source,
+        'domestic balance and inactive-state claim gates have regression coverage')
+require('.models' not in auth or 'personal/models' in auth,
+        'international model route does not fall back to the China provider')
+
+def checkin_reader_errors(model, store, auth_text):
+    errors = []
+    reader = section(model, 'enum WorkBuddyCheckInReader {', 'struct WorkBuddyCheckInPresentation {')
+    reply = section(auth_text, 'struct Reply {', 'private final class NoRedirect')
+    reply_guards = [
+        'var isUnsupportedRoute: Bool', '(404...405).contains(http)',
+        'let bodyIsEmpty: Bool', 'let bodyIsJSONObject: Bool',
+        'guard (404...405).contains(http), json["data"] == nil else { return false }',
+        'if bodyIsEmpty { return json.isEmpty }',
+        'return bodyIsJSONObject && json["code"] != nil && code == 0',
+        'static func decodeReply(http: Int, body: Data)',
+        'let decoded = try? JSONSerialization.jsonObject(with: body)',
+        'let bodyIsJSONObject = decoded is [String: Any]',
+        'let bodyIsEmpty = body.isEmpty',
+        '(bodyIsEmpty || !bodyIsJSONObject || json.isEmpty)',
+        'Reply(http: http, json: json, bodyIsEmpty: bodyIsEmpty,',
+        'bodyIsJSONObject: bodyIsJSONObject)',
+    ]
+    if not all(value in reply for value in reply_guards):
+        errors.append('only empty or zero-code/no-data 404/405 responses identify an unsupported route')
+    transport = section(auth_text, 'static func reply(_ route:', 'static func authorization(from json:')
+    if 'WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)' not in transport:
+        errors.append('network transport must use the tested raw-body decoder')
+    reader_guards = [
+        'let selected = source ?? .legacy',
+        'if source == nil && response.isUnsupportedRoute',
+        'fetch(Source.activity.route)',
+        'WorkBuddyCheckInStatus.parse(alternate.success())',
+        'Reading(status: try WorkBuddyCheckInStatus.parse(response.success()), source: selected)',
+        'source: .activity',
+    ]
+    if not all(value in reader for value in reader_guards):
+        errors.append('legacy personal status is primary; activity fallback only follows unsupported route')
+    store_guards = [
+        'WorkBuddyCheckInReader.read(source: source)',
+        'let statusSource = reading.source',
+        'status(fresh, source: statusSource)',
+        'current.active && !current.checkedIn',
+        'WorkBuddyAPI.reply(.claim',
+    ]
+    if not all(value in store for value in store_guards):
+        errors.append('refresh/claim remains bound to the selected route and explicit server eligibility')
+    if 'case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"' not in auth_text:
+        errors.append('verified activity route is missing')
+    return errors
+
+require(not checkin_reader_errors(wb['WorkBuddyCredits'], credits, auth),
+        'domestic personal status is primary; bounded activity fallback preserves claim gate')
+reader_mutations = [
+    ('auth', '(404...405).contains(http)', '(400...500).contains(http)'),
+    ('auth', 'json["data"] == nil', 'true'),
+    ('auth', 'if bodyIsEmpty { return json.isEmpty }', 'if bodyIsEmpty { return true }'),
+    ('auth', 'return bodyIsJSONObject && json["code"] != nil && code == 0', 'return true'),
+    ('auth', 'let bodyIsEmpty = body.isEmpty', 'let bodyIsEmpty = json.isEmpty'),
+    ('auth', 'let bodyIsJSONObject = decoded is [String: Any]', 'let bodyIsJSONObject = true'),
+    ('auth', 'bodyIsJSONObject: bodyIsJSONObject)', 'bodyIsJSONObject: true)'),
+    ('auth', 'WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)',
+             'Reply(http: http.statusCode, json: [:])'),
+    ('reader', 'let selected = source ?? .legacy', 'let selected = source ?? .activity'),
+    ('reader', 'if source == nil && response.isUnsupportedRoute', 'if response.isUnsupportedRoute'),
+    ('reader', 'fetch(Source.activity.route)', 'fetch(Source.legacy.route)'),
+    ('reader', 'WorkBuddyCheckInStatus.parse(alternate.success())', 'WorkBuddyCheckInStatus.parse([:])'),
+    ('store', 'status(fresh, source: statusSource)', 'status(fresh, source: nil)'),
+    ('store', 'current.active && !current.checkedIn', 'current.active'),
+]
+reader_sources = {'auth': auth, 'reader': wb['WorkBuddyCredits'], 'store': credits}
+for target_name, old, new in reader_mutations:
+    target_text = reader_sources[target_name]
+    assert target_text.count(old) == 1, 'Missing or ambiguous reader mutation anchor: ' + old
+    mutated = dict(reader_sources)
+    mutated[target_name] = target_text.replace(old, new, 1)
+    errors = checkin_reader_errors(mutated['reader'], mutated['store'], mutated['auth'])
+    require(bool(errors), 'negative status reader fixture rejects: ' + new)
+require('func testCheckInReaderFallsBackOnlyOnUnsupportedStatusRoutes()' in fixture_source
+        and 'func testCheckInActiveFlagRemainsAuthoritativeForClaimEligibility()' in fixture_source
+        and 'func testDomesticRouteUnsupportedDetectionRejectsBusinessAndMalformedReplies()' in fixture_source,
+        'domestic fallback, endpoint gating and claim safety XCTest fixtures are present')
+
+# Static fixture guards are supplementary: they do NOT execute XCTest. In
+# particular, reject the previously found normal-response source assertion bug.
+def reader_fixture_errors(text):
+    errors = []
+    test = section(text, 'func testCheckInReaderFallsBackOnlyOnUnsupportedStatusRoutes()',
+                   'func testGlobalCatalogPreservesAccountScopedRows()')
+    fallback = section(test, 'for unsupportedStatus in [404, 405]', 'let terminalReplies:')
+    normal = section(test, 'for (reply, expectedActive) in terminalReplies {',
+                     '// Exercise the same decoder')
+    if 'XCTAssertEqual(reading.source, .activity)' not in fallback:
+        errors.append('unsupported legacy route selects the activity source')
+    if 'XCTAssertEqual(reading.source, .legacy)' not in normal:
+        errors.append('successful primary status retains the legacy source')
+    if 'WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))' not in test:
+        errors.append('raw malformed responses must be tested through decoder and reader')
+    if 'CancellationError' not in test or 'cancelledRead.value' not in test:
+        errors.append('cancellation must prevent fallback')
+    if 'read(source: source)' not in test or '[source.route.path]' not in test:
+        errors.append('both pinned sources must fail without route switching')
+    decode_test = section(text, 'func testDomesticRouteUnsupportedDetectionRejectsBusinessAndMalformedReplies()',
+                          '@MainActor\n    func testCheckInReaderFallsBackOnlyOnUnsupportedStatusRoutes()')
+    if not all(value in decode_test for value in ['throws {', 'decodeReply(http: status, body: Data()',
+        '<html>missing</html>', '"[]"', '"{truncated"', 'reply.isUnsupportedRoute']):
+        errors.append('raw-body decoder fixtures remain present and throwing')
+    return errors
+
+require(not reader_fixture_errors(fixture_source), 'reader fixtures distinguish primary/fallback sources and raw transport failures')
+for old, new in [
+    ('XCTAssertEqual(reading.source, .legacy)', 'XCTAssertEqual(reading.source, .activity)'),
+    ('return try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))',
+     'return WorkBuddyAPI.Reply(http: status, json: [:])'),
+]:
+    assert fixture_source.count(old) == 1, 'Missing or ambiguous fixture mutation anchor: ' + old
+    require(bool(reader_fixture_errors(fixture_source.replace(old, new, 1))),
+            'negative reader XCTest fixture rejects: ' + new)
 
 print(f'WorkBuddy: {count} source/negative checks passed. Swift compiler, XCTest, and live endpoints not exercised here.')

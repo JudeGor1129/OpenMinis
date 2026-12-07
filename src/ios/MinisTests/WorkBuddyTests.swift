@@ -14,7 +14,9 @@ final class WorkBuddyTests: XCTestCase {
         let rows: [(WorkBuddyCheckInStatus?, String?, State)] = [
             (nil, nil, .unknown), (nil, creditError, .failed), (nil, claimError, .failed),
             (nil, WorkBuddyDataError.invalidCheckIn.localizedDescription, .failed),
-            (inactive, nil, .inactive), (inactive, creditError, .inactive), (inactive, claimError, .inactive),
+            (inactive, nil, .inactive), (inactive, creditError, .inactive),
+            (inactive, WorkBuddyDataError.invalidCheckIn.localizedDescription, .inactive),
+            (inactive, claimError, .inactive),
             (available, nil, .available), (available, creditError, .available), (available, claimError, .failed),
             (checked, nil, .checkedIn), (checked, creditError, .checkedIn), (checked, claimError, .checkedIn),
             (.init(active: false, checkedIn: true, credit: nil), nil, .checkedIn),
@@ -148,6 +150,7 @@ final class WorkBuddyTests: XCTestCase {
             (.models, "GET", "/console/enterprises/personal/models"),
             (.credits, "POST", "/billing/meter/get-user-resource-summary"),
             (.checkInStatus, "POST", "/billing/meter/checkin-status"),
+            (.checkInActivityStatus, "POST", "/billing/meter/checkin-activity-status"),
             (.claim, "POST", "/billing/meter/daily-checkin"),
         ]
         for (route, method, path) in expected {
@@ -303,14 +306,36 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.token("state-A.123")).url?.query, "state=state-A.123")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.loginAccount("state-A.123")).url?.path, "/v2/plugin/login/account")
         XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.accounts).url?.path, "/v2/plugin/accounts")
-        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models("enterprise-A")).url?.path,
-                       "/console/enterprises/enterprise-A/config/models")
-        XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(.models(nil)).url?.path,
-                       "/console/enterprises/personal/config/models")
+        let enterprise: WorkBuddyGlobalAPI.Route = .models("enterprise-A")
+        let personal: WorkBuddyGlobalAPI.Route = .models(nil)
+        for (route, scope) in [(enterprise, "enterprise-A"), (personal, "personal")] {
+            let request = try WorkBuddyGlobalAPI.makeRequest(route, accessToken: "fixture-access")
+            XCTAssertEqual(request.url?.absoluteString, "https://www.workbuddy.ai/console/enterprises/\(scope)/models")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-access")
+            XCTAssertFalse(request.httpShouldHandleCookies)
+        }
         for route in [WorkBuddyGlobalAPI.Route.loginAccount("state-A.123"), .refresh] {
             XCTAssertEqual(try WorkBuddyGlobalAPI.makeRequest(route).url?.host, "www.workbuddy.ai")
         }
-        XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models("../escape")))
+        for bad in ["../escape", ".", "..", "personal", "", "%2F", "a?b", "#fragment"] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models(bad)), bad)
+        }
+    }
+
+    func testGlobalModelCatalogRoutesUseOfficialAccountModelsEndpoint() throws {
+        let personal = try WorkBuddyGlobalAPI.makeRequest(.models(nil), accessToken: "fixture-access",
+            extraHeaders: ["X-User-Id": "fixture-user", "X-Requested-With": "XMLHttpRequest"])
+        XCTAssertEqual(personal.url?.absoluteString, "https://www.workbuddy.ai/console/enterprises/personal/models")
+        XCTAssertEqual(personal.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-access")
+        XCTAssertEqual(personal.value(forHTTPHeaderField: "X-User-Id"), "fixture-user")
+        XCTAssertEqual(personal.value(forHTTPHeaderField: "X-Requested-With"), "XMLHttpRequest")
+        let enterprise = try WorkBuddyGlobalAPI.makeRequest(.models("fixture-enterprise"), accessToken: "fixture-access")
+        XCTAssertEqual(enterprise.url?.absoluteString,
+                       "https://www.workbuddy.ai/console/enterprises/fixture-enterprise/models")
+        for bad in [".", "..", "personal", "../personal", "bad/id", "bad?x", "bad#x", "bad\\nid"] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models(bad)), bad)
+        }
     }
 
     func testGlobalChatRequiresExactInternationalHTTPSPath() throws {
@@ -506,6 +531,195 @@ final class WorkBuddyTests: XCTestCase {
         }
     }
 
+    func testCheckInActiveFlagRemainsAuthoritativeForClaimEligibility() throws {
+        let balance = try WorkBuddyCredits.parse(["code": 0, "data": [
+            "SubscriptionPackageCode": "fixture-plan",
+            "Packages": [["PackageCode": "fixture-plan", "CycleTotalCapacity": 100,
+                          "CycleUsedCapacity": 10, "CycleRemainCapacity": 90]],
+        ]])
+        XCTAssertEqual(balance.total.remaining, Decimal(90))
+        for active in [false, true] {
+            let response: [String: Any] = ["code": 0, "data": ["active": active, "today_checked_in": false]]
+            let status = try WorkBuddyCheckInStatus.parse(response)
+            let view = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: true, error: nil)
+            XCTAssertEqual(view.canClaim, active)
+            XCTAssertTrue(view.canRefresh)
+            let failedClaim = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: true,
+                error: WorkBuddyDataError.checkInFailed.localizedDescription)
+            XCTAssertFalse(failedClaim.canClaim)
+        }
+        let unavailable = try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": false]])
+        XCTAssertFalse(WorkBuddyCheckInPresentation(status: unavailable, isBusy: false,
+            isEnabled: true, error: nil).canClaim)
+        XCTAssertThrowsError(try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": 1]]))
+    }
+
+    func testDomesticRouteUnsupportedDetectionRejectsBusinessAndMalformedReplies() throws {
+        for status in [404, 405] {
+            let empty = try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data())
+            XCTAssertTrue(empty.bodyIsEmpty)
+            XCTAssertFalse(empty.bodyIsJSONObject)
+            XCTAssertTrue(empty.isUnsupportedRoute)
+
+            let zeroCode = try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data("{\"code\":0}".utf8))
+            XCTAssertFalse(zeroCode.bodyIsEmpty)
+            XCTAssertTrue(zeroCode.bodyIsJSONObject)
+            XCTAssertTrue(zeroCode.isUnsupportedRoute)
+            for raw in ["<html>missing</html>", "[]", "123", "{truncated", "{}", "null",
+                        "{\"code\":1001}", "{\"code\":true}",
+                        "{\"code\":0,\"data\":{\"active\":false}}"] {
+                let reply = try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))
+                XCTAssertFalse(reply.bodyIsEmpty)
+                XCTAssertFalse(reply.isUnsupportedRoute, raw)
+            }
+        }
+        for status in [200, 401, 403, 429, 500] {
+            let response = try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data("{\"code\":0}".utf8))
+            XCTAssertFalse(response.isUnsupportedRoute)
+        }
+        for raw in ["", "<html>bad</html>", "[]", "123", "{truncated", "{}", "null"] {
+            XCTAssertThrowsError(try WorkBuddyAPI.Reply.decodeReply(http: 200, body: Data(raw.utf8)))
+        }
+        let success = try WorkBuddyAPI.Reply.decodeReply(http: 200,
+            body: Data("{\"code\":0,\"data\":{\"active\":true,\"today_checked_in\":false}}".utf8))
+        XCTAssertTrue(try WorkBuddyCheckInStatus.parse(success.success()).active)
+    }
+
+    @MainActor
+    func testCheckInReaderFallsBackOnlyOnUnsupportedStatusRoutes() async throws {
+        for unsupportedStatus in [404, 405] {
+            var paths: [String] = []
+            let reading = try await WorkBuddyCheckInReader.read { route in
+                paths.append(route.path)
+                if route.path == "/billing/meter/checkin-status" {
+                    return .init(http: unsupportedStatus, json: [:], bodyIsEmpty: true, bodyIsJSONObject: false)
+                }
+                return .init(http: 200, json: ["code": 0, "data": ["active": false]])
+            }
+            XCTAssertEqual(paths, ["/billing/meter/checkin-status", "/billing/meter/checkin-activity-status"])
+            XCTAssertEqual(reading.source, .activity)
+            XCTAssertFalse(reading.status.active)
+            XCTAssertFalse(WorkBuddyCheckInPresentation(status: reading.status, isBusy: false,
+                isEnabled: true, error: nil).canClaim)
+        }
+
+        let terminalReplies: [(WorkBuddyAPI.Reply, Bool?)] = [
+            (.init(http: 200, json: ["code": 0, "data": ["active": false]]), false),
+            (.init(http: 200, json: ["code": 0, "data": ["active": true, "today_checked_in": false]]), true),
+            (.init(http: 403, json: ["code": 1001]), nil),
+            (.init(http: 429, json: ["code": 0]), nil),
+            (.init(http: 200, json: ["code": 0, "data": ["active": "false"]]), nil),
+            (.init(http: 200, json: ["code": 7, "data": ["active": true, "today_checked_in": false]]), nil),
+        ]
+        for (reply, expectedActive) in terminalReplies {
+            var paths: [String] = []
+            var didThrow = false
+            do {
+                let reading = try await WorkBuddyCheckInReader.read { route in
+                    paths.append(route.path)
+                    return reply
+                }
+                XCTAssertEqual(reading.source, .legacy)
+                if let expectedActive {
+                    XCTAssertEqual(reading.status.active, expectedActive)
+                } else {
+                    XCTFail("Expected an HTTP, business, or status-format rejection")
+                }
+            } catch {
+                didThrow = true
+                if expectedActive != nil { XCTFail("Valid status unexpectedly threw: \(error)") }
+                XCTAssertFalse(error is CancellationError)
+            }
+            XCTAssertEqual(didThrow, expectedActive == nil)
+            XCTAssertEqual(paths, ["/billing/meter/checkin-status"],
+                           "Never retry another endpoint after a valid inactive status or denial")
+        }
+
+        // Exercise the same decoder used by the real transport, then the reader.
+        // A permissive alternate is a trap: malformed/rejected primary replies
+        // must throw without ever reaching it.
+        for status in [404, 405] {
+            for raw in ["<html>missing</html>", "[]", "{truncated", "{}",
+                        "{\"code\":1001}", "{\"code\":0,\"data\":{\"active\":false}}"] {
+                var paths: [String] = []
+                do {
+                    _ = try await WorkBuddyCheckInReader.read { route in
+                        paths.append(route.path)
+                        if paths.count == 1 {
+                            return try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))
+                        }
+                        return .init(http: 200, json: ["code": 0,
+                            "data": ["active": true, "today_checked_in": false]])
+                    }
+                    XCTFail("Malformed or rejected primary body must not cause a fallback: \(raw)")
+                } catch {
+                    guard case WorkBuddyError.http(let actualStatus) = error else {
+                        XCTFail("Expected the original HTTP failure")
+                        continue
+                    }
+                    XCTAssertEqual(actualStatus, status)
+                }
+                XCTAssertEqual(paths, ["/billing/meter/checkin-status"])
+            }
+        }
+
+        var networkPaths: [String] = []
+        do {
+            _ = try await WorkBuddyCheckInReader.read { route in
+                networkPaths.append(route.path)
+                throw URLError(.notConnectedToInternet)
+            }
+            XCTFail("Network failure must not select a second check-in endpoint")
+        } catch is URLError {}
+        XCTAssertEqual(networkPaths, ["/billing/meter/checkin-status"])
+
+        var pinnedPaths: [String] = []
+        let pinned = try await WorkBuddyCheckInReader.read(source: .legacy) { route in
+            pinnedPaths.append(route.path)
+            return .init(http: 200, json: ["code": 0, "data": ["active": false]])
+        }
+        XCTAssertEqual(pinnedPaths, ["/billing/meter/checkin-status"])
+        XCTAssertEqual(pinned.source, .legacy)
+
+        // A post-claim verification is pinned to its initial source: even an
+        // unsupported response must not change routes and invent confirmation.
+        for source in [WorkBuddyCheckInReader.Source.legacy, .activity] {
+            for status in [404, 405] {
+                var paths: [String] = []
+                do {
+                    _ = try await WorkBuddyCheckInReader.read(source: source) { route in
+                        paths.append(route.path)
+                        return try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data())
+                    }
+                    XCTFail("Pinned verification must fail instead of switching sources")
+                } catch {
+                    guard case WorkBuddyError.http(let actualStatus) = error else {
+                        XCTFail("Expected pinned HTTP failure")
+                        continue
+                    }
+                    XCTAssertEqual(actualStatus, status)
+                }
+                XCTAssertEqual(paths, [source.route.path])
+            }
+        }
+
+        var cancelledPaths: [String] = []
+        let cancelledRead = Task { @MainActor in
+            try await WorkBuddyCheckInReader.read { route in
+                cancelledPaths.append(route.path)
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try WorkBuddyAPI.Reply.decodeReply(http: 404, body: Data())
+            }
+        }
+        do {
+            _ = try await cancelledRead.value
+            XCTFail("Cancellation between primary and fallback must stop the read")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(cancelledPaths, ["/billing/meter/checkin-status"])
+    }
+
     func testGlobalCatalogPreservesAccountScopedRows() throws {
         let rows: [[String: Any]] = [
             ["id": "chat-a", "name": "Chat A", "tags": ["chat"], "supportsImages": true],
@@ -523,5 +737,57 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalRows([["id": "embedding", "tags": ["embedding"]]]))
         XCTAssertEqual(try WorkBuddyModelsAPI.parseGlobalRows([["id": "untagged", "name": "Untagged"]]).map(\.id), ["untagged"])
         XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalRows([["id": "../../escape", "tags": ["chat"]]]))
+    }
+
+    func testGlobalCatalogParsesOfficialEnvelopeAndExplicitCLIAllowlist() throws {
+        let response = WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": 0, "data": [
+            "agents": [["name": "cli", "models": ["craft-b", "chat-a", "craft-b", "missing"]]],
+            "models": [
+                ["id": "chat-a", "name": "Chat A", "tags": ["chat"], "supportsImages": true],
+                ["id": "craft-a", "name": "Craft A", "tags": ["craft"]],
+                ["id": "craft-b", "name": "Craft B", "tags": ["craft"], "supportsReasoning": true],
+                ["id": "disabled", "tags": ["chat"], "disabled": true],
+                ["id": "unlisted", "tags": ["chat"]],
+            ] as [[String: Any]],
+        ]])
+        let models = try WorkBuddyModelsAPI.parseGlobalCatalog(response)
+        XCTAssertEqual(models.map(\.id), ["craft-b", "chat-a"])
+        XCTAssertEqual(models.map(\.displayName), ["Craft B", "Chat A"])
+        XCTAssertTrue(models[0].supportsReasoning == true)
+        XCTAssertTrue(models[1].modalityOverride?.contains(.imageInput) == true)
+        for value in [
+            ["code": 0, "data": ["models": [["id": "x"]]]],
+            ["code": 0, "data": ["agents": [["name": "cli", "models": ["x"]]], "models": [["id": "x"]]]],
+        ] as [[String: Any]] {
+            let parsed = try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200, json: value))
+            XCTAssertEqual(parsed.map(\.id), ["x"])
+        }
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200,
+            json: ["code": 0, "data": [["id": "x"]]]))) { error in
+                XCTAssertEqual(error as? WorkBuddyModelsAPI.GlobalCatalogError, .malformed)
+        }
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200,
+            json: ["code": 0, "data": ["agents": "bad", "models": [["id": "x"]]]])))
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200,
+            json: ["code": 0, "data": ["agents": [["name": "cli", "models": "bad"]], "models": [["id": "x"]]]])))
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200,
+            json: ["code": 0, "data": ["agents": [["name": "cli", "models": ["absent"]]], "models": [["id": "x"]]]]))) { error in
+                XCTAssertEqual(error as? WorkBuddyModelsAPI.GlobalCatalogError, .noUsableModels)
+        }
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 503, json: ["code": 0])))
+    }
+
+    func testInactiveCheckInNeverBecomesClaimableFromBalanceOrRefresh() throws {
+        let status = try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": false]])
+        let values: [(String?, Bool)] = [(nil, true), ("fixture-credit", true), ("fixture-credit", false), (nil, false)]
+        for (error, enabled) in values {
+            let view = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: enabled, error: error)
+            XCTAssertEqual(view.state, .inactive)
+            XCTAssertFalse(view.canClaim)
+            XCTAssertTrue(view.canRefresh)
+            let refreshed = WorkBuddyCheckInPresentation(status: status, isBusy: false, isEnabled: enabled, error: nil)
+            XCTAssertEqual(refreshed.state, .inactive)
+            XCTAssertFalse(refreshed.canClaim)
+        }
     }
 }

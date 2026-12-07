@@ -41,23 +41,61 @@ enum WorkBuddyModelsAPI {
             beforeSend: { guard manager.isCurrent(binding) else { throw CancellationError() } })
         try Task.checkCancellation()
         guard manager.isCurrent(binding) else { throw CancellationError() }
-        let data = try response.dataValue()
-        let rows: [[String: Any]]
-        if let array = data as? [[String: Any]] { rows = array }
-        else if let object = data as? [String: Any], let array = object["models"] as? [[String: Any]] { rows = array }
-        else { throw WorkBuddyGlobalError.invalidResponse }
-        return try parseGlobalRows(rows)
+        return try parseGlobalCatalog(response)
     }
 
-    static func parseGlobalRows(_ rows: [[String: Any]]) throws -> [LLMModel] {
+    enum GlobalCatalogError: LocalizedError, Equatable {
+        case malformed, noUsableModels
+
+        var errorDescription: String? {
+            switch self {
+            case .malformed: return AppLocalized("WorkBuddy AI returned an invalid model catalog (WBAI-M01).")
+            case .noUsableModels: return AppLocalized("WorkBuddy AI returned no usable chat models (WBAI-M02).")
+            }
+        }
+    }
+
+    static func parseGlobalCatalog(_ response: WorkBuddyGlobalAPI.Reply) throws -> [LLMModel] {
+        guard let catalog = try response.dataValue() as? [String: Any],
+              let rows = catalog["models"] as? [[String: Any]] else {
+            throw GlobalCatalogError.malformed
+        }
+        // An explicit CLI list is authoritative. Invalid metadata must not
+        // silently turn it into an unrestricted list of the returned models.
+        var cliIDs: [String] = []
+        if let rawAgents = catalog["agents"], !(rawAgents is NSNull) {
+            guard let agents = rawAgents as? [[String: Any]] else { throw GlobalCatalogError.malformed }
+            let cli = agents.filter { $0["name"] as? String == "cli" }
+            guard cli.count <= 1 else { throw GlobalCatalogError.malformed }
+            if let rawIDs = cli.first?["models"], !(rawIDs is NSNull) {
+                guard let ids = rawIDs as? [String] else { throw GlobalCatalogError.malformed }
+                cliIDs = ids
+            }
+        }
+        return try parseGlobalRows(rows, cliIDs: cliIDs)
+    }
+
+    static func parseGlobalRows(_ rows: [[String: Any]], cliIDs: [String] = []) throws -> [LLMModel] {
+        let scopedRows: [[String: Any]]
+        if cliIDs.isEmpty {
+            scopedRows = rows
+        } else {
+            // Match the official picker's order and first-row ownership.
+            var byID: [String: [String: Any]] = [:]
+            for row in rows {
+                if let id = WorkBuddyGlobalAPI.identifier(row["id"]), byID[id] == nil { byID[id] = row }
+            }
+            scopedRows = cliIDs.compactMap { byID.removeValue(forKey: $0) }
+        }
         var seen = Set<String>()
-        let result = rows.compactMap { item -> LLMModel? in
+        let result = scopedRows.compactMap { item -> LLMModel? in
             guard let id = WorkBuddyGlobalAPI.identifier(item["id"]),
                   item["configured"] as? Bool != false,
-                  item["disabled"] as? Bool != true,
-                  !((item["tags"] as? [String])?.isEmpty == false
-                    && (item["tags"] as? [String])?.contains("chat") != true),
-                  seen.insert(id).inserted else { return nil }
+                  item["disabled"] as? Bool != true else { return nil }
+            if cliIDs.isEmpty, let tags = item["tags"] as? [String], !tags.isEmpty, !tags.contains("chat") {
+                return nil
+            }
+            guard seen.insert(id).inserted else { return nil }
             var modalities: ModelModality = .textOnly
             if item["supportsImages"] as? Bool == true, item["disabledMultimodal"] as? Bool != true {
                 modalities.insert(.imageInput)
@@ -69,7 +107,7 @@ enum WorkBuddyModelsAPI {
                             supportsReasoning: item["supportsReasoning"] as? Bool,
                             interleavedReasoningField: "reasoning_content")
         }
-        guard !result.isEmpty else { throw WorkBuddyGlobalError.invalidResponse }
+        guard !result.isEmpty else { throw GlobalCatalogError.noUsableModels }
         return result
     }
 
