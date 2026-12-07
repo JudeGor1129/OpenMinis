@@ -303,11 +303,11 @@ require(all(x in catalog_tests for x in ['"craft-b", "chat-a", "craft-b", "missi
         'WorkBuddyModelsAPI.GlobalCatalogError, .noUsableModels', 'status: 503']),
         'catalog response shape, CLI order, malformed envelope and failures are covered')
 
-# Domestic status/claim stays on the already observed first-party contract. The
-# account's active=false has no safe client-side override or speculative retry.
-require('case .checkInStatus: return "/billing/meter/checkin-status"' in auth
-        and 'case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"' in auth
-        and 'case .claim: return "/billing/meter/daily-checkin"' in auth
+# CN plugin-session billing uses full /v2 paths. Keep the existing trusted
+# origin, auth flow and working balance endpoint; inactive never permits a claim.
+require('case .checkInStatus: return "/v2/billing/meter/checkin-status"' in auth
+        and 'case .checkInActivityStatus: return "/v2/billing/meter/checkin-activity-status"' in auth
+        and 'case .claim: return "/v2/billing/meter/daily-checkin"' in auth
         and 'var isUnsupportedRoute: Bool' in auth
         and 'case .begin, .refresh, .credits, .checkInStatus, .checkInActivityStatus, .claim: return true' in auth,
         'domestic status/claim routes and POST verbs remain explicitly bounded')
@@ -349,15 +349,23 @@ def checkin_reader_errors(model, store, auth_text):
     if 'WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)' not in transport:
         errors.append('network transport must use the tested raw-body decoder')
     reader_guards = [
-        'let selected = source ?? .legacy',
+        'let selected = source ?? .activity',
         'if source == nil && response.isUnsupportedRoute',
-        'fetch(Source.activity.route)',
+        'fetch(Source.legacy.route)',
         'WorkBuddyCheckInStatus.parse(alternate.success())',
         'Reading(status: try WorkBuddyCheckInStatus.parse(response.success()), source: selected)',
-        'source: .activity',
+        'source: .legacy',
     ]
     if not all(value in reader for value in reader_guards):
-        errors.append('legacy personal status is primary; activity fallback only follows unsupported route')
+        errors.append('v2 activity status is primary; only unsupported routes may use v2 legacy status')
+    # This bounded reader has exactly one if branch. Check its COMPLETE condition,
+    # not a prefix that would accept an appended `|| response.http == 403`.
+    # This is a fail-closed source shape check, not a Swift parser or XCTest.
+    reader_code = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/', '', reader)
+    conditions = re.findall(r'\bif\s+([^{}]+)\{', reader_code)
+    if [re.sub(r'\s+', '', condition) for condition in conditions] != [
+            'source==nil&&response.isUnsupportedRoute']:
+        errors.append('the sole fallback condition must require unpinned source AND unsupported route')
     store_guards = [
         'WorkBuddyCheckInReader.read(source: source)',
         'let statusSource = reading.source',
@@ -367,12 +375,12 @@ def checkin_reader_errors(model, store, auth_text):
     ]
     if not all(value in store for value in store_guards):
         errors.append('refresh/claim remains bound to the selected route and explicit server eligibility')
-    if 'case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"' not in auth_text:
-        errors.append('verified activity route is missing')
+    if 'case .checkInActivityStatus: return "/v2/billing/meter/checkin-activity-status"' not in auth_text:
+        errors.append('verified v2 activity route is missing')
     return errors
 
 require(not checkin_reader_errors(wb['WorkBuddyCredits'], credits, auth),
-        'domestic personal status is primary; bounded activity fallback preserves claim gate')
+        'v2 activity status is primary; bounded legacy fallback preserves claim gate')
 reader_mutations = [
     ('auth', '(404...405).contains(http)', '(400...500).contains(http)'),
     ('auth', 'json["data"] == nil', 'true'),
@@ -383,13 +391,25 @@ reader_mutations = [
     ('auth', 'bodyIsJSONObject: bodyIsJSONObject)', 'bodyIsJSONObject: true)'),
     ('auth', 'WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)',
              'Reply(http: http.statusCode, json: [:])'),
-    ('reader', 'let selected = source ?? .legacy', 'let selected = source ?? .activity'),
+    ('reader', 'let selected = source ?? .activity', 'let selected = source ?? .legacy'),
     ('reader', 'if source == nil && response.isUnsupportedRoute', 'if response.isUnsupportedRoute'),
-    ('reader', 'fetch(Source.activity.route)', 'fetch(Source.legacy.route)'),
+    ('reader', 'fetch(Source.legacy.route)', 'fetch(Source.activity.route)'),
     ('reader', 'WorkBuddyCheckInStatus.parse(alternate.success())', 'WorkBuddyCheckInStatus.parse([:])'),
     ('store', 'status(fresh, source: statusSource)', 'status(fresh, source: nil)'),
     ('store', 'current.active && !current.checkedIn', 'current.active'),
 ]
+fallback_condition = 'if source == nil && response.isUnsupportedRoute'
+for suffix in [' || response.http == 401', ' || response.http == 403',
+               ' || response.http == 429', ' || response.http == 500',
+               ' || true', '\n            || response.http == 403']:
+    reader_mutations.append(('reader', fallback_condition, fallback_condition + suffix))
+reader_mutations.extend([
+    ('reader', fallback_condition,
+     'if response.http == 403 || source == nil && response.isUnsupportedRoute'),
+    ('reader', fallback_condition, 'if source == nil || response.isUnsupportedRoute'),
+    ('reader', fallback_condition,
+     'if response.http == 403 { _ = try await fetch(Source.legacy.route) }\n        ' + fallback_condition),
+])
 reader_sources = {'auth': auth, 'reader': wb['WorkBuddyCredits'], 'store': credits}
 for target_name, old, new in reader_mutations:
     target_text = reader_sources[target_name]
@@ -412,10 +432,10 @@ def reader_fixture_errors(text):
     fallback = section(test, 'for unsupportedStatus in [404, 405]', 'let terminalReplies:')
     normal = section(test, 'for (reply, expectedActive) in terminalReplies {',
                      '// Exercise the same decoder')
-    if 'XCTAssertEqual(reading.source, .activity)' not in fallback:
-        errors.append('unsupported legacy route selects the activity source')
-    if 'XCTAssertEqual(reading.source, .legacy)' not in normal:
-        errors.append('successful primary status retains the legacy source')
+    if 'XCTAssertEqual(reading.source, .legacy)' not in fallback:
+        errors.append('unsupported activity route selects the v2 legacy source')
+    if 'XCTAssertEqual(reading.source, .activity)' not in normal:
+        errors.append('successful primary status retains the v2 activity source')
     if 'WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))' not in test:
         errors.append('raw malformed responses must be tested through decoder and reader')
     if 'CancellationError' not in test or 'cancelledRead.value' not in test:
@@ -431,12 +451,66 @@ def reader_fixture_errors(text):
 
 require(not reader_fixture_errors(fixture_source), 'reader fixtures distinguish primary/fallback sources and raw transport failures')
 for old, new in [
-    ('XCTAssertEqual(reading.source, .legacy)', 'XCTAssertEqual(reading.source, .activity)'),
+    ('XCTAssertEqual(reading.source, .activity)\n                if let expectedActive',
+     'XCTAssertEqual(reading.source, .legacy)\n                if let expectedActive'),
     ('return try WorkBuddyAPI.Reply.decodeReply(http: status, body: Data(raw.utf8))',
      'return WorkBuddyAPI.Reply(http: status, json: [:])'),
 ]:
     assert fixture_source.count(old) == 1, 'Missing or ambiguous fixture mutation anchor: ' + old
     require(bool(reader_fixture_errors(fixture_source.replace(old, new, 1))),
             'negative reader XCTest fixture rejects: ' + new)
+
+def cn_v2_request_errors(text):
+    errors = []
+    expected = {
+        'checkInActivityStatus': '/v2/billing/meter/checkin-activity-status',
+        'checkInStatus': '/v2/billing/meter/checkin-status',
+        'claim': '/v2/billing/meter/daily-checkin',
+        'credits': '/billing/meter/get-user-resource-summary',
+        'begin': '/v2/plugin/auth/state',
+    }
+    for name, path in expected.items():
+        match = re.search(r'case \.' + name + r': return "([^"\n]+)"', text)
+        if not match or match.group(1) != path:
+            errors.append('CN route must have exactly its verified full path: ' + name)
+    request = section(text, 'static func makeRequest(', 'static func reply(_ route:')
+    if 'static let host = "www.workbuddy.cn"' not in text or not all(x in request for x in
+        ['url.scheme = "https"', 'url.host = host', 'url.path = route.path',
+         'request.httpShouldHandleCookies = false', 'request.httpBody = Data("{}".utf8)']):
+        errors.append('CN v2 change must preserve fixed origin, JSON body and cookie isolation')
+    if 'case .begin, .refresh, .credits, .checkInStatus, .checkInActivityStatus, .claim: return true' not in text:
+        errors.append('status and claim must remain POST')
+    return errors
+
+require(not cn_v2_request_errors(auth), 'CN check-in final URLs have one v2 prefix; origin/auth/balance remain unchanged')
+for old, new in [
+    ('"/v2/billing/meter/checkin-activity-status"', '"/billing/meter/checkin-activity-status"'),
+    ('"/v2/billing/meter/checkin-status"', '"/billing/meter/checkin-status"'),
+    ('"/v2/billing/meter/daily-checkin"', '"/billing/meter/daily-checkin"'),
+    ('"/v2/billing/meter/daily-checkin"', '"/v2/v2/billing/meter/daily-checkin"'),
+    ('static let host = "www.workbuddy.cn"', 'static let host = "untrusted.example"'),
+    ('"/billing/meter/get-user-resource-summary"', '"/v2/billing/meter/get-user-resource-summary"'),
+]:
+    assert auth.count(old) == 1, 'Missing or ambiguous v2 request mutation anchor: ' + old
+    require(bool(cn_v2_request_errors(auth.replace(old, new, 1))),
+            'negative full-URL fixture rejects: ' + new)
+
+exact_request_test = section(fixture_source,
+    'func testDomesticCheckInV2RequestsUseExactURLsWithoutChangingIdentity()',
+    '@MainActor\n    func testCheckInV2ActivityStatusCannotProbeLegacyForMorePermissiveEligibility()')
+require(all(x in exact_request_test for x in [
+    '"/v2/billing/meter/checkin-activity-status"', '"/v2/billing/meter/checkin-status"',
+    '"/v2/billing/meter/daily-checkin"', 'url.absoluteString, "https://www.workbuddy.cn" + path',
+    'request.httpBody, Data("{}".utf8)', 'request.httpMethod, "POST"',
+    'request.value(forHTTPHeaderField: name), value', 'XCTAssertThrowsError',
+]), 'exact full-URL XCTest checks body/headers and CRLF rejection without network')
+trap_test = section(fixture_source,
+    'func testCheckInV2ActivityStatusCannotProbeLegacyForMorePermissiveEligibility()',
+    'func testHandoffAndChatRejectUntrustedURLs()')
+require(all(x in trap_test for x in [
+    'requests, ["https://www.workbuddy.cn/v2/billing/meter/checkin-activity-status"]',
+    'XCTAssertEqual(reading.source, .activity)', 'XCTAssertFalse(presentation.canClaim)',
+    'read(source: eligible.source)', 'XCTAssertEqual(confirmed.source, eligible.source)',
+]), 'inactive v2 activity cannot select a permissive fallback and verification pins its source')
 
 print(f'WorkBuddy: {count} source/negative checks passed. Swift compiler, XCTest, and live endpoints not exercised here.')

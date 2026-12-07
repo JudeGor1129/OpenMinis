@@ -178,9 +178,10 @@ enum WorkBuddyAPI {
             case .accounts: return "/v2/plugin/accounts"
             case .models: return "/console/enterprises/personal/models"
             case .credits: return "/billing/meter/get-user-resource-summary"
-            case .checkInStatus: return "/billing/meter/checkin-status"
-            case .checkInActivityStatus: return "/billing/meter/checkin-activity-status"
-            case .claim: return "/billing/meter/daily-checkin"
+            // Keep login/models on their verified routes; the CN plugin billing APIs use /v2.
+            case .checkInStatus: return "/v2/billing/meter/checkin-status"
+            case .checkInActivityStatus: return "/v2/billing/meter/checkin-activity-status"
+            case .claim: return "/v2/billing/meter/daily-checkin"
             }
         }
         var isPost: Bool {

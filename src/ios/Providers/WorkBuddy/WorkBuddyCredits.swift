@@ -62,9 +62,9 @@ struct WorkBuddyCheckInStatus: Equatable {
     }
 }
 
-/// Read-only compatibility for the official China account status endpoints.
-/// The personal web page's account adapter uses the legacy route; an SDK
-/// activity route is tried only when that deployment returns 404/405.
+/// Read-only compatibility for the China plugin billing endpoints. Prefer the
+/// v2 activity status used by the inspected check-in clients; only an explicitly
+/// unsupported route may fall back to the v2 legacy status, never an inactive one.
 enum WorkBuddyCheckInReader {
     enum Source: Equatable {
         case activity, legacy
@@ -85,16 +85,16 @@ enum WorkBuddyCheckInReader {
     static func read(source: Source? = nil,
                      fetch: @MainActor (WorkBuddyAPI.Route) async throws -> WorkBuddyAPI.Reply) async throws -> Reading {
         try Task.checkCancellation()
-        let selected = source ?? .legacy
+        let selected = source ?? .activity
         let response = try await fetch(selected.route)
         try Task.checkCancellation()
         // Fallback is deployment compatibility only. Never search the alternate
         // endpoint for a more permissive result after inactive/401/403/429,
         // malformed data, network errors, or a business rejection.
         if source == nil && response.isUnsupportedRoute {
-            let alternate = try await fetch(Source.activity.route)
+            let alternate = try await fetch(Source.legacy.route)
             try Task.checkCancellation()
-            return Reading(status: try WorkBuddyCheckInStatus.parse(alternate.success()), source: .activity)
+            return Reading(status: try WorkBuddyCheckInStatus.parse(alternate.success()), source: .legacy)
         }
         return Reading(status: try WorkBuddyCheckInStatus.parse(response.success()), source: selected)
     }
