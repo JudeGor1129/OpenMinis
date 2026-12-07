@@ -884,6 +884,217 @@ final class WorkBuddyTests: XCTestCase {
         XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 503, json: ["code": 0])))
     }
 
+    func testGlobalPersonalCLIConfigUsesExactRouteAndDedicatedIdentity() throws {
+        let account = try WorkBuddyGlobalAccount.parse(["uid": "fixture-user", "type": "personal"])
+        let route = try WorkBuddyModelsAPI.globalCatalogRoute(for: account)
+        let request = try WorkBuddyGlobalAPI.makeRequest(route, accessToken: "fixture-access",
+            extraHeaders: ["X-User-Id": "fixture-user", "X-Request-ID": "fixture-request"])
+        XCTAssertEqual(request.url?.absoluteString, "https://www.workbuddy.ai/v3/config")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"),
+                       "WorkBuddy/5.11.3 WorkBuddy AI/5.11.3 CLI/2.63.2")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Product"), "SaaS")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Domain"), "www.workbuddy.ai")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-User-Id"), "fixture-user")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Request-ID"), "fixture-request")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Refresh-Token"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Enterprise-Id"))
+    }
+
+    func testGlobalCLIIdentityCannotLeakIntoOtherRoutesOrBeOverridden() throws {
+        let routes: [WorkBuddyGlobalAPI.Route] = [.begin, .token("fixture-state"),
+            .loginAccount("fixture-state"), .accounts, .refresh, .models(nil), .models("fixture-team")]
+        for route in routes {
+            let request = try WorkBuddyGlobalAPI.makeRequest(route)
+            XCTAssertNil(request.value(forHTTPHeaderField: "User-Agent"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Product"))
+        }
+        for name in ["User-Agent", "user-agent", "X-Product", "X-PRODUCT", "Authorization", "X-Domain"] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.cliConfig,
+                accessToken: "fixture-access", extraHeaders: [name: "fixture-override"]), name)
+        }
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.cliConfig, refreshToken: "fixture-refresh"))
+        XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.cliConfig,
+            extraHeaders: ["X-Request-ID": "bad\r\nheader"]))
+    }
+
+    func testGlobalEnterpriseCatalogRemainsSeparateFromPersonalCLI() throws {
+        for type in ["exclusive", "ultimate"] {
+            let account = try WorkBuddyGlobalAccount.parse(["uid": "fixture-user", "type": type,
+                "enterpriseId": "fixture-team"])
+            let route = try WorkBuddyModelsAPI.globalCatalogRoute(for: account)
+            let request = try WorkBuddyGlobalAPI.makeRequest(route, accessToken: "fixture-access")
+            XCTAssertEqual(request.url?.absoluteString,
+                           "https://www.workbuddy.ai/console/enterprises/fixture-team/models")
+            XCTAssertNil(request.value(forHTTPHeaderField: "User-Agent"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Product"))
+        }
+        let badAccounts: [WorkBuddyGlobalAccount] = [
+            .init(uid: "fixture-user", nickname: nil, type: "personal", enterpriseID: "fixture-team"),
+            .init(uid: "fixture-user", nickname: nil, type: "exclusive", enterpriseID: nil),
+            .init(uid: "fixture-user", nickname: nil, type: "unknown", enterpriseID: nil),
+        ]
+        for account in badAccounts {
+            XCTAssertThrowsError(try WorkBuddyModelsAPI.globalCatalogRoute(for: account))
+        }
+        for bad in ["%2e%2e", "a%2fb", "../personal", "a\\b", String(repeating: "a", count: 257)] {
+            XCTAssertThrowsError(try WorkBuddyGlobalAPI.makeRequest(.models(bad)))
+        }
+    }
+
+    func testGlobalCLIConfigRequiresExplicitNonemptyAllowlist() throws {
+        let row: [[String: Any]] = [["id": "unlisted", "tags": ["chat"]]]
+        let malformed: [[String: Any]] = [
+            ["models": row], ["models": row, "agents": NSNull()],
+            ["models": row, "agents": "bad"], ["models": row, "agents": []],
+            ["models": row, "agents": [["name": "default", "models": ["unlisted"]]]],
+            ["models": row, "agents": [["name": "cli"]]],
+            ["models": row, "agents": [["name": "cli", "models": NSNull()]]],
+            ["models": row, "agents": [["name": "cli", "models": "unlisted"]]],
+            ["models": row, "agents": [["name": "cli", "models": ["unlisted", 7]]]],
+            ["models": row, "agents": [["name": "cli", "models": ["../escape"]]]],
+            ["models": row, "agents": [["name": "cli", "models": ["unlisted"]],
+                                       ["name": "cli", "models": ["unlisted"]]]],
+        ]
+        for data in malformed {
+            XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(
+                .init(status: 200, json: ["code": 0, "data": data]))) {
+                XCTAssertEqual($0 as? WorkBuddyModelsAPI.GlobalCatalogError, .malformed)
+            }
+        }
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(.init(status: 200,
+            json: ["code": 0, "data": ["models": row, "agents": [["name": "cli", "models": []]]]]))) {
+            XCTAssertEqual($0 as? WorkBuddyModelsAPI.GlobalCatalogError, .noUsableModels)
+        }
+        // Preserve the enterprise web parser's existing missing-agents compatibility.
+        XCTAssertEqual(try WorkBuddyModelsAPI.parseGlobalCatalog(.init(status: 200,
+            json: ["code": 0, "data": ["models": row]])).map(\.id), ["unlisted"])
+    }
+
+    func testGlobalCLIConfigPreservesOrderFirstOwnershipAndCapabilities() throws {
+        let response = WorkBuddyGlobalAPI.Reply(status: 200, json: ["code": 0, "data": [
+            "agents": [["name": "cli", "models": ["craft-b", "chat-a", "craft-b", "disabled", "missing"]]],
+            "models": [
+                ["id": "chat-a", "name": "First", "tags": ["chat"], "supportsImages": true,
+                 "disabledMultimodal": true],
+                ["id": "chat-a", "name": "Duplicate", "supportsImages": true],
+                ["id": "craft-b", "tags": ["craft"], "supportsReasoning": true],
+                ["id": "disabled", "disabled": true],
+                ["id": "disabled", "disabled": false],
+                ["id": "unlisted", "tags": ["chat"]],
+            ] as [[String: Any]],
+        ]])
+        let models = try WorkBuddyModelsAPI.parseGlobalCLIConfig(response)
+        XCTAssertEqual(models.map(\.id), ["craft-b", "chat-a"])
+        XCTAssertEqual(models[1].displayName, "First")
+        XCTAssertTrue(models[0].supportsReasoning == true)
+        XCTAssertEqual(models[1].modalityOverride, .textOnly)
+        XCTAssertNil(models[1].supportsReasoning)
+        XCTAssertNil(models[0].contextWindow)
+        XCTAssertNil(models[0].maxOutputTokens)
+    }
+
+    func testGlobalCLIConfigRejectsHTTPBusinessAndMalformedFailures() throws {
+        for status in [301, 401, 403, 404, 405, 429, 500, 503] {
+            let reply = WorkBuddyGlobalAPI.Reply(status: status, json: ["code": 0,
+                "msg": "fixture-sensitive-body", "data": ["models": [["id": "x"]],
+                "agents": [["name": "cli", "models": ["x"]]]]])
+            XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(reply)) { error in
+                guard case WorkBuddyGlobalError.response(let actual, let code) = error else {
+                    return XCTFail("HTTP failure must not return static or alternate catalog models")
+                }
+                XCTAssertEqual(actual, status)
+                XCTAssertEqual(code, 0)
+            }
+        }
+        for code in [true, "0", 0.5, 1001] as [Any] {
+            XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(.init(status: 200,
+                json: ["code": code, "data": ["models": [["id": "x"]],
+                    "agents": [["name": "cli", "models": ["x"]]]]])))
+        }
+        for data in [NSNull(), [], "<html>fixture-body</html>", ["models": "bad", "agents": []]] as [Any] {
+            XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(
+                .init(status: 200, json: ["code": 0, "data": data])))
+        }
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(.init(status: 200, json: [:])))
+        XCTAssertThrowsError(try WorkBuddyModelsAPI.parseGlobalCLIConfig(.init(status: 200,
+            json: ["code": 0, "data": ["models": [["id": "outside"]],
+                "agents": [["name": "cli", "models": ["missing"]]]]]))) {
+            XCTAssertEqual($0 as? WorkBuddyModelsAPI.GlobalCatalogError, .noUsableModels)
+        }
+    }
+
+    func testGlobalRequestStagesKeepOnlySafeStatusAndCode() throws {
+        for stage in WorkBuddyGlobalAPI.RequestStage.allCases {
+            for status in [401, 403, 429, 500, 503] {
+                let reply = WorkBuddyGlobalAPI.Reply(status: status,
+                    json: ["code": 1001, "msg": "fixture-sensitive-body", "token": "fixture-access",
+                           "state": "fixture-state", "uid": "fixture-user"])
+                do {
+                    _ = try reply.dataValue()
+                    XCTFail("Fixture must reject before mapping")
+                } catch {
+                    let mapped = WorkBuddyGlobalAPI.requestError(error, stage: stage)
+                    guard case WorkBuddyGlobalError.requestFailed(let actualStage, let actualStatus, let code) = mapped else {
+                        return XCTFail("Expected safe request-stage error")
+                    }
+                    XCTAssertEqual(actualStage, stage)
+                    XCTAssertEqual(actualStatus, status)
+                    XCTAssertEqual(code, 1001)
+                    XCTAssertTrue(mapped.localizedDescription.contains(stage.rawValue))
+                    XCTAssertTrue(mapped.localizedDescription.contains(String(status)))
+                    for secret in ["fixture-sensitive-body", "fixture-access", "fixture-state", "fixture-user"] {
+                        XCTAssertFalse(mapped.localizedDescription.contains(secret))
+                        XCTAssertFalse(String(reflecting: mapped).contains(secret))
+                    }
+                }
+            }
+            let network = WorkBuddyGlobalAPI.requestError(WorkBuddyGlobalError.network, stage: stage)
+            guard case WorkBuddyGlobalError.requestFailed(let actualStage, nil, nil) = network else {
+                return XCTFail("Network failure needs a stage but no invented HTTP status")
+            }
+            XCTAssertEqual(actualStage, stage)
+            let invalid = WorkBuddyGlobalAPI.requestError(WorkBuddyGlobalError.invalidResponse, stage: stage)
+            guard case WorkBuddyGlobalError.requestInvalid(let invalidStage) = invalid else {
+                return XCTFail("Malformed replies must retain their request stage")
+            }
+            XCTAssertEqual(invalidStage, stage)
+        }
+    }
+
+    func testGlobalRequestStageMappingPreservesCancellationAndSecurityErrors() {
+        let cancellation = WorkBuddyGlobalAPI.requestError(CancellationError(), stage: .modelCatalog)
+        XCTAssertTrue(cancellation is CancellationError)
+        let urlCancellation = WorkBuddyGlobalAPI.requestError(URLError(.cancelled), stage: .modelCatalog)
+        XCTAssertEqual((urlCancellation as? URLError)?.code, .cancelled)
+        let controls: [WorkBuddyGlobalError] = [.signInRequired, .untrustedEndpoint, .accountChanged,
+            .storage, .pluginDisabled, .timedOut, .invalidLoginResponse(.account)]
+        for error in controls {
+            XCTAssertEqual(String(reflecting: WorkBuddyGlobalAPI.requestError(error, stage: .modelCatalog)),
+                           String(reflecting: error))
+        }
+        for error in [WorkBuddyModelsAPI.GlobalCatalogError.malformed, .noUsableModels] {
+            XCTAssertEqual(WorkBuddyGlobalAPI.requestError(error, stage: .modelCatalog)
+                as? WorkBuddyModelsAPI.GlobalCatalogError, error)
+        }
+    }
+
+    func testGlobalRefreshAndAccountFailuresCannotBecomeCatalogFailures() {
+        for stage in [WorkBuddyGlobalAPI.RequestStage.tokenRefresh, .accountsSnapshot] {
+            for original in [WorkBuddyGlobalError.requestFailed(stage: stage, status: 500, code: nil),
+                             .requestInvalid(stage)] {
+                let result = WorkBuddyGlobalAPI.requestError(original, stage: .modelCatalog)
+                XCTAssertEqual(String(reflecting: result), String(reflecting: original))
+                XCTAssertTrue(result.localizedDescription.contains(stage.rawValue))
+                XCTAssertFalse(result.localizedDescription.contains("model_catalog"))
+            }
+        }
+    }
+
     func testInactiveCheckInNeverBecomesClaimableFromBalanceOrRefresh() throws {
         let status = try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": false]])
         let values: [(String?, Bool)] = [(nil, true), ("fixture-credit", true), ("fixture-credit", false), (nil, false)]

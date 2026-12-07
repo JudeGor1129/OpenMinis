@@ -247,7 +247,7 @@ def global_catalog_errors(text, auth_text):
     if not all(x in fetch for x in [
         'manager.binding(instanceId: instanceId)',
         'manager.authorizedAccessToken(for: binding)',
-        '.models(account.enterpriseID)',
+        'globalCatalogRoute(for: account)',
         '"X-User-Id": userID', '"X-Requested-With": "XMLHttpRequest"',
         '"X-Request-ID": UUID().uuidString',
         'manager.isCurrent(binding)', 'parseGlobalCatalog(response)']):
@@ -259,6 +259,9 @@ def global_catalog_errors(text, auth_text):
     if not all(x in request for x in ['case .models(let enterprise)', 'identifier(enterprise) == nil',
                                       '"."', '".."', '"personal"']):
         errors.append('scope components validated and personal alias rejected')
+    cli_parser = section(text, '    static func parseGlobalCLIConfig', '    enum GlobalCatalogError')
+    if not all(x in cli_parser for x in ['response.dataValue()', '$0["name"] as? String == "cli"']):
+        errors.append('CLI config must validate HTTP/business code and use the explicit CLI agent')
     parser = section(text, '    static func parseGlobalCatalog', '    static func parse(_ response:')
     if not all(x in parser for x in ['response.dataValue()', 'catalog["models"] as? [[String: Any]]',
         'catalog["agents"]', '$0["name"] as? String == "cli"',
@@ -279,7 +282,7 @@ models_source = wb['WorkBuddyModelsAPI']
 require(not global_catalog_errors(models_source, global_auth),
         'global model refresh uses official account catalog and explicit CLI model allowlist')
 for old, new in [
-    ('.models(account.enterpriseID)', '.models(nil)'),
+    ( 'globalCatalogRoute(for: account)', 'WorkBuddyGlobalAPI.Route.cliConfig'),
     ('manager.authorizedAccessToken(for: binding)', '"fixture-token"'),
     ('response.dataValue()', 'response.payload()'),
     ('catalog["models"] as? [[String: Any]]', 'catalog["agents"] as? [[String: Any]]'),
@@ -512,5 +515,160 @@ require(all(x in trap_test for x in [
     'XCTAssertEqual(reading.source, .activity)', 'XCTAssertFalse(presentation.canClaim)',
     'read(source: eligible.source)', 'XCTAssertEqual(confirmed.source, eligible.source)',
 ]), 'inactive v2 activity cannot select a permissive fallback and verification pins its source')
+
+# International personal CLI candidate: these are fail-closed source contracts,
+# not executed Swift/XCTest or authenticated endpoint tests.
+def global_v3_errors(model, api):
+    errors = []
+    fetch = section(model, '@MainActor\n    static func fetchGlobalModels', '    // Personal plugin OAuth')
+    choice = section(model, '    static func globalCatalogRoute', '    // Unlike the legacy')
+    cli = section(model, '    static func parseGlobalCLIConfig', '    enum GlobalCatalogError')
+    request = section(api, 'static func makeRequest(', 'static func reply(')
+    if 'case .cliConfig: return "/v3/config"' not in api or 'case cliConfig' not in api:
+        errors.append('personal config has an exact fixed v3 path')
+    if 'static let catalogUserAgent = "WorkBuddy/5.11.3 WorkBuddy AI/5.11.3 CLI/2.63.2"' not in api:
+        errors.append('complete pinned CLI compatibility identity')
+    identity = section(request, 'if case .cliConfig = route {', '        if route.method == "POST"') if 'if case .cliConfig = route {' in request else ''
+    expected_identity = '''
+            guard refreshToken == nil else { throw WorkBuddyGlobalError.invalidResponse }
+            request.setValue(catalogUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue("SaaS", forHTTPHeaderField: "X-Product")
+        }
+'''
+    if re.sub(r'\s+', '', identity) != re.sub(r'\s+', '', expected_identity):
+        errors.append('CLI headers and no-refresh-token guard are route-specific')
+    if 'let allowedHeaders = Set(["x-user-id", "x-enterprise-id", "x-requested-with", "x-request-id"])' not in request:
+        errors.append('callers cannot override authentication or product identity')
+    if not all(x in choice for x in [
+        'if account.type == "personal", account.enterpriseID == nil { return .cliConfig }',
+        'guard ["exclusive", "ultimate"].contains(account.type),',
+        'let enterprise = account.enterpriseID else { throw WorkBuddyGlobalError.invalidResponse }',
+        'return .models(enterprise)']):
+        errors.append('catalog selection must keep account type and enterprise scope')
+    if not all(x in cli for x in ['response.dataValue()', 'catalog["agents"] as? [[String: Any]]',
+        '$0["name"] as? String == "cli"', 'cli.count == 1', 'cli[0]["models"] as? [String]',
+        'ids.allSatisfy({ WorkBuddyGlobalAPI.identifier($0) != nil })',
+        'guard !ids.isEmpty else { throw GlobalCatalogError.noUsableModels }',
+        'return try parseGlobalCatalog(response)']):
+        errors.append('v3 must have one valid explicit nonempty CLI allowlist')
+    if not all(x in fetch for x in ['let route = try globalCatalogRoute(for: account)',
+        'if case .cliConfig = route { return try parseGlobalCLIConfig(response) }',
+        'return try parseGlobalCatalog(response)',
+        'current.providerType == .workBuddyGlobal, current.isEnabled',
+        'current.credentialType == .oauth, current.customBaseURL == nil',
+        'beforeSend: { try requireCurrentRequest() }',
+        'throw WorkBuddyGlobalAPI.requestError(error, stage: .modelCatalog)']):
+        errors.append('selected route, strict parser, lifecycle and stage stay bound')
+    if fetch.count('try requireCurrentRequest()') != 3 or fetch.count('WorkBuddyGlobalAPI.reply(') != 1:
+        errors.append('one dispatch with checks after auth, before send and before return')
+    if not before(fetch, 'manager.authorizedAccessToken(for: binding)', '\n        do {'):
+        errors.append('refresh errors cannot be caught as catalog failures')
+    mapping = section(api, 'static func requestError(', '    struct Reply')
+    if not all(x in mapping for x in ['error as? WorkBuddyGlobalError',
+        'case .response(let status, let code):', 'requestFailed(stage: stage, status: status, code: code)',
+        'case .network:', 'status: nil, code: nil', 'case .invalidResponse:',
+        'return WorkBuddyGlobalError.requestInvalid(stage)', 'default:', 'return failure']):
+        errors.append('only safe finite diagnostic fields are projected')
+    if any(x in mapping for x in ['localizedDescription', 'String(describing:', 'json[', 'URLRequest', 'Data(']):
+        errors.append('stage errors must not retain arbitrary response or Error text')
+    refresh = section(api, 'private func refresh(_ binding:', '    private func markForSignIn')
+    if not all(x in refresh for x in ['var stage = WorkBuddyGlobalAPI.RequestStage.tokenRefresh',
+        'stage = .accountsSnapshot', 'catch is CancellationError { throw CancellationError() }',
+        'if case .response(let status, _) = error, status == 401 || status == 403',
+        'throw WorkBuddyGlobalAPI.requestError(error, stage: stage)']):
+        errors.append('refresh/account stage tracking retains rejection and cancellation')
+    if not before(refresh, 'stage = .accountsSnapshot', 'WorkBuddyGlobalAPI.reply(.accounts'):
+        errors.append('accounts have their own stage before dispatch')
+    # Scope the source contract to the typed catch, not the earlier expired-token
+    # guard. Exact whitespace-normalized statements also reject unreachable,
+    # removed or unconditional marking; this is not a Swift control-flow test.
+    typed_catches = re.findall(
+        r'catch let error as WorkBuddyGlobalError \{(.*?)\} catch \{', refresh, re.S)
+    expected_catch = '''
+            if case .response(let status, _) = error, status == 401 || status == 403 {
+                markForSignIn(previous, binding: binding)
+            }
+            throw WorkBuddyGlobalAPI.requestError(error, stage: stage)
+    '''
+    if len(typed_catches) != 1 or re.sub(r'\s+', '', typed_catches[0]) != re.sub(r'\s+', '', expected_catch):
+        errors.append('typed catch marks only 401/403 before error projection')
+    return errors
+
+require(not global_v3_errors(models_source, global_auth),
+        'personal v3 selection, endpoint-specific identity, stage errors and lifecycle contracts')
+
+# Keep the earlier expired-token mark untouched in both regressions: that mark
+# must never satisfy the catch-local 401/403 contract.
+rejection_catch = '''catch let error as WorkBuddyGlobalError {
+            if case .response(let status, _) = error, status == 401 || status == 403 {
+                markForSignIn(previous, binding: binding)
+            }
+            throw WorkBuddyGlobalAPI.requestError(error, stage: stage)
+        } catch {'''
+rejection_mark = '                markForSignIn(previous, binding: binding)\n'
+rejection_throw = '            throw WorkBuddyGlobalAPI.requestError(error, stage: stage)\n'
+def replace_typed_catch(source, replacement):
+    assert source.count(rejection_catch) == 1, 'Missing or ambiguous typed catch mutation anchor'
+    return source.replace(rejection_catch, replacement, 1)
+
+without_catch_mark = rejection_catch.replace(rejection_mark, '', 1)
+moved_catch_mark = '''catch let error as WorkBuddyGlobalError {
+            if case .response(let status, _) = error, status == 401 || status == 403 {
+            }
+            throw WorkBuddyGlobalAPI.requestError(error, stage: stage)
+            markForSignIn(previous, binding: binding)
+        } catch {'''
+require(bool(global_v3_errors(models_source, replace_typed_catch(global_auth, without_catch_mark))),
+        'negative full-gate fixture rejects deleting catch-local 401/403 sign-in marking')
+require(bool(global_v3_errors(models_source, replace_typed_catch(global_auth, moved_catch_mark))),
+        'negative full-gate fixture rejects marking 401/403 after error projection')
+
+v3_mutations = [
+    ('api', 'case .cliConfig: return "/v3/config"', 'case .cliConfig: return "/v2/v3/config"'),
+    ('api', 'CLI/2.63.2"', 'CLI/0"'),
+    ('api', 'if case .cliConfig = route {', 'if route.method == "GET" {'),
+    ('api', 'guard refreshToken == nil else', 'guard true else'),
+    ('api', 'request.setValue("SaaS", forHTTPHeaderField: "X-Product")', ''),
+    ('api', '"x-requested-with", "x-request-id"]', '"x-requested-with", "x-request-id", "user-agent"]'),
+    ('model', 'if account.type == "personal", account.enterpriseID == nil', 'if account.type == "personal"'),
+    ('model', 'return .models(enterprise)', 'return .cliConfig'),
+    ('model', 'cli.count == 1', 'cli.count <= 1'),
+    ('model', 'ids.allSatisfy({ WorkBuddyGlobalAPI.identifier($0) != nil })', 'true'),
+    ('model', 'guard !ids.isEmpty else { throw GlobalCatalogError.noUsableModels }', ''),
+    ('model', 'return try parseGlobalCLIConfig(response)', 'return try parseGlobalCatalog(response)'),
+    ('model', 'beforeSend: { try requireCurrentRequest() }', 'beforeSend: {}'),
+    ('model', 'current.providerType == .workBuddyGlobal, current.isEnabled', 'current.providerType == .workBuddyGlobal'),
+    ('model', 'current.credentialType == .oauth, current.customBaseURL == nil', 'current.credentialType == .oauth'),
+    ('model', 'throw WorkBuddyGlobalAPI.requestError(error, stage: .modelCatalog)', 'throw error'),
+    ('api', 'var stage = WorkBuddyGlobalAPI.RequestStage.tokenRefresh', 'var stage = WorkBuddyGlobalAPI.RequestStage.modelCatalog'),
+    ('api', 'stage = .accountsSnapshot', 'stage = .modelCatalog'),
+    ('api', 'status == 401 || status == 403', 'status == 401'),
+    ('api', 'default:\n            // Cancellation, trust, binding and already-staged failures retain\n            // their semantics instead of being relabelled as a catalog failure.\n            return failure',
+            'default: return WorkBuddyGlobalError.requestFailed(stage: stage, status: nil, code: nil)'),
+]
+for target, old, new in v3_mutations:
+    values = {'model': models_source, 'api': global_auth}
+    assert values[target].count(old) == 1, 'Missing or ambiguous v3 mutation anchor: ' + old
+    values[target] = values[target].replace(old, new, 1)
+    require(bool(global_v3_errors(values['model'], values['api'])), 'negative v3/stage fixture rejects: ' + old.splitlines()[0])
+
+v3_methods = ['GlobalPersonalCLIConfigUsesExactRouteAndDedicatedIdentity',
+    'GlobalCLIIdentityCannotLeakIntoOtherRoutesOrBeOverridden',
+    'GlobalEnterpriseCatalogRemainsSeparateFromPersonalCLI',
+    'GlobalCLIConfigRequiresExplicitNonemptyAllowlist',
+    'GlobalCLIConfigPreservesOrderFirstOwnershipAndCapabilities',
+    'GlobalCLIConfigRejectsHTTPBusinessAndMalformedFailures',
+    'GlobalRequestStagesKeepOnlySafeStatusAndCode',
+    'GlobalRequestStageMappingPreservesCancellationAndSecurityErrors',
+    'GlobalRefreshAndAccountFailuresCannotBecomeCatalogFailures']
+require(all('func test' + name + '(' in fixture_source for name in v3_methods),
+        'v3 and stage XCTest regression methods are present (not executed here)')
+for key in ['WorkBuddy AI request failed at %@ (HTTP %ld, code %ld).',
+            'WorkBuddy AI request failed at %@ (HTTP %ld).',
+            'Could not connect to WorkBuddy AI at %@. Check your connection and try again.',
+            'WorkBuddy AI returned an invalid response at %@.']:
+    require(all(re.findall(r'%[@]|%ld', strings[key]['localizations'][locale]['stringUnit']['value'])
+                == re.findall(r'%[@]|%ld', key) for locale in ['en', 'zh-Hans']),
+            'bilingual request-stage placeholders: ' + key)
 
 print(f'WorkBuddy: {count} source/negative checks passed. Swift compiler, XCTest, and live endpoints not exercised here.')

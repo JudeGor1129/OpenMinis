@@ -1,6 +1,30 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "WorkBuddy AI returned an invalid response at %@." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI returned an invalid response at %@." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI 返回的响应无效（阶段 %@）。" } }
+      }
+    },
+    "WorkBuddy AI request failed at %@ (HTTP %ld, code %ld)." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI request failed at %@ (HTTP %ld, code %ld)." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI 请求失败（阶段 %@，HTTP %ld，代码 %ld）。" } }
+      }
+    },
+    "WorkBuddy AI request failed at %@ (HTTP %ld)." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI request failed at %@ (HTTP %ld)." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI 请求失败（阶段 %@，HTTP %ld）。" } }
+      }
+    },
+    "Could not connect to WorkBuddy AI at %@. Check your connection and try again." : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not connect to WorkBuddy AI at %@. Check your connection and try again." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法连接 WorkBuddy AI（阶段 %@），请检查网络后重试。" } }
+      }
+    },
     "WorkBuddy credentials stay in this device's Keychain and are not included in backups or provider exports." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "WorkBuddy 登录凭据仅保存在本设备钥匙串中，不包含在备份或服务商导出里。"}}}},
     "WorkBuddy endpoint is not trusted." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "WorkBuddy 请求地址未通过校验。"}}}},
     "WorkBuddy returned an invalid response." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "WorkBuddy 返回的数据格式无效，请稍后重试。"}}}},

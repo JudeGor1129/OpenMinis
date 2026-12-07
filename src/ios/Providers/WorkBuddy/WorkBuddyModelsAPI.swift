@@ -26,7 +26,16 @@ enum WorkBuddyModelsAPI {
               let account = manager.account(instanceId: instanceId) else {
             throw WorkBuddyGlobalError.signInRequired
         }
+        func requireCurrentRequest() throws {
+            try Task.checkCancellation()
+            guard manager.isCurrent(binding),
+                  let current = ProviderConfigStore.shared.instance(for: instanceId),
+                  current.providerType == .workBuddyGlobal, current.isEnabled,
+                  current.credentialType == .oauth, current.customBaseURL == nil else { throw CancellationError() }
+        }
+        let route = try globalCatalogRoute(for: account)
         let accessToken = try await manager.authorizedAccessToken(for: binding)
+        try requireCurrentRequest()
         guard let userID = WorkBuddyGlobalAPI.identifier(account.uid) else {
             throw WorkBuddyGlobalError.invalidResponse
         }
@@ -36,11 +45,36 @@ enum WorkBuddyModelsAPI {
             "X-Request-ID": UUID().uuidString
         ]
         if let enterprise = account.enterpriseID { headers["X-Enterprise-Id"] = enterprise }
-        let response = try await WorkBuddyGlobalAPI.reply(
-            .models(account.enterpriseID), accessToken: accessToken, extraHeaders: headers,
-            beforeSend: { guard manager.isCurrent(binding) else { throw CancellationError() } })
-        try Task.checkCancellation()
-        guard manager.isCurrent(binding) else { throw CancellationError() }
+        do {
+            let response = try await WorkBuddyGlobalAPI.reply(
+                route, accessToken: accessToken, extraHeaders: headers,
+                beforeSend: { try requireCurrentRequest() })
+            try requireCurrentRequest()
+            if case .cliConfig = route { return try parseGlobalCLIConfig(response) }
+            return try parseGlobalCatalog(response)
+        } catch {
+            throw WorkBuddyGlobalAPI.requestError(error, stage: .modelCatalog)
+        }
+    }
+
+    // Personal plugin OAuth uses the official CLI's default config feed. Keep
+    // enterprise behavior unchanged; never probe more routes after an error.
+    static func globalCatalogRoute(for account: WorkBuddyGlobalAccount) throws -> WorkBuddyGlobalAPI.Route {
+        if account.type == "personal", account.enterpriseID == nil { return .cliConfig }
+        guard ["exclusive", "ultimate"].contains(account.type),
+              let enterprise = account.enterpriseID else { throw WorkBuddyGlobalError.invalidResponse }
+        return .models(enterprise)
+    }
+
+    // Unlike the legacy web catalog parser, a CLI config must explicitly name
+    // its CLI allowlist. Missing/empty metadata must not expose all config rows.
+    static func parseGlobalCLIConfig(_ response: WorkBuddyGlobalAPI.Reply) throws -> [LLMModel] {
+        guard let catalog = try response.dataValue() as? [String: Any],
+              let agents = catalog["agents"] as? [[String: Any]] else { throw GlobalCatalogError.malformed }
+        let cli = agents.filter { $0["name"] as? String == "cli" }
+        guard cli.count == 1, let ids = cli[0]["models"] as? [String],
+              ids.allSatisfy({ WorkBuddyGlobalAPI.identifier($0) != nil }) else { throw GlobalCatalogError.malformed }
+        guard !ids.isEmpty else { throw GlobalCatalogError.noUsableModels }
         return try parseGlobalCatalog(response)
     }
 

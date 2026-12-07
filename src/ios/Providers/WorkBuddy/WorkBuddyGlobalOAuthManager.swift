@@ -11,6 +11,10 @@ enum WorkBuddyGlobalAPI {
     static let platform = "workbuddy-ai"
     static let prefix = "/v2/plugin"
 
+    // Compatibility profile from public workbuddy-manager issue #502's A/B.
+    // This is not a detected desktop version. Only /v3/config uses this identity.
+    static let catalogUserAgent = "WorkBuddy/5.11.3 WorkBuddy AI/5.11.3 CLI/2.63.2"
+
     enum Route {
         case begin
         case token(String)
@@ -19,6 +23,7 @@ enum WorkBuddyGlobalAPI {
         case loginAccount(String)
         case accounts
         case refresh
+        case cliConfig
         case models(String?)
 
         var path: String {
@@ -28,6 +33,7 @@ enum WorkBuddyGlobalAPI {
             case .loginAccount: return prefix + "/login/account"
             case .accounts: return prefix + "/accounts"
             case .refresh: return prefix + "/auth/token/refresh"
+            case .cliConfig: return "/v3/config"
             case .models(let enterprise):
                 // Account catalog used by the international web model picker;
                 // /config/models is a separate CLI enterprise config feed.
@@ -75,6 +81,30 @@ enum WorkBuddyGlobalAPI {
         do { return try parse(reply.payload()) }
         catch WorkBuddyGlobalError.invalidResponse {
             throw WorkBuddyGlobalError.invalidLoginResponse(stage)
+        }
+    }
+
+    // Only finite local stage/status/code values are retained; never an
+    // underlying Error, URL, token, OAuth state, UID or server message/body.
+    enum RequestStage: String, CaseIterable {
+        case tokenRefresh = "token_refresh"
+        case accountsSnapshot = "accounts_snapshot"
+        case modelCatalog = "model_catalog"
+    }
+
+    static func requestError(_ error: Error, stage: RequestStage) -> Error {
+        guard let failure = error as? WorkBuddyGlobalError else { return error }
+        switch failure {
+        case .response(let status, let code):
+            return WorkBuddyGlobalError.requestFailed(stage: stage, status: status, code: code)
+        case .network:
+            return WorkBuddyGlobalError.requestFailed(stage: stage, status: nil, code: nil)
+        case .invalidResponse:
+            return WorkBuddyGlobalError.requestInvalid(stage)
+        default:
+            // Cancellation, trust, binding and already-staged failures retain
+            // their semantics instead of being relabelled as a catalog failure.
+            return failure
         }
     }
 
@@ -152,6 +182,11 @@ enum WorkBuddyGlobalAPI {
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(host, forHTTPHeaderField: "X-Domain")
+        if case .cliConfig = route {
+            guard refreshToken == nil else { throw WorkBuddyGlobalError.invalidResponse }
+            request.setValue(catalogUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue("SaaS", forHTTPHeaderField: "X-Product")
+        }
         if route.method == "POST" {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = Data("{}".utf8)
@@ -368,10 +403,25 @@ enum WorkBuddyGlobalSessionStore {
 enum WorkBuddyGlobalError: LocalizedError {
     case untrustedEndpoint, invalidResponse, signInRequired, timedOut, pluginDisabled, accountChanged, storage, network
     case response(status: Int, code: Int?)
+    case requestFailed(stage: WorkBuddyGlobalAPI.RequestStage, status: Int?, code: Int?)
+    case requestInvalid(WorkBuddyGlobalAPI.RequestStage)
     case invalidLoginResponse(WorkBuddyGlobalAPI.LoginStage)
 
     var errorDescription: String? {
         switch self {
+        case .requestInvalid(let stage):
+            return String(format: AppLocalized("WorkBuddy AI returned an invalid response at %@."), stage.rawValue)
+        case .requestFailed(let stage, let status, let code):
+            if let status {
+                if let code {
+                    return String(format: AppLocalized("WorkBuddy AI request failed at %@ (HTTP %ld, code %ld)."),
+                                  stage.rawValue, status, code)
+                }
+                return String(format: AppLocalized("WorkBuddy AI request failed at %@ (HTTP %ld)."),
+                              stage.rawValue, status)
+            }
+            return String(format: AppLocalized("Could not connect to WorkBuddy AI at %@. Check your connection and try again."),
+                          stage.rawValue)
         case .invalidLoginResponse(let stage):
             return String(format: AppLocalized("WorkBuddy AI returned an invalid sign-in response (%@)."), stage.rawValue)
         case .untrustedEndpoint: return AppLocalized("WorkBuddy AI returned an untrusted endpoint.")
@@ -562,12 +612,14 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
             markForSignIn(previous, binding: binding)
             throw WorkBuddyGlobalError.signInRequired
         }
+        var stage = WorkBuddyGlobalAPI.RequestStage.tokenRefresh
         do {
             let response = try await WorkBuddyGlobalAPI.reply(.refresh, refreshToken: refresh)
             try Task.checkCancellation()
             guard isCurrent(binding), let latest = stored(binding.instanceID) else { throw WorkBuddyGlobalError.accountChanged }
             if latest != previous { return latest }
             let grant = try WorkBuddyGlobalGrant.parse(response.payload(), previous: previous.grant)
+            stage = .accountsSnapshot
             let accountsReply = try await WorkBuddyGlobalAPI.reply(.accounts, accessToken: grant.accessToken)
             try Task.checkCancellation()
             guard isCurrent(binding), stored(binding.instanceID) == previous else { throw WorkBuddyGlobalError.accountChanged }
@@ -585,8 +637,10 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
             if case .response(let status, _) = error, status == 401 || status == 403 {
                 markForSignIn(previous, binding: binding)
             }
-            throw error
-        } catch { throw WorkBuddyGlobalError.network }
+            throw WorkBuddyGlobalAPI.requestError(error, stage: stage)
+        } catch {
+            throw WorkBuddyGlobalAPI.requestError(WorkBuddyGlobalError.network, stage: stage)
+        }
     }
 
     private func markForSignIn(_ current: WorkBuddyGlobalTokenStorage, binding: Binding) {
