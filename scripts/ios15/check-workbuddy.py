@@ -671,4 +671,365 @@ for key in ['WorkBuddy AI request failed at %@ (HTTP %ld, code %ld).',
                 == re.findall(r'%[@]|%ld', key) for locale in ['en', 'zh-Hans']),
             'bilingual request-stage placeholders: ' + key)
 
+# Guard both actual chat transports, including the bytes handed to serialization.
+# These checks are structural; the Swift fixtures exercise the pure wire and error policies.
+def global_chat_errors(factory_text, chat_text, api_text):
+    errors = []
+
+    def between(text, start, end):
+        _, found_start, after = text.partition(start)
+        value, found_end, _ = after.partition(end)
+        return value if found_start and found_end else ''
+
+    def flat(text):
+        return re.sub(r'\s+', '', re.sub(r'(?m)^\s*//[^\n]*', '', text))
+
+    flag = 'provider.usesWorkBuddyGlobalChat = true'
+    international = between(factory_text, 'static func makeWorkBuddyGlobalProvider(', '// MARK: - OpenCode Go')
+    if factory_text.count(flag) != 1 or not before(international, flag, 'provider.authorizedRequestHeaders =') or not all(
+            s in international for s in ['WorkBuddyGlobalAPI.origin + "/v2"', 'guard WorkBuddyGlobalAPI.isChatURL(url)', 'chatHeaders(for: binding)']):
+        errors.append('activate only the bound international provider')
+    scope = between(chat_text, 'private func isWorkBuddyGlobalChat(_ request: URLRequest) -> Bool {', 'private func chatWireBody(')
+    if 'var usesWorkBuddyGlobalChat = false' not in chat_text or flat(scope) != flat('''
+        guard usesWorkBuddyGlobalChat, authorizedRequestHeaders != nil,
+              request.httpMethod == "POST", let url = request.url else { return false }
+        return WorkBuddyGlobalAPI.isChatURL(url)
+    }'''):
+        errors.append('scope to the fixed authenticated international POST')
+    wire = between(chat_text, 'private func chatWireBody(', 'private func workBuddyGlobalBadRequest(')
+    if 'isWorkBuddyGlobalChat(request) ? WorkBuddyGlobalAPI.chatCompletionBody(body) : body' not in wire:
+        errors.append('all other wire formats pass through')
+    raw = between(chat_text, '    func streamRaw(', '    private func buildRequest(')
+    normal = between(chat_text, '    private func buildChatCompletionsRequest(', '    private func buildResponsesAPIRequest(')
+    standard = between(chat_text, '    func streamMessage(', '    // MARK: - Streaming for Agent')
+    for label, method in [('streamRaw', raw), ('chatCompletions', normal)]:
+        prepare = 'let wireBody = chatWireBody(body, request: request)'
+        size = f'try guardRequestBodySize(wireBody, context: "{label}")'
+        serialize = 'request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])'
+        if method.count('request.httpBody =') != 1 or not all(before(method, a, b) for a, b in [
+                ('try await applyAuthorizedRequestHeaders(to: &request)', prepare), (prepare, size), (size, serialize)]):
+            errors.append('normalize then bound and serialize the actual ' + label + ' request')
+    branch = '''if !(200..<300).contains(statusCode) {
+            if statusCode == 400, isWorkBuddyGlobalChat(request) {
+                let failure = try await workBuddyGlobalBadRequest(byteStream, session: session)
+                throw failure
+            }
+            var body = ""'''
+    if any(flat(branch) not in flat(block) for block in [raw, standard]):
+        errors.append('both streams project only the scoped 400 before the legacy error reader')
+    if flat('''defer { session.invalidateAndCancel() }
+        let failure = try await WorkBuddyGlobalAPI.chatBadRequest(reading: bytes)
+        return .providerError(message: failure.localizedDescription)''') not in flat(chat_text):
+        errors.append('400 must cancel the session and project no raw text')
+    # Stop at the next helper: adding conversation validation must not widen
+    # the token-policy slice or turn an unrelated helper into a policy failure.
+    body_policy = between(api_text, 'static func chatCompletionBody(_ body: [String: Any]) -> [String: Any] {', 'static func conversationHeaderValue(')
+    if flat(body_policy) != flat('''
+        guard let model = body["model"] as? String, !model.isEmpty else { return body }
+        let completion = ["o1", "o3", "o4", "gpt-4.1", "gpt-5"].contains { model.hasPrefix($0) }
+        let target = completion ? "max_completion_tokens" : "max_tokens"
+        let source = completion ? "max_tokens" : "max_completion_tokens"
+        guard let limit = body[source] else { return body }
+        var result = body
+        result.removeValue(forKey: source)
+        if result[target] == nil { result[target] = limit }
+        return result
+    }'''):
+        errors.append('CLI fallback defaults to max_tokens with all five completion prefixes; explicit target wins and other fields pass through')
+    projection = between(api_text, 'static func chatBadRequest(_ data: Data) -> WorkBuddyGlobalError {', 'static func chatBadRequest<')
+    if flat(projection) != flat('''
+        var code: Int?
+        if data.count <= chatErrorBodyLimit,
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let value = Reply(status: 400, json: json).code, (1...99_999).contains(value) {
+            code = value
+        }
+        return .requestFailed(stage: .chatCompletion, status: 400, code: code)
+    }''') or 'case chatCompletion = "chat_completion"' not in api_text:
+        errors.append('report only chat stage, 400 and a bounded integer code')
+    read = between(api_text, 'where Bytes.Element == UInt8 {', 'enum RequestStage:')
+    if 'static let chatErrorBodyLimit = 8 * 1024' not in api_text or flat(read) != flat('''
+        try Task.checkCancellation()
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                guard data.count < chatErrorBodyLimit else {
+                    data.removeAll()
+                    break
+                }
+                data.append(byte)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw error
+        } catch {
+            data.removeAll()
+        }
+        try Task.checkCancellation()
+        return chatBadRequest(data)
+    }'''):
+        errors.append('bound the reader, discard incomplete bodies and preserve cancellation')
+    return errors
+
+chat_sources = {'factory': factory, 'transport': chat, 'api': global_auth}
+chat_faults = global_chat_errors(factory, chat, global_auth)
+require(not chat_faults, 'international chat wire and 400 contracts: ' + ', '.join(chat_faults or ['scoped and bounded']))
+for name, part, anchor, edit in [
+    ('missing factory activation', 'factory', '        provider.usesWorkBuddyGlobalChat = true\n', ''),
+    ('non-POST', 'transport', 'request.httpMethod == "POST", let url = request.url else { return false }',
+     'let url = request.url else { return false }'),
+    ('untrusted route', 'transport', 'return WorkBuddyGlobalAPI.isChatURL(url)', 'return true'),
+    ('agent ignores normalized body', 'transport', 'guardRequestBodySize(wireBody, context: "streamRaw")',
+     'guardRequestBodySize(body, context: "streamRaw")'),
+    ('quick test skips wire policy', 'transport', 'let wireBody = chatWireBody(body, request: request)\n        try guardRequestBodySize(wireBody, context: "chatCompletions")',
+     'let wireBody = body\n        try guardRequestBodySize(wireBody, context: "chatCompletions")'),
+    ('400 branch absent in one stream', 'transport', 'if statusCode == 400, isWorkBuddyGlobalChat(request)',
+     'if statusCode == 401, isWorkBuddyGlobalChat(request)'),
+    ('session not cancelled', 'transport', 'defer { session.invalidateAndCancel() }\n        let failure', 'let failure'),
+    ('all models forced to legacy tokens', 'api',
+     'let completion = ["o1", "o3", "o4", "gpt-4.1", "gpt-5"].contains { model.hasPrefix($0) }',
+     'let completion = false'),
+    ('both token fields sent', 'api', '        result.removeValue(forKey: source)\n', ''),
+    ('explicit target overwritten', 'api', 'if result[target] == nil { result[target] = limit }',
+     'result[target] = limit'),
+    ('all models forced to completion tokens', 'api',
+     'let completion = ["o1", "o3", "o4", "gpt-4.1", "gpt-5"].contains { model.hasPrefix($0) }',
+     'let completion = true'),
+    ('exact matches lose prefix suffixes', 'api', 'model.hasPrefix($0)', 'model == $0'),
+    ('empty model normalized', 'api', ', !model.isEmpty else { return body }', ' else { return body }'),
+    ('missing model normalized', 'api',
+     'guard let model = body["model"] as? String, !model.isEmpty else { return body }',
+     'let model = body["model"] as? String ?? "fixture-model"'),
+    ('missing source invents limit', 'api', 'guard let limit = body[source] else { return body }',
+     'let limit = body[source] ?? 1024'),
+    ('target direction reversed', 'api', 'let target = completion ? "max_completion_tokens" : "max_tokens"',
+     'let target = completion ? "max_tokens" : "max_completion_tokens"'),
+    ('unrelated field removed', 'api', '        result.removeValue(forKey: source)\n',
+     '        result.removeValue(forKey: source)\n        result.removeValue(forKey: "tools")\n'),
+    ('unbounded code value', 'api', ' (1...99_999).contains(value)', ' true'),
+    ('oversized envelope retained', 'api', 'guard data.count < chatErrorBodyLimit else', 'guard true else'),
+    ('interrupted prefix accepted', 'api', '} catch {\n            data.removeAll()\n        }\n        try Task.checkCancellation()',
+     '} catch {}\n        try Task.checkCancellation()'),
+    ('cancellation translated to HTTP error', 'api', '            throw error\n        } catch {\n            data.removeAll()',
+     '            data.removeAll()\n        } catch {\n            data.removeAll()'),
+]:
+    mutated = chat_sources.copy()
+    assert anchor in mutated[part], 'Missing chat mutant anchor: ' + name
+    mutated[part] = mutated[part].replace(anchor, edit, 1)
+    require(bool(global_chat_errors(mutated['factory'], mutated['transport'], mutated['api'])), 'negative international chat fixture rejects: ' + name)
+
+prefixes = ['o1', 'o3', 'o4', 'gpt-4.1', 'gpt-5']
+prefix_anchor = json.dumps(prefixes)
+assert global_auth.count(prefix_anchor) == 1, 'Missing or ambiguous CLI fallback prefix array'
+for prefix in prefixes:
+    mutated_api = global_auth.replace(prefix_anchor, json.dumps([p for p in prefixes if p != prefix]), 1)
+    require(bool(global_chat_errors(factory, chat, mutated_api)),
+            'negative CLI fallback fixture rejects missing prefix: ' + prefix)
+
+chat_methods = ['GlobalChatWireDefaultsAndPrefixExceptions', 'GlobalChatWirePreservesExplicitLimitAndMissingLimit',
+    'GlobalConversationHeaderAcceptsVisibleASCIIBoundaries', 'GlobalConversationHeaderRejectsUnsafeCandidates',
+    'GlobalConversationHeaderKeepsFallbackAndObservesSessionPromotion',
+    'GlobalChatBadRequestProjectsOnlyBoundedNumericCode', 'GlobalChatBadRequestRejectsOverflowAndInterruptedStreams',
+    'GlobalChatBadRequestPreservesCancellation']
+require(all(re.search(r'^    func test' + name + r'\(', fixture_source, re.M) for name in chat_methods),
+        'CLI fallback, conversation, privacy, bounds and cancellation XCTest fixtures are declared')
+
+# Check the actual auth hook, both factory call sites and the VM's live resolver.
+# A perRequestHeaders-only conversation ID is deliberately invalid: the auth
+# transport clears custom headers before attaching the atomic authorized set.
+def global_conversation_errors(factory_text, viewmodel_text, chat_text, api_text):
+    errors = []
+
+    def between(text, start, end):
+        _, found_start, after = text.partition(start)
+        value, found_end, _ = after.partition(end)
+        return value if found_start and found_end else ''
+
+    def flat(text):
+        return re.sub(r'\s+', '', re.sub(r'(?m)^\s*//[^\n]*', '', text))
+
+    international = between(factory_text, 'static func makeWorkBuddyGlobalProvider(', '// MARK: - OpenCode Go')
+    signature = '''instance: ProviderInstance, model: LLMModel,
+        resolveConversationID: @escaping @Sendable () -> String? = { nil }
+    ) -> OpenAIProvider {'''
+    fallback = 'let fallbackConversationID = UUID().uuidString'
+    hook_start = 'provider.authorizedRequestHeaders = { url in'
+    hook = between(international, hook_start, '\n        }\n        return provider')
+    expected_hook = '''
+        guard WorkBuddyGlobalAPI.isChatURL(url) else { throw WorkBuddyGlobalError.untrustedEndpoint }
+        guard let binding else { throw WorkBuddyGlobalError.signInRequired }
+        var headers = try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
+        headers["X-Conversation-ID"] = WorkBuddyGlobalAPI.conversationHeaderValue(
+            resolveConversationID(), fallback: fallbackConversationID)
+        return headers
+    '''
+    if flat(signature) not in flat(international):
+        errors.append('global factory accepts an escaping sendable live resolver with a nil default')
+    if international.count(fallback) != 1 or not before(international, fallback, hook_start):
+        errors.append('one provider-local UUID fallback is captured before the per-request hook')
+    if flat(hook) != flat(expected_hook):
+        errors.append('validate route and binding, await account auth, then resolve and return the conversation header')
+    if any(s in international for s in ['perRequestHeaders', 'extraHeaders']):
+        errors.append('conversation ID must be part of authorized headers, never the erased generic headers')
+
+    shared_branch = between(factory_text, 'case .workBuddyGlobal:', 'case .githubCopilot:')
+    agent_branch = between(viewmodel_text, 'case .workBuddyGlobal:', 'case .githubCopilot:')
+    if flat(shared_branch) != flat('''return openCode(makeWorkBuddyGlobalProvider(
+        instance: instance, model: entry.model, resolveConversationID: resolveSessionId))'''):
+        errors.append('shared provider factory forwards the live session resolver')
+    if flat(agent_branch) != flat('''return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyGlobalProvider(
+        instance: instance, model: entry.model, resolveConversationID: resolveSessionId)))'''):
+        errors.append('normal Chat VM factory forwards the live session resolver')
+    instance_vm = between(viewmodel_text, 'func makeAgentProvider(for entry: ModelEntry) async -> AgentProvider {',
+                          '/// Hand the session\'s persisted signatures')
+    if flat('''let box = openCodeSessionBox
+        let provider = await Self.makeAgentProvider(for: entry, resolveSessionId: { box.value })''') not in flat(instance_vm):
+        errors.append('normal Chat VM supplies its lock-guarded live session box rather than a snapshot')
+
+    apply = between(chat_text, 'private func applyAuthorizedRequestHeaders(to request: inout URLRequest) async throws {',
+                    'private func makeChatStreamSession(')
+    if flat(apply) != flat('''
+        guard let hook = authorizedRequestHeaders else { return }
+        guard let url = request.url, request.httpMethod == "POST" else { throw WorkBuddyError.untrustedEndpoint }
+        let headers = try await hook(url)
+        try Task.checkCancellation()
+        request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
+        request.httpShouldHandleCookies = false
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+    }'''):
+        errors.append('actual authorized header writes follow generic cleanup and cancellation, not precede it')
+    raw = between(chat_text, '    func streamRaw(', '    private func buildRequest(')
+    normal = between(chat_text, '    private func buildChatCompletionsRequest(', '    private func buildResponsesAPIRequest(')
+    for name, method, argument in [('agent', raw, 'body'), ('normal', normal, '["messages": messages]')]:
+        sequence = '''for (key, value) in perRequestHeaders?(%s) ?? [:] {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        try await applyAuthorizedRequestHeaders(to: &request)''' % argument
+        if flat(sequence) not in flat(method) or method.count('try await applyAuthorizedRequestHeaders(to: &request)') != 1:
+            errors.append(name + ' request builder must authorize after the generic per-request hook')
+
+    validator = between(api_text, 'static func conversationHeaderValue(_ candidate: String?, fallback: String) -> String {',
+                        'static let chatErrorBodyLimit')
+    if flat(validator) != flat('''
+        guard let candidate, !candidate.isEmpty, candidate.utf8.count <= 128,
+              candidate.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }) else { return fallback }
+        return candidate
+    }'''):
+        errors.append('conversation header accepts only 1...128 visible ASCII UTF-8 bytes, otherwise the unchanged fallback')
+    return errors
+
+conversation_sources = {'factory': factory, 'viewmodel': src('Agent/Chat/AIChatViewModel+ProviderFactory.swift'),
+                        'transport': chat, 'api': global_auth}
+def conversation_faults(sources):
+    return global_conversation_errors(sources['factory'], sources['viewmodel'], sources['transport'], sources['api'])
+
+faults = conversation_faults(conversation_sources)
+require(not faults, 'international conversation header and live factory propagation: ' + ', '.join(faults or ['authorized after cleanup']))
+
+for name, part, anchor, edit in [
+    ('resolver parameter lacks a default', 'factory',
+     'resolveConversationID: @escaping @Sendable () -> String? = { nil }',
+     'resolveConversationID: @escaping @Sendable () -> String?'),
+    ('fallback regenerated on every send', 'factory', 'fallback: fallbackConversationID)',
+     'fallback: UUID().uuidString)'),
+    ('live resolver ignored', 'factory', 'resolveConversationID(), fallback: fallbackConversationID)',
+     'nil, fallback: fallbackConversationID)'),
+    ('fixed-domain guard removed', 'factory',
+     'guard WorkBuddyGlobalAPI.isChatURL(url) else { throw WorkBuddyGlobalError.untrustedEndpoint }', ''),
+    ('account binding guard removed', 'factory',
+     'guard let binding else { throw WorkBuddyGlobalError.signInRequired }', ''),
+    ('account auth skipped', 'factory',
+     'var headers = try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)',
+     'var headers: [String: String] = [:]'),
+    ('conversation set on erased extraHeaders', 'factory', 'headers["X-Conversation-ID"] =',
+     'provider.extraHeaders["X-Conversation-ID"] ='),
+    ('conversation header returned too early', 'factory', '            headers["X-Conversation-ID"] =',
+     '            return headers\n            headers["X-Conversation-ID"] ='),
+    ('shared factory loses live session', 'factory', ', resolveConversationID: resolveSessionId)', ')'),
+    ('Chat VM factory loses live session', 'viewmodel', ', resolveConversationID: resolveSessionId)', ')'),
+    ('shared factory hard-codes nil session', 'factory', 'resolveConversationID: resolveSessionId)',
+     'resolveConversationID: { nil })'),
+    ('Chat VM factory hard-codes nil session', 'viewmodel', 'resolveConversationID: resolveSessionId)',
+     'resolveConversationID: { nil })'),
+    ('Chat VM no longer reads live session box', 'viewmodel', 'resolveSessionId: { box.value }',
+     'resolveSessionId: { nil }'),
+    ('authorized header reset removed', 'transport',
+     '        request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]\n', ''),
+    ('authorized hook omits header writes', 'transport',
+     '        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }\n', ''),
+    ('empty conversation accepted', 'api', ', !candidate.isEmpty, candidate.utf8.count', ', candidate.utf8.count'),
+    ('conversation character count replaces UTF-8 byte count', 'api', 'candidate.utf8.count <= 128',
+     'candidate.count <= 128'),
+    ('129-byte conversation accepted', 'api', 'candidate.utf8.count <= 128', 'candidate.utf8.count <= 129'),
+    ('128-byte boundary rejected', 'api', 'candidate.utf8.count <= 128', 'candidate.utf8.count < 128'),
+    ('space or control conversation accepted', 'api', '$0 >= 0x21', '$0 >= 0x20'),
+    ('DEL conversation accepted', 'api', '$0 <= 0x7E', '$0 <= 0x7F'),
+    ('non-ASCII conversation accepted', 'api', '$0 <= 0x7E', '$0 <= 0xFF'),
+    ('mixed unsafe conversation accepted', 'api', 'candidate.utf8.allSatisfy', 'candidate.utf8.contains'),
+    ('invalid conversation loses fixed fallback', 'api', 'else { return fallback }', 'else { return UUID().uuidString }'),
+]:
+    mutated = conversation_sources.copy()
+    assert mutated[part].count(anchor) == 1, 'Missing or ambiguous conversation mutant anchor: ' + name
+    mutated[part] = mutated[part].replace(anchor, edit, 1)
+    require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects: ' + name)
+
+# A realistic version of the original integration error: account credentials
+# still use the authorized hook, but conversation ID uses the generic hook and
+# is erased by applyAuthorizedRequestHeaders. The full gate must reject it.
+conversation_assignment = '''            headers["X-Conversation-ID"] = WorkBuddyGlobalAPI.conversationHeaderValue(
+                resolveConversationID(), fallback: fallbackConversationID)
+'''
+assert factory.count(conversation_assignment) == 1
+wrong_hook_factory = factory.replace(conversation_assignment, '', 1)
+wrong_hook_factory = wrong_hook_factory.replace('''        return provider
+    }
+
+    // MARK: - OpenCode Go''', '''        provider.perRequestHeaders = { _ in
+            ["X-Conversation-ID": WorkBuddyGlobalAPI.conversationHeaderValue(
+                resolveConversationID(), fallback: fallbackConversationID)]
+        }
+        return provider
+    }
+
+    // MARK: - OpenCode Go''', 1)
+assert 'provider.perRequestHeaders = { _ in' in wrong_hook_factory
+mutated = {**conversation_sources, 'factory': wrong_hook_factory}
+require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects generic hook erased by real auth cleanup')
+
+fallback_statement = '        let fallbackConversationID = UUID().uuidString\n'
+assert factory.count(fallback_statement) == 1
+per_send_fallback = factory.replace(fallback_statement, '', 1).replace(
+    '            var headers = try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)\n',
+    fallback_statement + '            var headers = try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)\n', 1)
+mutated = {**conversation_sources, 'factory': per_send_fallback}
+require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects fallback UUID allocated inside auth hook')
+
+snapshot_factory = factory.replace(fallback_statement,
+    fallback_statement + '        let conversationID = resolveConversationID()\n', 1).replace(
+    'resolveConversationID(), fallback: fallbackConversationID)', 'conversationID, fallback: fallbackConversationID)', 1)
+mutated = {**conversation_sources, 'factory': snapshot_factory}
+require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects factory-time session snapshot')
+
+cleanup_and_write = '''        request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
+        request.httpShouldHandleCookies = false
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }'''
+write_then_cleanup = '''        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
+        request.httpShouldHandleCookies = false'''
+assert chat.count(cleanup_and_write) == 1
+mutated = {**conversation_sources, 'transport': chat.replace(cleanup_and_write, write_then_cleanup, 1)}
+require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects authorized writes before header cleanup')
+
+for name, argument in [('agent', 'body'), ('normal', '["messages": messages]')]:
+    generic_then_auth = '''        for (key, value) in perRequestHeaders?(%s) ?? [:] {
+            request.setValue(value, forHTTPHeaderField: key)
+        }''' % argument
+    auth_call = '        try await applyAuthorizedRequestHeaders(to: &request)'
+    separator = '\n' if name == 'agent' else '\n\n'
+    anchor = generic_then_auth + separator + auth_call
+    assert chat.count(anchor) == 1, 'Missing or ambiguous builder order mutant: ' + name
+    mutated = {**conversation_sources, 'transport': chat.replace(anchor, auth_call + separator + generic_then_auth, 1)}
+    require(bool(conversation_faults(mutated)), 'negative conversation fixture rejects generic headers after auth in ' + name)
+
 print(f'WorkBuddy: {count} source/negative checks passed. Swift compiler, XCTest, and live endpoints not exercised here.')

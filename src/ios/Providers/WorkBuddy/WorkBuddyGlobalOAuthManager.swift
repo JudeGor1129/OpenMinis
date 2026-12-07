@@ -84,12 +84,71 @@ enum WorkBuddyGlobalAPI {
         }
     }
 
+    /// Use the public CLI's fallback when model capability metadata is absent.
+    /// Our catalog does not retain caps.maxTokensField; preserve the CLI's five
+    /// completion-token prefix exceptions rather than forcing every model to legacy.
+    static func chatCompletionBody(_ body: [String: Any]) -> [String: Any] {
+        guard let model = body["model"] as? String, !model.isEmpty else { return body }
+        let completion = ["o1", "o3", "o4", "gpt-4.1", "gpt-5"].contains { model.hasPrefix($0) }
+        let target = completion ? "max_completion_tokens" : "max_tokens"
+        let source = completion ? "max_tokens" : "max_completion_tokens"
+        guard let limit = body[source] else { return body }
+        var result = body
+        result.removeValue(forKey: source)
+        if result[target] == nil { result[target] = limit }
+        return result
+    }
+
+    static func conversationHeaderValue(_ candidate: String?, fallback: String) -> String {
+        guard let candidate, !candidate.isEmpty, candidate.utf8.count <= 128,
+              candidate.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }) else { return fallback }
+        return candidate
+    }
+
+    static let chatErrorBodyLimit = 8 * 1024
+
+    static func chatBadRequest(_ data: Data) -> WorkBuddyGlobalError {
+        var code: Int?
+        if data.count <= chatErrorBodyLimit,
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let value = Reply(status: 400, json: json).code, (1...99_999).contains(value) {
+            code = value
+        }
+        return .requestFailed(stage: .chatCompletion, status: 400, code: code)
+    }
+
+    // Consume only a complete small envelope; transport errors do not turn a
+    // partial JSON prefix into a business code or erase the known HTTP 400.
+    static func chatBadRequest<Bytes: AsyncSequence>(reading bytes: Bytes) async throws -> WorkBuddyGlobalError
+    where Bytes.Element == UInt8 {
+        try Task.checkCancellation()
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                guard data.count < chatErrorBodyLimit else {
+                    data.removeAll()
+                    break
+                }
+                data.append(byte)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw error
+        } catch {
+            data.removeAll()
+        }
+        try Task.checkCancellation()
+        return chatBadRequest(data)
+    }
+
     // Only finite local stage/status/code values are retained; never an
     // underlying Error, URL, token, OAuth state, UID or server message/body.
     enum RequestStage: String, CaseIterable {
         case tokenRefresh = "token_refresh"
         case accountsSnapshot = "accounts_snapshot"
         case modelCatalog = "model_catalog"
+        case chatCompletion = "chat_completion"
     }
 
     static func requestError(_ error: Error, stage: RequestStage) -> Error {

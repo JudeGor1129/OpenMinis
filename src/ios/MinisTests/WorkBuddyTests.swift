@@ -1095,6 +1095,183 @@ final class WorkBuddyTests: XCTestCase {
         }
     }
 
+    func testGlobalChatWireDefaultsAndPrefixExceptions() throws {
+        func json(_ body: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        }
+        // This is the CLI fallback only: the catalog does not retain caps.maxTokensField.
+        let rows: [(String, Bool)] = [
+            ("deepseek-v4.1-flash", false), ("glm-5.4", false), ("glm-5.4-other", false),
+            ("kimi-k3", false), ("claude-sonnet-4.5", false), ("gpt-4o", false),
+            ("o2", false), ("o5", false), ("gpt-4.0", false),
+            ("O1", false), ("O3", false), ("O4", false), ("GPT-4.1", false), ("GPT-5", false),
+            ("fixture-o1", false), ("fixture-gpt-5", false),
+            ("o1", true), ("o1-mini", true), ("o3", true), ("o3-pro", true),
+            ("o4", true), ("o4-mini", true), ("gpt-4.1", true), ("gpt-4.1-mini", true),
+            ("gpt-5", true), ("gpt-5.1-codex", true),
+        ]
+        let tools: [[String: Any]] = [["type": "function", "function": ["name": "fixture_tool"]]]
+        for (model, completion) in rows {
+            let source = completion ? "max_tokens" : "max_completion_tokens"
+            let target = completion ? "max_completion_tokens" : "max_tokens"
+            let body: [String: Any] = ["model": model, source: 128, "stream": true,
+                "messages": [["role": "user", "content": "fixture-prompt"]], "tools": tools,
+                "stream_options": ["include_usage": true], "temperature": 0.25, "top_p": 0.8,
+                "reasoning_effort": "high", "response_format": ["type": "json_object"],
+                "metadata": ["max_tokens": "nested-unchanged"], "stop": ["fixture-stop"]]
+            let initial = try json(body)
+            var expected = body
+            expected.removeValue(forKey: source)
+            expected[target] = 128
+            let wire = WorkBuddyGlobalAPI.chatCompletionBody(body)
+            XCTAssertEqual(try json(wire), try json(expected), model)
+            XCTAssertEqual(try json(body), initial, "input must remain unchanged")
+            XCTAssertEqual(try json(WorkBuddyGlobalAPI.chatCompletionBody(wire)), try json(expected),
+                           "normalization must be idempotent for " + model)
+        }
+    }
+
+    func testGlobalChatWirePreservesExplicitLimitAndMissingLimit() throws {
+        func json(_ body: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        }
+        let rows: [(String, Bool)] = [("glm-5.4", false), ("unlisted-model", false),
+            ("o1", true), ("o3", true), ("o4", true), ("gpt-4.1", true), ("gpt-5", true)]
+        for (model, completion) in rows {
+            let source = completion ? "max_tokens" : "max_completion_tokens"
+            let target = completion ? "max_completion_tokens" : "max_tokens"
+            for explicit in [256, 0, NSNull()] as [Any] {
+                let both: [String: Any] = ["model": model, source: 128, target: explicit,
+                    "temperature": 0.25, "metadata": ["fixture": "unchanged"]]
+                var expected = both
+                expected.removeValue(forKey: source)
+                XCTAssertEqual(try json(WorkBuddyGlobalAPI.chatCompletionBody(both)), try json(expected),
+                               "an explicit target, including zero or JSON null, wins for " + model)
+            }
+            for body in [["model": model], ["model": model, target: 256]] as [[String: Any]] {
+                XCTAssertEqual(try json(WorkBuddyGlobalAPI.chatCompletionBody(body)), try json(body),
+                               "no non-target field means no change for " + model)
+            }
+        }
+        for model in [nil, "", 42, NSNull()] as [Any?] {
+            var body: [String: Any] = ["max_completion_tokens": 128, "max_tokens": 256,
+                "messages": [["role": "user", "content": "fixture-prompt"]]]
+            if let model { body["model"] = model }
+            XCTAssertEqual(try json(WorkBuddyGlobalAPI.chatCompletionBody(body)), try json(body),
+                           "missing, empty or non-string model must pass through")
+        }
+    }
+
+    func testGlobalConversationHeaderAcceptsVisibleASCIIBoundaries() {
+        let fallback = "fixture-provider-fallback"
+        let visibleASCII = String(bytes: Array(UInt8(0x21)...UInt8(0x7E)), encoding: .utf8)!
+        for candidate in ["!", "~", visibleASCII, "fixture-session_123:/+.-=",
+                          String(repeating: "a", count: 128)] {
+            XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(candidate, fallback: fallback), candidate)
+        }
+    }
+
+    func testGlobalConversationHeaderRejectsUnsafeCandidates() {
+        let fallback = "fixture-provider-fallback"
+        let invalid: [String?] = [nil, "", " ", " leading", "trailing ", "two words", "\t", "\n", "\r",
+            "session\r\nX-Fixture: injected", "session\0", "session\u{001F}", "session\u{007F}",
+            "caf\u{00E9}", "\u{4F1A}\u{8BDD}", "\u{1F680}", String(repeating: "a", count: 129),
+            String(repeating: "\u{00E9}", count: 65)]
+        for candidate in invalid {
+            XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(candidate, fallback: fallback), fallback)
+        }
+        // Exercise every excluded ASCII control, not only CR/LF injection.
+        for byte in Array(UInt8(0)...UInt8(0x20)) + [UInt8(0x7F)] {
+            let candidate = "prefix" + String(bytes: [byte], encoding: .utf8)! + "suffix"
+            XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(candidate, fallback: fallback), fallback)
+        }
+    }
+
+    func testGlobalConversationHeaderKeepsFallbackAndObservesSessionPromotion() {
+        let fallback = "fixture-provider-one"
+        var candidate: String?
+        let resolve = { candidate }
+        for _ in 0..<3 {
+            XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(resolve(), fallback: fallback), fallback)
+        }
+        XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(nil, fallback: "fixture-provider-two"),
+                       "fixture-provider-two", "the helper must not share or regenerate a provider's fallback")
+        candidate = "fixture-persisted-session"
+        XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(resolve(), fallback: fallback), candidate)
+        candidate = "fixture-switched-session"
+        XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(resolve(), fallback: fallback), candidate)
+        candidate = ""
+        XCTAssertEqual(WorkBuddyGlobalAPI.conversationHeaderValue(resolve(), fallback: fallback), fallback)
+    }
+
+    func testGlobalChatBadRequestProjectsOnlyBoundedNumericCode() {
+        let text = #"{"code":11101,"msg":"fixture-body","token":"fixture-token","uid":"fixture-user","url":"fixture-url"}"#
+        let failure = WorkBuddyGlobalAPI.chatBadRequest(Data(text.utf8))
+        guard case .requestFailed(let stage, let status, let code) = failure else {
+            return XCTFail("Expected a chat-stage error")
+        }
+        XCTAssertEqual(stage, .chatCompletion)
+        XCTAssertEqual(status, 400)
+        XCTAssertEqual(code, 11101)
+        let shown = failure.localizedDescription
+        for field in ["chat_completion", "400", "11101"] { XCTAssertTrue(shown.contains(field)) }
+        XCTAssertFalse(shown.contains("fixture-"))
+        XCTAssertFalse(String(reflecting: failure).contains("fixture-"))
+        for bad in ["", "<html>", "[]", #"{"code":true}"#, #"{"code":11101.5}"#,
+                    #"{"code":"11101"}"#, #"{"code":0}"#, #"{"code":-1}"#, #"{"code":100000}"#,
+                    #"{"code":1234567890123456789}"#, #"{"error":{"code":11101}}"#, #"{"code":11101"#] {
+            guard case .requestFailed(let badStage, let badStatus, let badCode) =
+                WorkBuddyGlobalAPI.chatBadRequest(Data(bad.utf8)) else {
+                return XCTFail("Malformed input must still report a chat-stage HTTP error")
+            }
+            XCTAssertEqual(badStage, .chatCompletion)
+            XCTAssertEqual(badStatus, 400)
+            XCTAssertNil(badCode, bad)
+        }
+    }
+
+    func testGlobalChatBadRequestRejectsOverflowAndInterruptedStreams() async throws {
+        func stream(_ body: Data, ending: Error? = nil) -> AsyncThrowingStream<UInt8, Error> {
+            AsyncThrowingStream { continuation in
+                for byte in body { continuation.yield(byte) }
+                continuation.finish(throwing: ending)
+            }
+        }
+        var exact = Data(#"{"code":11101}"#.utf8)
+        let limit = WorkBuddyGlobalAPI.chatErrorBodyLimit
+        XCTAssertEqual(limit, 8192)
+        exact.append(Data(repeating: 32, count: limit - exact.count))
+        var oversized = exact
+        oversized.append(32)
+        let cases: [(Data, Error?, Int?)] = [(exact, nil, 11101), (oversized, nil, nil),
+            (exact, URLError(.networkConnectionLost), nil)]
+        for (body, ending, expected) in cases {
+            let failure = try await WorkBuddyGlobalAPI.chatBadRequest(reading: stream(body, ending: ending))
+            guard case .requestFailed(let stage, let status, let code) = failure else {
+                return XCTFail("Expected known HTTP status to survive")
+            }
+            XCTAssertEqual(stage, .chatCompletion)
+            XCTAssertEqual(status, 400)
+            XCTAssertEqual(code, expected)
+        }
+    }
+
+    func testGlobalChatBadRequestPreservesCancellation() async throws {
+        for ending in [CancellationError() as Error, URLError(.cancelled) as Error] {
+            let stream = AsyncThrowingStream<UInt8, Error> { $0.finish(throwing: ending) }
+            do {
+                _ = try await WorkBuddyGlobalAPI.chatBadRequest(reading: stream)
+                XCTFail("Cancellation cannot become a provider failure")
+            } catch {
+                if ending is CancellationError {
+                    XCTAssertTrue(error is CancellationError)
+                } else {
+                    XCTAssertEqual((error as? URLError)?.code, .cancelled)
+                }
+            }
+        }
+    }
+
     func testInactiveCheckInNeverBecomesClaimableFromBalanceOrRefresh() throws {
         let status = try WorkBuddyCheckInStatus.parse(["code": 0, "data": ["active": false]])
         let values: [(String?, Bool)] = [(nil, true), ("fixture-credit", true), ("fixture-credit", false), (nil, false)]

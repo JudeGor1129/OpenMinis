@@ -123,7 +123,8 @@ extension AIChatViewModel {
         case .workBuddy:
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyProvider(instance: instance, model: entry.model)))
         case .workBuddyGlobal:
-            return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyGlobalProvider(instance: instance, model: entry.model)))
+            return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyGlobalProvider(
+                instance: instance, model: entry.model, resolveConversationID: resolveSessionId)))
         case .githubCopilot:
             // [T-copilot-no-chat-warning] No warning in the chat.
             //

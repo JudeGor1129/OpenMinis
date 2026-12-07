@@ -158,6 +158,26 @@ final class OpenAIProvider: LLMProvider {
         authorizedRequestHeaders == nil ? makeStreamingSession() : WorkBuddyAPI.makeSession(timeout: 600)
     }
 
+    // Set only by the international WorkBuddy factory. Other OAuth providers
+    // must retain their own payload and error policy.
+    var usesWorkBuddyGlobalChat = false
+
+    private func isWorkBuddyGlobalChat(_ request: URLRequest) -> Bool {
+        guard usesWorkBuddyGlobalChat, authorizedRequestHeaders != nil,
+              request.httpMethod == "POST", let url = request.url else { return false }
+        return WorkBuddyGlobalAPI.isChatURL(url)
+    }
+
+    private func chatWireBody(_ body: [String: Any], request: URLRequest) -> [String: Any] {
+        isWorkBuddyGlobalChat(request) ? WorkBuddyGlobalAPI.chatCompletionBody(body) : body
+    }
+
+    private func workBuddyGlobalBadRequest(_ bytes: URLSession.AsyncBytes, session: URLSession) async throws -> LLMError {
+        defer { session.invalidateAndCancel() }
+        let failure = try await WorkBuddyGlobalAPI.chatBadRequest(reading: bytes)
+        return .providerError(message: failure.localizedDescription)
+    }
+
     /// [T-model-use-image-passthrough GH#62] Arbitrary extra fields merged into the
     /// /images/generations JSON body, so `minis-model-use` can pass provider-specific
     /// params our fixed schema never modeled (e.g. Volcengine Seedream's `image` for
@@ -725,6 +745,10 @@ final class OpenAIProvider: LLMProvider {
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         if !(200..<300).contains(statusCode) {
+            if statusCode == 400, isWorkBuddyGlobalChat(request) {
+                let failure = try await workBuddyGlobalBadRequest(byteStream, session: session)
+                throw failure
+            }
             var body = ""
             for try await line in byteStream.lines { body += line }
             session.finishTasksAndInvalidate()
@@ -1077,13 +1101,14 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-openai-body-oom] Must run BEFORE serializing: an out-of-memory
         // inside JSONSerialization aborts the process and cannot be caught. This
         // is the agent loop's request path, where the body grows with every turn.
-        try guardRequestBodySize(body, context: "streamRaw")
+        let wireBody = chatWireBody(body, request: request)
+        try guardRequestBodySize(wireBody, context: "streamRaw")
 
         // Use .sortedKeys so every request with the same body produces byte-identical
         // JSON, letting DeepSeek's prefix-based disk cache match from the 0th token.
         // Without this, Swift's dictionary iteration order randomizes top-level /
         // nested key order across calls and the cache misses on every request.
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])
 
         #if DEBUG
         if authorizedRequestHeaders == nil {
@@ -1133,6 +1158,10 @@ final class OpenAIProvider: LLMProvider {
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         if !(200..<300).contains(statusCode) {
+            if statusCode == 400, isWorkBuddyGlobalChat(request) {
+                let failure = try await workBuddyGlobalBadRequest(byteStream, session: session)
+                throw failure
+            }
             var body = ""
             for try await line in byteStream.lines { body += line }
             session.finishTasksAndInvalidate()
@@ -1281,9 +1310,10 @@ final class OpenAIProvider: LLMProvider {
         }
 
         // [T-ios-openai-body-oom] See streamRaw — carries the conversation too.
-        try guardRequestBodySize(body, context: "chatCompletions")
+        let wireBody = chatWireBody(body, request: request)
+        try guardRequestBodySize(wireBody, context: "chatCompletions")
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])
 
         #if DEBUG
         if authorizedRequestHeaders == nil {
