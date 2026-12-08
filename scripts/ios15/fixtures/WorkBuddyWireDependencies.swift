@@ -1,6 +1,15 @@
 import Foundation
 import Combine
 
+#if os(macOS)
+// Compile the unchanged iOS-only kernel query in this macOS fixture. The wire
+// cases are small (<4 MiB), so reaching this hardware boundary is a fixture
+// scope violation, NOT permission to bypass production memory protection.
+func os_proc_available_memory() -> Int {
+    preconditionFailure("Wire fixture must not query iOS process memory headroom")
+}
+#endif
+
 // Fixture-only application service boundaries. The complete production
 // OpenAIProvider, WorkBuddyGlobalAPI, context, errors and OAuth manager are
 // compiled unchanged; no request/body/header/error/context implementation lives
