@@ -941,6 +941,11 @@ AUTH_CONTRACT = '''
     guard let url = request.url, request.httpMethod == "POST" else { throw WorkBuddyError.untrustedEndpoint }
     let headers = try await hook(url)
     try Task.checkCancellation()
+    if isWorkBuddyGlobalChat(request) {
+        for key in (request.allHTTPHeaderFields ?? [:]).keys {
+            request.setValue(nil, forHTTPHeaderField: key)
+        }
+    }
     request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
     request.httpShouldHandleCookies = false
     for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
@@ -1007,6 +1012,8 @@ faults=conversation_faults(conversation_sources)
 require(not faults, 'international conversation header and live factory propagation: '+', '.join(faults or ['authorized and snapshot-safe']))
 
 for name, part, anchor, edit in [
+    ('explicit header removal omitted', 'transport', '                request.setValue(nil, forHTTPHeaderField: key)\n', ''),
+    ('global cleanup leaks into domestic scope', 'transport', 'if isWorkBuddyGlobalChat(request) {\n            for key', 'if true {\n            for key'),
     ('resolver parameter lacks a default', 'factory', 'resolveConversationID: @escaping @Sendable () -> String? = { nil }', 'resolveConversationID: @escaping @Sendable () -> String?'),
     ('fallback regenerated on every send', 'api', 'resolveConversationID(), fallback: fallbackConversationID)', 'resolveConversationID(), fallback: UUID().uuidString)'),
     ('live resolver ignored', 'api', 'resolveConversationID(), fallback: fallbackConversationID)', 'nil, fallback: fallbackConversationID)'),

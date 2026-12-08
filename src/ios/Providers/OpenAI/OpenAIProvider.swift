@@ -149,6 +149,14 @@ final class OpenAIProvider: LLMProvider {
         try Task.checkCancellation()
         // No imported/custom headers (including Host and Cookie) may change
         // the authenticated route. Ordinary providers keep all their headers.
+        // Darwin may merge allHTTPHeaderFields assignments instead of removing
+        // absent keys. Explicitly remove the prior global-chat header snapshot.
+        // Other providers, including the domestic path, retain their behavior.
+        if isWorkBuddyGlobalChat(request) {
+            for key in (request.allHTTPHeaderFields ?? [:]).keys {
+                request.setValue(nil, forHTTPHeaderField: key)
+            }
+        }
         request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]
         request.httpShouldHandleCookies = false
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
