@@ -123,25 +123,21 @@ enum LLMProviderFactory {
     /// own fixed origin. Its account session and Keychain namespace are separate.
     static func makeWorkBuddyGlobalProvider(
         instance: ProviderInstance, model: LLMModel,
-        resolveConversationID: @escaping @Sendable () -> String? = { nil }
+        resolveConversationID: @escaping @Sendable () -> String? = { nil },
+        requestContext: WorkBuddyGlobalChatRequestContext? = nil
     ) -> OpenAIProvider {
         let id = instance.id
         let binding = WorkBuddyGlobalOAuthManager.shared.binding(instanceId: id)
-        // No conversation (quick tests, title generation): stable for this
-        // provider's requests, never shared with a different provider instance.
-        let fallbackConversationID = UUID().uuidString
+        let context = requestContext ?? WorkBuddyGlobalChatRequestContext(preservesRequestIDAcrossCalls: false)
         let provider = OpenAIProvider(apiKey: "", model: model,
                                       customBaseURL: WorkBuddyGlobalAPI.origin + "/v2", appendV1Suffix: false)
         provider.usesWorkBuddyGlobalChat = true
         provider.authorizedRequestHeaders = { url in
             guard WorkBuddyGlobalAPI.isChatURL(url) else { throw WorkBuddyGlobalError.untrustedEndpoint }
             guard let binding else { throw WorkBuddyGlobalError.signInRequired }
-            var headers = try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
-            // Resolve after refresh, on every send: draft -> persisted session
-            // promotion is observed. This hook survives the auth header reset.
-            headers["X-Conversation-ID"] = WorkBuddyGlobalAPI.conversationHeaderValue(
-                resolveConversationID(), fallback: fallbackConversationID)
-            return headers
+            return try await context.authorizedHeaders(resolveConversationID: resolveConversationID) {
+                try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
+            }
         }
         return provider
     }

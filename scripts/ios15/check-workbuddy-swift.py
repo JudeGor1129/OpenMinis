@@ -20,6 +20,15 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
 args = parser.parse_args()
 subprocess.run([sys.executable, str(ROOT/'scripts/ios15/check-workbuddy-checkin-ui.py')], check=True)
+# The normal CI entry must execute the complete OpenAI/Global wire fixture, not
+# only the parser/presenter package below. Preserve optional-host skip semantics
+# and propagate strict missing-toolchain / compile / test failures unchanged.
+wire_command = [sys.executable, str(ROOT/'scripts/ios15/check-workbuddy-wire.py')]
+if args.require_swift:
+    wire_command.append('--require-swift')
+wire_result = subprocess.run(wire_command, cwd=ROOT)
+if wire_result.returncode:
+    raise SystemExit(wire_result.returncode if wire_result.returncode > 0 else 1)
 if not shutil.which('swiftc') or not shutil.which('xcrun'):
     print('UNAVAILABLE: macOS Swift/Xcode is needed for production WorkBuddy XCTest execution (including the check-in presenter) and iOS 15 type-checking. Portable source checks do not execute Swift.')
     raise SystemExit(2 if args.require_swift else 0)

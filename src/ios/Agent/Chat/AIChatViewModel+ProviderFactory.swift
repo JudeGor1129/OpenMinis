@@ -40,7 +40,8 @@ extension AIChatViewModel {
         let box = openCodeSessionBox
         let provider = await Self.makeAgentProvider(
             for: entry,
-            resolveSessionId: { box.value }
+            resolveSessionId: { box.value },
+            requestContext: workBuddyGlobalChatRequestContext
         )
         applyPendingThoughtSignatures(to: provider)
         return provider
@@ -81,7 +82,8 @@ extension AIChatViewModel {
     /// is resolved per request rather than captured at construction.
     static func makeAgentProvider(
         for entry: ModelEntry,
-        resolveSessionId: @escaping @Sendable () -> String?
+        resolveSessionId: @escaping @Sendable () -> String?,
+        requestContext: WorkBuddyGlobalChatRequestContext? = nil
     ) async -> AgentProvider {
         let store = ProviderConfigStore.shared
         guard let instance = store.instance(for: entry.providerInstanceId) else {
@@ -124,7 +126,8 @@ extension AIChatViewModel {
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyProvider(instance: instance, model: entry.model)))
         case .workBuddyGlobal:
             return OpenAIAgentProvider(provider: wrap(LLMProviderFactory.makeWorkBuddyGlobalProvider(
-                instance: instance, model: entry.model, resolveConversationID: resolveSessionId)))
+                instance: instance, model: entry.model, resolveConversationID: resolveSessionId,
+                requestContext: requestContext)))
         case .githubCopilot:
             // [T-copilot-no-chat-warning] No warning in the chat.
             //

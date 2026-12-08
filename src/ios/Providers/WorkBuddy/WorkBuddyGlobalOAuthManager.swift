@@ -99,6 +99,16 @@ enum WorkBuddyGlobalAPI {
         return result
     }
 
+    static func chatCompletionBodyAddingInitialSystem(_ body: [String: Any]) -> [String: Any] {
+        guard let messages = body["messages"] as? [[String: Any]],
+              messages.first?["role"] as? String != "system" else { return body }
+        var result = body
+        // This is a neutral protocol fallback, not a copy or reconstruction of
+        // any user/system prompt. Existing history is retained in its original order.
+        result["messages"] = [["role": "system", "content": "You are an AI assistant."]] + messages
+        return result
+    }
+
     static func conversationHeaderValue(_ candidate: String?, fallback: String) -> String {
         guard let candidate, !candidate.isEmpty, candidate.utf8.count <= 128,
               candidate.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }) else { return fallback }
@@ -332,6 +342,63 @@ enum WorkBuddyGlobalAPI {
         guard let text = value as? String, !text.isEmpty, text.utf8.count <= limit,
               text.range(of: "\\A[A-Za-z0-9._~-]+\\z", options: .regularExpression) != nil else { return nil }
         return text
+    }
+}
+
+/// Request identifiers scoped to one chat VM. The agent loop calls
+/// `beginUserTurn()` only for a fresh user turn; provider rebuilds and tool
+/// continuations share its request ID, while each outbound model call gets a
+/// distinct message ID. A live persisted session ID always supersedes the
+/// stable per-context fallback conversation ID (including draft promotion).
+final class WorkBuddyGlobalChatRequestContext: @unchecked Sendable {
+    private let lock = NSLock()
+    private let fallbackConversationID = UUID().uuidString
+    private let preservesRequestIDAcrossCalls: Bool
+    private var activeRequestID: String?
+
+    init(preservesRequestIDAcrossCalls: Bool = true) {
+        self.preservesRequestIDAcrossCalls = preservesRequestIDAcrossCalls
+    }
+
+    func beginUserTurn() {
+        lock.lock()
+        activeRequestID = UUID().uuidString
+        lock.unlock()
+    }
+
+    /// Snapshot turn/message identity before refresh can suspend. Resolve the
+    /// conversation afterward so draft promotion during refresh is still observed.
+    func authorizedHeaders(
+        resolveConversationID: @Sendable () -> String?,
+        accountHeaders: @Sendable () async throws -> [String: String]
+    ) async throws -> [String: String] {
+        let identifiers = headers(conversationID: nil)
+        var result = try await accountHeaders()
+        try Task.checkCancellation()
+        result.merge(identifiers) { _, identity in identity }
+        result["X-Conversation-ID"] = WorkBuddyGlobalAPI.conversationHeaderValue(
+            resolveConversationID(), fallback: fallbackConversationID)
+        return result
+    }
+
+    func headers(conversationID: String?) -> [String: String] {
+        lock.lock()
+        let requestID: String
+        if preservesRequestIDAcrossCalls {
+            if activeRequestID == nil { activeRequestID = UUID().uuidString }
+            requestID = activeRequestID!
+        } else {
+            // Standalone providers without an agent turn carrier get a fresh ID
+            // for each independent call; only the fallback conversation stays stable.
+            requestID = UUID().uuidString
+        }
+        lock.unlock()
+        return [
+            "X-Conversation-ID": WorkBuddyGlobalAPI.conversationHeaderValue(
+                conversationID, fallback: fallbackConversationID),
+            "X-Conversation-Request-ID": requestID,
+            "X-Conversation-Message-ID": UUID().uuidString,
+        ]
     }
 }
 

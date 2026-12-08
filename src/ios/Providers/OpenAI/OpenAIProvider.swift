@@ -169,7 +169,9 @@ final class OpenAIProvider: LLMProvider {
     }
 
     private func chatWireBody(_ body: [String: Any], request: URLRequest) -> [String: Any] {
-        isWorkBuddyGlobalChat(request) ? WorkBuddyGlobalAPI.chatCompletionBody(body) : body
+        guard isWorkBuddyGlobalChat(request) else { return body }
+        return WorkBuddyGlobalAPI.chatCompletionBodyAddingInitialSystem(
+            WorkBuddyGlobalAPI.chatCompletionBody(body))
     }
 
     private func workBuddyGlobalBadRequest(_ bytes: URLSession.AsyncBytes, session: URLSession) async throws -> LLMError {
@@ -1018,11 +1020,12 @@ final class OpenAIProvider: LLMProvider {
 
     // MARK: - Streaming for Agent (tool use)
 
-    /// Build and execute a streaming request, returning raw SSE lines for the agent provider to parse.
-    func streamRaw(
+    /// Prepare the exact agent request without starting a transport. Kept internal
+    /// so the offline fixture executes the same builder used by streamRaw below.
+    func makeStreamRawRequest(
         body: [String: Any],
         isResponsesAPI: Bool
-    ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+    ) async throws -> URLRequest {
         let url: URL
         var request: URLRequest
 
@@ -1143,6 +1146,15 @@ final class OpenAIProvider: LLMProvider {
         }
         #endif
 
+        return request
+    }
+
+    /// Build and execute a streaming request, returning raw SSE lines for the agent provider to parse.
+    func streamRaw(
+        body: [String: Any],
+        isResponsesAPI: Bool
+    ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+        let request = try await makeStreamRawRequest(body: body, isResponsesAPI: isResponsesAPI)
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the
         // one the 22:11 stall happened on.
@@ -1231,7 +1243,7 @@ final class OpenAIProvider: LLMProvider {
         }
     }
 
-    private func buildChatCompletionsRequest(
+    func buildChatCompletionsRequest(
         systemPrompt: String?,
         messages: [[String: Any]],
         tools: [[String: Any]]?,

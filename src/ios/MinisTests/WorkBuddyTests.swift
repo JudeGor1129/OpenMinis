@@ -1285,4 +1285,50 @@ final class WorkBuddyTests: XCTestCase {
             XCTAssertFalse(refreshed.canClaim)
         }
     }
+
+    func testGlobalChatInitialSystemIsAddedOnlyWhenMissing() {
+        let originalMessages: [[String: String]] = [
+            ["role": "user", "content": "fixture-user"],
+            ["role": "assistant", "content": "fixture-assistant"],
+        ]
+        let body: [String: Any] = ["model": "fixture-model", "messages": originalMessages]
+        let prepared = WorkBuddyGlobalAPI.chatCompletionBodyAddingInitialSystem(body)
+        let messages = prepared["messages"] as? [[String: Any]]
+        XCTAssertEqual(messages?.count, 3)
+        XCTAssertEqual(messages?.first?["role"] as? String, "system")
+        XCTAssertEqual(messages?.first?["content"] as? String, "You are an AI assistant.")
+        XCTAssertEqual(messages?[1]["role"] as? String, "user")
+        XCTAssertEqual(messages?[1]["content"] as? String, "fixture-user")
+        XCTAssertEqual(messages?[2]["role"] as? String, "assistant")
+        XCTAssertEqual(messages?[2]["content"] as? String, "fixture-assistant")
+
+        let existingSystem: [[String: String]] = [
+            ["role": "system", "content": "fixture-existing-system"],
+            ["role": "user", "content": "fixture-user"],
+        ]
+        let preserved = WorkBuddyGlobalAPI.chatCompletionBodyAddingInitialSystem(["messages": existingSystem])
+        let preservedMessages = preserved["messages"] as? [[String: String]]
+        XCTAssertEqual(preservedMessages, existingSystem)
+    }
+
+    func testGlobalChatRequestContextSeparatesConversationTurnAndCallIDs() {
+        let context = WorkBuddyGlobalChatRequestContext()
+        context.beginUserTurn()
+        let first = context.headers(conversationID: nil)
+        let continuation = context.headers(conversationID: nil)
+        XCTAssertEqual(first["X-Conversation-ID"], continuation["X-Conversation-ID"])
+        XCTAssertEqual(first["X-Conversation-Request-ID"], continuation["X-Conversation-Request-ID"])
+        XCTAssertNotEqual(first["X-Conversation-Message-ID"], continuation["X-Conversation-Message-ID"])
+
+        let promoted = context.headers(conversationID: "persisted-session")
+        XCTAssertEqual(promoted["X-Conversation-ID"], "persisted-session")
+        XCTAssertEqual(promoted["X-Conversation-Request-ID"], first["X-Conversation-Request-ID"])
+        XCTAssertNotEqual(promoted["X-Conversation-Message-ID"], continuation["X-Conversation-Message-ID"])
+
+        context.beginUserTurn()
+        let nextTurn = context.headers(conversationID: "persisted-session")
+        XCTAssertEqual(nextTurn["X-Conversation-ID"], "persisted-session")
+        XCTAssertNotEqual(nextTurn["X-Conversation-Request-ID"], first["X-Conversation-Request-ID"])
+        XCTAssertNotEqual(nextTurn["X-Conversation-Message-ID"], promoted["X-Conversation-Message-ID"])
+    }
 }

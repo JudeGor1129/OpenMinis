@@ -2638,6 +2638,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// conversation.
     let openCodeSessionBox = OpenCodeSessionBox()
 
+    /// Request identity shared by global WorkBuddy providers built during this
+    /// chat turn (including model failover and tool-call continuations).
+    let workBuddyGlobalChatRequestContext = WorkBuddyGlobalChatRequestContext()
+
     /// The draft ID assigned by the parent view (e.g. "__new__<UUID>").
     /// Included in `.sessionDidCreate` notification so the parent can correlate.
     var draftId: String?
@@ -5374,6 +5378,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         }
 
         let queueMsg = AgentMessage(role: .user, parts: qCombinedParts)
+        workBuddyGlobalChatRequestContext.beginUserTurn()
         let queueIdx = agentHistory.count
         agentHistory.append(queueMsg)
         if let pid = await persistAgentMessage(queueMsg, snapshots: [:], pastedParts: qPastedParts), queueIdx < agentHistory.count {
@@ -5932,6 +5937,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     private func runAgentLoopCore(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+        // A nil resume anchor is a new user/orphan-tail turn. Re-entered tool
+        // continuations and retries resume into an existing assistant carrier,
+        // keeping one request ID across that turn and any provider failover.
+        if existingMsgIdx == nil { workBuddyGlobalChatRequestContext.beginUserTurn() }
         let exposure = computeUserAskExposure()
         userAskExposedThisRun = exposure.exposed
         userAskDeferredThisRun = exposure.deferred
@@ -6393,6 +6402,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // Written as its own message rather than folded into the
                 // preceding one, so it keeps its own row, timestamp and cell.
                 let steerMsg = AgentMessage(role: .user, parts: [.text(note)])
+                workBuddyGlobalChatRequestContext.beginUserTurn()
                 let steerIdx = agentHistory.count
                 agentHistory.append(steerMsg)
                 let uiMsg = ChatMessage(role: .user, content: note)
