@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kind": "aojit-run16-selected-sources-recovery",
+  "original_lock_sha256": "9f058e0f7eae10800c9d298fcff380ca64d42083bc1bec2d0a6560a35b46e71a",
+  "repository": "JudeGor1129/OpenMinis",
+  "tag": "aojit-run16-recovery-20261212",
+  "asset": "aojit-run16-selected25-recovery-20261212.zip",
+  "archive_bytes": 60916225,
+  "archive_sha256": "e35c74c270e079e2cddf8e92f6a98214844baadb0010a5cf3dda9669bdc0708d",
+  "release_id": 479484393,
+  "asset_id": 870163641,
+  "source_commit": "5e4a4a04c5d43ffbddb9482ac85b907c7d72dee9"
+}

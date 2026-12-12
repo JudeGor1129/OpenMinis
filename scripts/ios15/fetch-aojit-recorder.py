@@ -79,9 +79,17 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--output', type=Path)
     mode.add_argument('--check-metadata', action='store_true')
+    parser.add_argument('--recovery', action='store_true',
+                        help='explicit independent selected25 recovery release (not the original ZIP)')
     cli = parser.parse_args()
     try:
-        main(cli.output)
+        if cli.recovery:
+            import sys
+            sys.path.insert(0, str(ROOT / 'deps/aot/tools'))
+            from fetch_recovery import fetch_recovery
+            fetch_recovery(cli.output)
+        else:
+            main(cli.output)
     except HTTPError as exc:
         raise SystemExit(f'ERROR: HTTP {exc.code} fetching recorder artifact; check expiry and recorder Actions: read permission') from None
     except ValueError as exc:

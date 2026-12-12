@@ -76,6 +76,8 @@ jobs:
           python3 scripts/ios15/check-runtime-jit-core.py 2>&1 | tee ci-logs/runtime-jit-core.txt
           python3 scripts/ios15/check-runtime-jit-build.py 2>&1 | tee ci-logs/runtime-jit-build.txt
           python3 scripts/ios15/check-runtime-jit-app.py --require-swift 2>&1 | tee ci-logs/runtime-jit-app.txt
+          python3 -B scripts/ios15/check-aojit-recovery.py 2>&1 | tee ci-logs/aojit-recovery-import.txt
+          python3 -B scripts/ios15/check-aojit-recovery-fetch.py 2>&1 | tee ci-logs/aojit-recovery-fetch.txt
           python3 scripts/ios15/check-rea-ish-compat.py 2>&1 | tee ci-logs/rea-ish-compat-contract.txt
           python3 scripts/ios15/check-re-tools-status.py --require-swift 2>&1 | tee ci-logs/re-tools-status-contract.txt
           bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
@@ -138,17 +140,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch and verify locked AOJIT recorder images
+      - name: Fetch and verify locked AOJIT selected-source recovery
         if: ${{ env.AOJIT_OFF != 'true' && env.AOJIT_OFF != '1' }}
         shell: bash
-        env:
-          AOJIT_ARTIFACT_TOKEN: ${{ secrets.AOJIT_ARTIFACT_TOKEN }}
         run: |
           set -euo pipefail
-          zip="$RUNNER_TEMP/aojit-images-1.15-run16.zip"
+          # Explicit recovery format: original lock and importer remain unchanged.
+          zip="$RUNNER_TEMP/aojit-run16-selected25-recovery-20261212.zip"
           trap 'rm -f "$zip"' EXIT
-          python3 scripts/ios15/fetch-aojit-recorder.py --output "$zip"
-          PYTHONDONTWRITEBYTECODE=1 python3 deps/aot/tools/import_recorder.py "$zip"
+          python3 scripts/ios15/fetch-aojit-recorder.py --recovery --output "$zip"
+          PYTHONDONTWRITEBYTECODE=1 python3 deps/aot/tools/import_recovery.py "$zip"
       - name: Select Xcode for full app diagnostics
         shell: bash
         run: |
