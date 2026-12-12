@@ -28,6 +28,11 @@ on:
         description: 'Exact 40-character OpenMinis/ish-arm64 commit required for a full build'
         type: string
         required: false
+      experimental_runtime_jit:
+        description: 'Experimental runtime emitter capability (default OFF; permission still required)'
+        type: boolean
+        default: false
+        required: false
       aojit_off:
         description: 'Development-only compile check; omit all AOJIT images (not a final release)'
         type: boolean
@@ -53,6 +58,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Runtime JIT preservation checks compare against the immutable base commit.
+          fetch-depth: 0
       - name: Type-check navigation fallback for iOS 15
         shell: bash
         run: |
@@ -66,6 +73,9 @@ jobs:
           python3 scripts/ios15/check-protocol-lifetime.py --require-swift --thread-sanitizer --require-tracked 2>&1 | tee ci-logs/protocol-lifetime.txt
           python3 scripts/ios15/check-ish-getcpu.py 2>&1 | tee ci-logs/ish-getcpu-contract.txt
           python3 scripts/ios15/check-ish-procfs.py 2>&1 | tee ci-logs/ish-procfs-contract.txt
+          python3 scripts/ios15/check-runtime-jit-core.py 2>&1 | tee ci-logs/runtime-jit-core.txt
+          python3 scripts/ios15/check-runtime-jit-build.py 2>&1 | tee ci-logs/runtime-jit-build.txt
+          python3 scripts/ios15/check-runtime-jit-app.py --require-swift 2>&1 | tee ci-logs/runtime-jit-app.txt
           python3 scripts/ios15/check-rea-ish-compat.py 2>&1 | tee ci-logs/rea-ish-compat-contract.txt
           python3 scripts/ios15/check-re-tools-status.py --require-swift 2>&1 | tee ci-logs/re-tools-status-contract.txt
           bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
@@ -122,6 +132,7 @@ jobs:
       # Match #418, deps/build_ish.sh, the getcpu overlay, and the AOJIT image lock.
       ISH_COMMIT: ${{ github.event_name == 'push' && '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
+      MINIS_EXPERIMENTAL_RUNTIME_JIT: ${{ github.event_name == 'workflow_dispatch' && inputs.experimental_runtime_jit && '1' || '0' }}
       IOS_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +189,7 @@ jobs:
           [[ "$(git -C deps/ish rev-parse HEAD)" == "$expected_commit" ]]
           git -C deps/ish submodule update --init --recursive
           git -C deps/ish rev-parse HEAD | tee ci-logs/ish-commit.txt
+          python3 scripts/ios15/check-runtime-jit-core.py --ish-source deps/ish 2>&1 | tee ci-logs/runtime-jit-pinned.txt
       - name: Install native build requirements
         shell: bash
         run: |

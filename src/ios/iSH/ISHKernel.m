@@ -11,6 +11,13 @@
 int jit_control(const char *cmd, size_t len);
 size_t jit_describe(char *buf, size_t size);
 static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
+// Additive, hash-locked iSH API present in both build modes. AOT-only never maps.
+#include "ish/asbestos/guest-arm64/minis_runtime_jit.h"
+#include "MinisRuntimeJITPermission.h"
+#include <TargetConditionals.h>
+#include <dlfcn.h>
+static NSString *const RuntimeJITRequestedDefaultsKey = @"runtimeJITRequested";
+static BOOL runtimeJITLaunchRequested = NO; // published by dispatch_once
 // [GH#175] For sizeof(sockaddr_un.sun_path) — the Darwin HOST limit that
 // iSH's unchecked sprintf in fs/sock.c writes into. Safe to include here:
 // this file does not pull in ish/fs/sock.h, so there is no clash with iSH's
@@ -783,6 +790,61 @@ static void handle_process_exit(struct task *task, int code) {
     return text;
 }
 
+#pragma mark - Runtime JIT experiment (next launch only)
+
++ (void)prepareRuntimeJITForLaunch {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Unset means NO. Do not register YES or reuse the AOJIT key.
+        runtimeJITLaunchRequested = [NSUserDefaults.standardUserDefaults
+                                     boolForKey:RuntimeJITRequestedDefaultsKey];
+    });
+}
+
++ (BOOL)isRuntimeJITRequested {
+    return [NSUserDefaults.standardUserDefaults boolForKey:RuntimeJITRequestedDefaultsKey];
+}
+
++ (void)setRuntimeJITRequested:(BOOL)requested {
+    // Freeze before writing even if this method is reached before the App entry.
+    [self prepareRuntimeJITForLaunch];
+    [NSUserDefaults.standardUserDefaults setBool:requested forKey:RuntimeJITRequestedDefaultsKey];
+}
+
++ (void)configureRuntimeJITForBoot {
+    [self prepareRuntimeJITForLaunch];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        struct minis_jit_status status = {0};
+        minis_jit_get_status(&status);
+        BOOL permitted = NO;
+#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
+        if (status.version == 1 && status.compiled == 1 && runtimeJITLaunchRequested) {
+            MinisCSOpsStatusFunction query = (MinisCSOpsStatusFunction)dlsym(RTLD_DEFAULT, "csops");
+            permitted = MinisRuntimeJITMayMap(query, getpid());
+        }
+#endif
+        // Read-only preflight: never grants permission, attaches a debugger or
+        // maps executable memory. The core independently gates actual mapping.
+        int rc = minis_jit_configure(runtimeJITLaunchRequested ? 1 : 0, permitted ? 1 : 0);
+        NSLog(@"ISHKernel: [RuntimeJIT] startup request=%d permitted=%d configure=%d",
+              (int)runtimeJITLaunchRequested, (int)permitted, rc);
+    });
+}
+
++ (NSDictionary<NSString *, NSNumber *> *)runtimeJITStatus {
+    [self prepareRuntimeJITForLaunch];
+    struct minis_jit_status status = {0};
+    minis_jit_get_status(&status);
+    // Snapshot only. No singleton, guest process, jit_describe or capability probe.
+    return @{@"version": @(status.version), @"compiled": @(status.compiled),
+             @"requested": @(status.requested), @"permitted": @(status.permitted),
+             @"initialized": @(status.initialized), @"state": @(status.state),
+             @"generatedSegments": @(status.generated_segments), @"codeBytes": @(status.code_bytes),
+             @"launchRequested": @(runtimeJITLaunchRequested),
+             @"nextRequested": @([self isRuntimeJITRequested])};
+}
+
 + (ISHKernel *)shared {
     static ISHKernel *instance = nil;
     static dispatch_once_t onceToken;
@@ -933,6 +995,8 @@ static void handle_process_exit(struct task *task, int code) {
         NSLog(@"ISHKernel: realpath(_dataPath) failed (errno=%d), bind-mount cycle guard disabled", errno);
     }
 
+    // Configure runtime permission BEFORE the first guest; separate from AOJIT.
+    [ISHKernel configureRuntimeJITForBoot];
     // Apply the persisted setting before any guest process (unset = on).
     [ISHKernel applyAOJIT];
 

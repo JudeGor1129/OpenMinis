@@ -129,6 +129,8 @@ struct MinisApp: App {
         //
         // `install` is idempotent, so the later onAppLaunch() call is a no-op.
         CrashSignalHandler.install()
+        // Freeze only the next-launch preference; no JIT initialization or mapping.
+        ISHKernel.prepareRuntimeJITForLaunch()
         // Hide native List/Form row hairlines app-wide. Explicit semantic
         // separators (such as message content) remain controlled by their views.
         UITableView.appearance().separatorStyle = .none

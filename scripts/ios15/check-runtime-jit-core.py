@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Compile real core gate/allocator with fake maps; verify exact pinned overlay separately."""
+import argparse, hashlib, importlib.util, os, shutil, subprocess, tempfile
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+ASSETS = ROOT / 'deps/ish-patches/runtime-jit'
+spec = importlib.util.spec_from_file_location('runtime_overlay', ROOT / 'deps/ish-patches/apply-runtime-jit.py')
+OV = importlib.util.module_from_spec(spec); spec.loader.exec_module(OV)
+
+def run(args, **kw):
+    return subprocess.run(list(map(str,args)), check=True, timeout=90, **kw)
+
+def host_tests():
+    compilers = [shutil.which(c) for c in ('gcc','clang')]
+    assert all(compilers), 'GCC/Clang required for core fixtures'
+    gate = ROOT / 'scripts/ios15/tests/runtime_jit_gate.c'
+    with tempfile.TemporaryDirectory(prefix='minis-jit-core-') as tmp:
+        tmp = Path(tmp)
+        for ci,cc in enumerate(compilers):
+            for compiled in (0,1):
+                out = tmp / ('gate-%d-%d' % (ci,compiled))
+                args = [cc,'-std=c11','-Wall','-Wextra','-Werror','-O2','-pthread','-I'+str(ASSETS)]
+                if not compiled: args += ['-DISH_JIT_NO_EMIT=1']
+                run(args+[gate,'-o',out])
+                for mode in ('default','denied','env-off','env-zero','aot','failed','ready','race'):
+                    run([out,mode])
+        # Compile deliberate gate violations; each must be rejected by a live assertion.
+        support=(ASSETS/'minis_runtime_jit.inc').read_text()
+        mutants=[('    if (minis_jit_status.initialized) {\n        result = -2;',
+                  '    if (0) {\n        result = -2;','ready'),
+                 ('    if (minis_jit_status.initialized) {\n        pthread_mutex_unlock(&minis_jit_lock);',
+                  '    if (0) {\n        pthread_mutex_unlock(&minis_jit_lock);','ready'),
+                 ('!minis_jit_status.requested)','0)','default'),
+                 ('!minis_jit_status.permitted)','0)','denied'),
+                 ('state == MINIS_JIT_STARTING) {','state != MINIS_JIT_READY) {','default')]
+        for i,(old,new,scenario) in enumerate(mutants):
+            assert support.count(old)==1, 'non-unique mutation anchor '+str(i)
+            altered=tmp/('mutant'+str(i)); altered.mkdir()
+            shutil.copyfile(ASSETS/'minis_runtime_jit.h',altered/'minis_runtime_jit.h')
+            (altered/'minis_runtime_jit.inc').write_text(support.replace(old,new,1))
+            out=altered/'test'
+            run([compilers[0],'-std=c11','-O2','-Wall','-Wextra','-Werror','-pthread','-I'+str(altered),gate,'-o',out])
+            bad=subprocess.run([out,scenario],capture_output=True,timeout=15)
+            assert bad.returncode!=0 and b'Assertion' in bad.stderr+b' '+bad.stdout, 'survived mutation '+str(i)
+        print('PASS: '+str(len(mutants))+' compiled gate mutations rejected by runtime assertions')
+        alloc = tmp/'allocator.c'
+        alloc.write_text('''#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+#include <assert.h>
+#include <pthread.h>
+#define REGION_SIZE 4096u
+static uint8_t storage[REGION_SIZE];
+static uint8_t *region;
+static _Atomic size_t region_used;
+''' + OV.ALLOCATOR + '''
+static void *worker(void *unused) { (void)unused; for (int i=0;i<1000;i++) region_alloc(17); return NULL; }
+int main(void) {
+ assert(region_alloc(1)==NULL); region=storage;
+ assert(region_alloc(SIZE_MAX)==NULL); assert(region_alloc(SIZE_MAX-15)==NULL);
+ assert(atomic_load(&region_used)==0);
+ assert(region_alloc(1)==storage); assert(atomic_load(&region_used)==16);
+ assert(region_alloc(REGION_SIZE)==NULL); assert(atomic_load(&region_used)==16);
+ pthread_t threads[4]; for(int i=0;i<4;i++) assert(pthread_create(&threads[i],0,worker,0)==0);
+ for(int i=0;i<4;i++) assert(pthread_join(threads[i],0)==0);
+ size_t used=atomic_load(&region_used); assert(used<=REGION_SIZE && used>REGION_SIZE-32);
+ for(int i=0;i<100000;i++) assert(region_alloc(REGION_SIZE)==NULL);
+ assert(atomic_load(&region_used)==used); assert(region_alloc(SIZE_MAX)==NULL);
+ assert(atomic_load(&region_used)==used); return 0;
+}
+''')
+        for cc in compilers:
+            out=tmp/'allocator'; run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-pthread',alloc,'-o',out]); run([out])
+    print('PASS: 32 exact production gate scenarios + GCC/Clang bounded allocator; native maps/execution mocked')
+
+
+def overlay_tests(source):
+    source = source.resolve(strict=True)
+    assert OV.GET.git(source,'rev-parse','HEAD').decode().strip()==OV.PIN
+    # Use a detached temporary clone; never write the research/stable source.
+    with tempfile.TemporaryDirectory(prefix='minis-jit-overlay-') as tmp:
+        root=Path(tmp)/'ish'
+        run(['git','clone','-q','--shared','--no-checkout',source,root])
+        run(['git','-C',root,'checkout','-q','--detach',OV.PIN])
+        before=(root/OV.JIT).read_bytes(); assert OV.GET.sha(before)==OV.JIT_SHA
+        patched=OV.derive_jit(before)
+        assert 'minis_jit_start_region' in patched.decode()
+        # Verify the real initializer, with only platform mapping/stub emission mocked.
+        body=patched.decode().split('static void jit_init(void) {',1)[1].split('\n}\n',1)[0]
+        initializer='static void jit_init(void) {'+body+'\n}\n'
+        template=(ROOT/'scripts/ios15/tests/runtime_jit_init.c.in').read_text()
+        c=Path(tmp)/'init.c'; c.write_text(template.replace('@@INIT@@',initializer))
+        for cc in ('gcc','clang'):
+            for compiled in (0,1):
+                out=Path(tmp)/('init-'+cc+str(compiled))
+                cmd=[cc,'-std=c11','-Wall','-Wextra','-Werror','-O2','-pthread','-I'+str(ASSETS)]
+                if not compiled: cmd+=['-DISH_JIT_NO_EMIT=1']
+                run(cmd+[c,'-o',out])
+                for mode in ('default','denied','environment','aot-only','fail','no-images-fail','ready'):
+                    run([out,mode])
+        pre=OV.apply(root,preflight=True); assert pre['changed_files']==0 and pre['pending_files']>0
+        assert (root/OV.JIT).read_bytes()==before
+        # Preserve the real legacy staged call chain on the first application.
+        OV.PROC.apply(root,stage='getcpu'); OV.PROC.apply(root,stage='procfs'); OV.PROC.apply(root,check=True)
+        first=OV.apply(root); assert first['changed_files']==3
+        assert OV.apply(root)['changed_files']==0
+        assert OV.apply(root,check=True)['changed_files']==0
+        assert (root/OV.JIT).read_bytes()==patched
+        records={r['path']:r['sha256'] for r in first['verified_files']}
+        for rel, digest in records.items(): assert OV.GET.sha((root/rel).read_bytes())==digest
+        # A single byte of drift in each target must reject before ANY write.
+        for rel in records:
+            p=root/rel; data=p.read_bytes(); p.write_bytes(data+b'\n/* drift */\n')
+            snapshot={r:(root/r).read_bytes() for r in records}
+            try: OV.apply(root)
+            except ValueError: pass
+            else: raise AssertionError('drift accepted: '+rel)
+            assert all((root/r).read_bytes()==v for r,v in snapshot.items())
+            p.write_bytes(data)
+        # Interrupted application: missing support asset can be completed without losing patches.
+        h=root/'asbestos/guest-arm64/minis_runtime_jit.h'; data=h.read_bytes(); h.unlink()
+        try: OV.apply(root,check=True)
+        except ValueError: pass
+        else: raise AssertionError('missing support accepted')
+        assert OV.apply(root)['changed_files']==1 and h.read_bytes()==data
+        h.unlink(); h.symlink_to(root/'asbestos/guest-arm64/jit.h')
+        try: OV.apply(root)
+        except ValueError: pass
+        else: raise AssertionError('symlink accepted')
+        h.unlink(); h.write_bytes(data)
+        # Unrelated dirty source, staged edits and mismatched HEAD all fail.
+        other=root/'README.md'; saved=other.read_bytes(); other.write_bytes(saved+b'\n')
+        try: OV.apply(root)
+        except ValueError: pass
+        else: raise AssertionError('unrelated drift accepted')
+        other.write_bytes(saved)
+        run(['git','-C',root,'add',OV.JIT])
+        try: OV.apply(root)
+        except ValueError: pass
+        else: raise AssertionError('staged edit accepted')
+        run(['git','-C',root,'reset','-q','HEAD',OV.JIT])
+        try: OV.apply(root,pin='0'*40)
+        except ValueError: pass
+        else: raise AssertionError('wrong pin accepted')
+        # Initial preflight refuses a bad support file before changing the base JIT.
+        (root/OV.JIT).write_bytes(before); h.write_bytes(b'wrong')
+        try: OV.apply(root)
+        except ValueError: pass
+        else: raise AssertionError('foreign support accepted')
+        assert (root/OV.JIT).read_bytes()==before
+        print('PASS: exact pinned overlay, re-entry, interrupted apply, '+str(len(records))+' drift targets, symlink/staged/unrelated/pin negatives')
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--ish-source',type=Path); args=p.parse_args()
+    host_tests()
+    if args.ish_source: overlay_tests(args.ish_source)
+    else: print('NOT RUN: exact upstream overlay test (pass --ish-source)')

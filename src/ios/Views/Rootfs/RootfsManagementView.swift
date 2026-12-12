@@ -70,6 +70,7 @@ struct RootfsManagementView: View {
                     }
                 }
 
+                RuntimeJITSettingsSection()
                 AOJITSettingsSection()
                 MirrorsSectionView()
                 MinisEnvironmentPresetsSection()

@@ -1,6 +1,27 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Runtime JIT on next launch" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"下次启动使用运行时 JIT"}}}},
+    "Runtime JIT changes require restarting Minis after tasks finish." : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"完成运行中的任务后，重新启动 Minis 才会应用此设置。"}}}},
+    "Current launch" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"本次启动状态"}}}},
+    "Runtime JIT status unavailable" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"无法确认运行时 JIT 状态"}}}},
+    "Runtime JIT is not included in this build" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"此构建未包含运行时 JIT 发码功能"}}}},
+    "Runtime JIT has not initialized" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 尚未初始化"}}}},
+    "Runtime JIT is off for this launch" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"本次启动未启用运行时 JIT"}}}},
+    "Runtime JIT permission was not confirmed at startup" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"Shell 启动时未确认 JIT 权限，继续使用原有执行路径"}}}},
+    "Runtime JIT is initializing" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 正在初始化"}}}},
+    "Runtime JIT initialization failed; fallback retained" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 初始化失败，保留原有执行路径"}}}},
+    "Runtime JIT is ready; execution is not verified" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 已就绪；尚不代表已实际执行动态代码"}}}},
+    "Runtime JIT is restricted by the launch environment" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"启动环境限制了运行时 JIT"}}}},
+    "Runtime JIT code cache is full" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 代码缓存已满"}}}},
+    "Runtime JIT preference saved; finish running tasks before restarting Minis." : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"设置已保存。请先完成运行中的任务，再重新启动 Minis。"}}}},
+    "Runtime JIT diagnostics" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT 诊断信息"}}}},
+    "Generated code segments: %llu" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"已生成代码段：%llu"}}}},
+    "Code region used: %llu bytes" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"代码区已使用：%llu 字节"}}}},
+    "These counters describe generated code, not executed code or physical memory." : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"计数只描述代码生成情况，不代表代码已执行，也不是物理内存占用。"}}}},
+    "Refresh Runtime JIT Status" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"刷新运行时 JIT 状态"}}}},
+    "Runtime JIT — Experimental" : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"运行时 JIT · 实验功能"}}}},
+    "Accelerates supported Shell code only. Off by default. Requires an experimental build and confirmed JIT permission before the first Shell starts. This version does not enable permission itself or assume TrollStore grants it. Unavailable JIT retains the existing AOJIT or interpreter path. Changes take effect on the next App launch; Minis will not restart running tasks." : {"localizations":{"zh-Hans":{"stringUnit":{"state":"translated","value":"仅加速支持的 Shell 代码，默认关闭。需要实验构建，并在首个 Shell 启动前确认 JIT 权限。此版不会自行开启权限，也不会假定 TrollStore 已授予权限。不可用时保留原有 AOJIT 或模拟执行路径。设置在下次启动 App 时生效，Minis 不会自动重启正在运行的任务。"}}}},
     "WorkBuddy AI returned an invalid response at %@." : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "WorkBuddy AI returned an invalid response at %@." } },

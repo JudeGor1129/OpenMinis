@@ -59,6 +59,16 @@ IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-15.0}"
 ISH_PIN="0fd17a135e78b7a0cf08a4f5831217bbb76ed22f"
 ISH_BUILD_JOBS="${ISH_BUILD_JOBS:-2}"
 [[ "$ISH_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid ISH_BUILD_JOBS' >&2; exit 1; }
+# Unset means production AOJIT; even an explicitly empty value is invalid.
+MINIS_EXPERIMENTAL_RUNTIME_JIT="${MINIS_EXPERIMENTAL_RUNTIME_JIT-0}"
+case "$MINIS_EXPERIMENTAL_RUNTIME_JIT" in
+    0|1) ;;
+    *) echo 'Invalid MINIS_EXPERIMENTAL_RUNTIME_JIT (expected 0 or 1)' >&2; exit 1 ;;
+esac
+RUNTIME_JIT_SUFFIX=""
+if [ "$MINIS_EXPERIMENTAL_RUNTIME_JIT" == "1" ]; then
+    RUNTIME_JIT_SUFFIX="-runtime-jit"
+fi
 
 # Colors for output
 RED='\033[0;31m'
@@ -163,26 +173,54 @@ clean_build() {
 }
 
 # ============================================================================
-# Select Platform
+# Select Platform / Output Mode
 # ============================================================================
-# Sets the per-platform variables every later step reads. Device and Simulator
-# get separate meson build directories so switching never reuses objects
-# compiled for the other platform.
+# Meson caches are isolated by SDK AND emitter mode. Common Xcode outputs are
+# republished on every build; quarantine the previous mode (including its other
+# SDK slice) instead of leaving stale emitting archives visible to a normal build.
+prepare_output_mode() {
+    local previous_mode=0 saved slice name
+    if [ -f "$OUTPUT_LIBS/.minis-runtime-jit-mode" ]; then
+        previous_mode="$(cat "$OUTPUT_LIBS/.minis-runtime-jit-mode")"
+        case "$previous_mode" in
+            0|1) ;;
+            *) log_error "Invalid iSH output mode marker; refusing stale libraries" ;;
+        esac
+    fi
+    if [ -d "$OUTPUT_LIBS" ] && [ "$previous_mode" != "$MINIS_EXPERIMENTAL_RUNTIME_JIT" ]; then
+        saved="$(mktemp -d "$SCRIPT_DIR/.ish-libs-mode-${previous_mode}.XXXXXX")"
+        # deps/libs may also contain unrelated native libraries: preserve them
+        # in place. Quarantine only the four iSH archives and their identities.
+        for slice in "" "/iphonesimulator"; do
+            mkdir -p "$saved/libs$slice"
+            for name in libish.a libish_emu.a libfakefs.a libish_aot.a .minis-build-id; do
+                if [ -e "$OUTPUT_LIBS$slice/$name" ]; then
+                    mv "$OUTPUT_LIBS$slice/$name" "$saved/libs$slice/$name"
+                fi
+            done
+        done
+        log_info "Previous iSH outputs preserved at $saved/libs"
+    fi
+    mkdir -p "$OUTPUT_LIBS"
+    printf '%s\n' "$MINIS_EXPERIMENTAL_RUNTIME_JIT" > "$OUTPUT_LIBS/.minis-runtime-jit-mode"
+}
+
 select_platform() {
     PLATFORM="$1"
     case "$PLATFORM" in
         iphoneos)
-            BUILD_DIR="$ISH_DIR/build-ios"
+            BUILD_DIR="$ISH_DIR/build-ios$RUNTIME_JIT_SUFFIX"
             PLATFORM_LIBS="$OUTPUT_LIBS"
             MIN_VERSION_FLAG="-miphoneos-version-min=$IOS_DEPLOYMENT_TARGET"
             ;;
         iphonesimulator)
-            BUILD_DIR="$ISH_DIR/build-ios-sim"
+            BUILD_DIR="$ISH_DIR/build-ios-sim$RUNTIME_JIT_SUFFIX"
             PLATFORM_LIBS="$OUTPUT_LIBS/iphonesimulator"
             MIN_VERSION_FLAG="-mios-simulator-version-min=$IOS_DEPLOYMENT_TARGET"
             ;;
         *) log_error "Unknown platform: $PLATFORM" ;;
     esac
+    ISH_BUILD_ID="$ISH_PIN/$PLATFORM/$ARCHS/$IOS_DEPLOYMENT_TARGET/$BUILD_TYPE/runtime-jit=$MINIS_EXPERIMENTAL_RUNTIME_JIT"
     CROSS_FILE="$BUILD_DIR/ios-cross.txt"
 }
 
@@ -233,12 +271,17 @@ build_ish() {
     cd "$ISH_DIR"
     actual_pin="$(git rev-parse HEAD)"
     [[ "$actual_pin" == "$ISH_PIN" ]] || log_error "iSH source mismatch: expected $ISH_PIN, found $actual_pin"
-    # Compose the two SHA-256-locked overlays without relaxing getcpu's
-    # standalone dirty-tree policy. Apply getcpu FIRST, then procfs; validate
-    # every combined target before writes, including Simulator/device re-entry.
-    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage getcpu
-    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage procfs
-    python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --check
+    # Validate ALL old/new target bytes before any stage writes.
+    python3 "$SCRIPT_DIR/ish-patches/apply-runtime-jit.py" "$ISH_DIR" --preflight
+    if ! grep -Fq '#include "minis_runtime_jit.inc"' "$ISH_DIR/asbestos/guest-arm64/jit.c"; then
+        # First application preserves the original staged getcpu/procfs contract.
+        # Re-entry with jit.c already patched is validated by the composer below.
+        python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage getcpu
+        python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage procfs
+        python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --check
+    fi
+    python3 "$SCRIPT_DIR/ish-patches/apply-runtime-jit.py" "$ISH_DIR"
+    python3 "$SCRIPT_DIR/ish-patches/apply-runtime-jit.py" "$ISH_DIR" --check
 
     # Configure meson build
     MESON_BUILDTYPE="release"
@@ -259,32 +302,51 @@ build_ish() {
     if [ ! -f "$BUILD_DIR/build.ninja" ]; then
         log_info "Configuring meson build..."
 
-        # [T-ios-aojit] -Djit=true -Djit_emit=false: the AOT-only runtime. It
-        # never maps executable memory (no JIT entitlement needed); it only
-        # installs translations from AOT images linked into the app
-        # (libish_aot.a). With no image, or with AOJIT switched off in the
-        # app (the default), blocks run on the gadget engine as before.
-        meson setup "$BUILD_DIR" \
-            --cross-file "$CROSS_FILE" \
-            --buildtype="$MESON_BUILDTYPE" \
-            -Db_ndebug="$MESON_NDEBUG" \
-            -Dlog="" \
-            -Dlog_handler=nslog \
-            -Dkernel=ish \
-            -Dengine=asbestos \
-            -Dguest_arch=arm64 \
-            -Djit=true \
-            -Djit_emit=false
+        if [ "$MINIS_EXPERIMENTAL_RUNTIME_JIT" == "1" ]; then
+            # Compile capability only; the runtime still needs request AND permission.
+            meson setup "$BUILD_DIR" \
+                --cross-file "$CROSS_FILE" \
+                --buildtype="$MESON_BUILDTYPE" \
+                -Db_ndebug="$MESON_NDEBUG" \
+                -Dlog="" \
+                -Dlog_handler=nslog \
+                -Dkernel=ish \
+                -Dengine=asbestos \
+                -Dguest_arch=arm64 \
+                -Djit=true \
+                -Djit_emit=true
+        else
+            # [T-ios-aojit] Keep the production AOJIT/gadget path non-emitting.
+            meson setup "$BUILD_DIR" \
+                --cross-file "$CROSS_FILE" \
+                --buildtype="$MESON_BUILDTYPE" \
+                -Db_ndebug="$MESON_NDEBUG" \
+                -Dlog="" \
+                -Dlog_handler=nslog \
+                -Dkernel=ish \
+                -Dengine=asbestos \
+                -Dguest_arch=arm64 \
+                -Djit=true \
+                -Djit_emit=false
+        fi
     else
-        # Reconfigure both options: an existing build-ios/ from before
-        # b_ndebug was introduced would otherwise keep asserts enabled.
+        # Reassert the emitter mode even when reusing a configured directory.
         log_info "Meson already configured, reconfiguring..."
-        meson configure "$BUILD_DIR" \
-            --buildtype="$MESON_BUILDTYPE" \
-            -Db_ndebug="$MESON_NDEBUG" \
-            -Djit=true \
-            -Djit_emit=false
+        if [ "$MINIS_EXPERIMENTAL_RUNTIME_JIT" == "1" ]; then
+            meson configure "$BUILD_DIR" \
+                --buildtype="$MESON_BUILDTYPE" \
+                -Db_ndebug="$MESON_NDEBUG" \
+                -Djit=true \
+                -Djit_emit=true
+        else
+            meson configure "$BUILD_DIR" \
+                --buildtype="$MESON_BUILDTYPE" \
+                -Db_ndebug="$MESON_NDEBUG" \
+                -Djit=true \
+                -Djit_emit=false
+        fi
     fi
+    printf '%s\n' "$ISH_BUILD_ID" > "$BUILD_DIR/.minis-build-id"
 
     # Build libraries
     log_info "Building with ninja..."
@@ -306,9 +368,14 @@ build_ish() {
 copy_libs() {
     log_info "Copying $PLATFORM libraries to $PLATFORM_LIBS..."
     mkdir -p "$PLATFORM_LIBS"
+    # Required even on Simulator re-entry when the umbrella already exists.
+    mkdir -p "$OUTPUT_INCLUDE/ish/asbestos/guest-arm64"
+    cp "$ISH_DIR/asbestos/guest-arm64/minis_runtime_jit.h" \
+        "$OUTPUT_INCLUDE/ish/asbestos/guest-arm64/"
     cp "$BUILD_DIR/libish.a" "$PLATFORM_LIBS/"
     cp "$BUILD_DIR/libish_emu.a" "$PLATFORM_LIBS/"
     cp "$BUILD_DIR/libfakefs.a" "$PLATFORM_LIBS/"
+    cp "$BUILD_DIR/.minis-build-id" "$PLATFORM_LIBS/.minis-build-id"
 }
 
 copy_outputs() {
@@ -502,6 +569,7 @@ main() {
 
     check_prerequisites
     init_submodules
+    prepare_output_mode
     for platform in $PLATFORMS; do
         select_platform "$platform"
         setup_cross_compile

@@ -46,6 +46,15 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// abi, each image (ok / rejected) and blocks / AOT hits per module.
 + (NSString *)aojitStatusReport;
 
+/// Experimental runtime emission is independent of AOJIT. Defaults OFF.
+/// Freeze the requested preference at App startup without initializing the JIT.
++ (void)prepareRuntimeJITForLaunch;
++ (BOOL)isRuntimeJITRequested;
+/// Persist for NEXT launch only. Does not configure or restart the engine.
++ (void)setRuntimeJITRequested:(BOOL)requested;
+/// Snapshot only: never boots the kernel, maps memory or runs a guest command.
++ (NSDictionary<NSString *, NSNumber *> *)runtimeJITStatus;
+
 /// Execute a command (starts interactive shell)
 /// @param command Command and arguments array, e.g. @[@"/bin/sh", @"-l"]
 /// @return 0 on success, negative error code on failure

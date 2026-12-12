@@ -1,0 +1,47 @@
+// Exact patched jit_init is substituted below. Apple mapping/emitter mocked.
+#define _POSIX_C_SOURCE 200809L
+#define TARGET_OS_OSX 0
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static _Atomic uint64_t st_segments;
+static _Atomic size_t region_used;
+static bool env_off(const char *name) { const char *s=getenv(name); return s&&(!strcmp(s,"0")||!strcmp(s,"off")); }
+#include "minis_runtime_jit.inc"
+static bool jit_on,link_off,loop_off,simd_on,pin_on,pic_on,cm_on,aot_family,aot_only;
+static unsigned aot_nregistered=1, aot_nimages;
+static const char *rec_file,*rec_mod;
+static int maps,stubs; static bool succeeds;
+#ifndef ISH_JIT_NO_EMIT
+static bool map_dual(void) { maps++; return succeeds; }
+static bool map_jit(void) { assert(0); return false; }
+#endif
+static void pin_init(bool pinned) { (void)pinned; }
+static void make_exit_stub(void) { stubs++; }
+static void jit_exec_ready(void) {}
+static void aot_init(void) { aot_nimages=aot_nregistered; }
+@@INIT@@
+int main(int argc,char **argv) {
+ assert(argc==2); const char *mode=argv[1]; succeeds=!strstr(mode,"fail");
+ unsetenv("ISH_JIT"); unsetenv("ISH_JIT_AOT_ONLY"); unsetenv("ISH_JIT_PIC");
+ if(!strcmp(mode,"no-images-fail")) aot_nregistered=0;
+ if(!strcmp(mode,"environment")) setenv("ISH_JIT","off",1);
+ if(!strcmp(mode,"aot-only")) setenv("ISH_JIT_AOT_ONLY","1",1);
+ int requested=strcmp(mode,"default")!=0, permitted=strcmp(mode,"denied")!=0;
+ assert(minis_jit_configure(requested,permitted)==0);
+ jit_init(); struct minis_jit_status s; minis_jit_get_status(&s);
+ bool wants=MINIS_JIT_COMPILED && requested && permitted && strcmp(mode,"environment") && strcmp(mode,"aot-only");
+ bool have=wants && succeeds;
+ assert(maps==(int)wants && stubs==(int)have);
+ if(have) assert(s.state==MINIS_JIT_READY && jit_on && !aot_only);
+ else if(!strcmp(mode,"environment") || !aot_nregistered) assert(!jit_on);
+ else assert(jit_on && aot_only);
+ assert(minis_jit_configure(0,0)==-2);
+ (void)link_off; (void)loop_off; (void)simd_on; (void)pin_on; (void)cm_on; (void)aot_family; (void)rec_file; (void)rec_mod;
+ printf("PASS init compiled=%d mode=%s\n",MINIS_JIT_COMPILED,mode); return 0;
+}
