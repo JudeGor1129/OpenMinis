@@ -1,5 +1,9 @@
 // Exact patched jit_init is substituted below. Apple mapping/emitter mocked.
 #define _POSIX_C_SOURCE 200809L
+// This fixture exercises the iOS dual-map branch, regardless of the host OS.
+#ifdef TARGET_OS_OSX
+#undef TARGET_OS_OSX
+#endif
 #define TARGET_OS_OSX 0
 #include <assert.h>
 #include <pthread.h>

@@ -74,6 +74,35 @@ int main(void) {
     print('PASS: 32 exact production gate scenarios + GCC/Clang bounded allocator; native maps/execution mocked')
 
 
+def fixture_platform_tests():
+    # Compile the actual fixture preamble, including system headers, even when
+    # --ish-source is absent (the navigation job must catch this regression).
+    template=(ROOT/'scripts/ios15/tests/runtime_jit_init.c.in').read_text()
+    boundary='static _Atomic uint64_t st_segments;'
+    assert template.count(boundary)==1, 'fixture preamble boundary drift'
+    preamble=template.split(boundary,1)[0]
+    guard='#ifdef TARGET_OS_OSX\n#undef TARGET_OS_OSX\n#endif\n'
+    assert preamble.count(guard)==1 and preamble.count('#define TARGET_OS_OSX 0')==1
+    suffix='\n_Static_assert(TARGET_OS_OSX == 0, "fixture must exercise iOS");\nint main(void) { return 0; }\n'
+    cases=(('native',[]),('undefined',['-UTARGET_OS_OSX']),
+           ('ios',['-UTARGET_OS_OSX','-DTARGET_OS_OSX=0']),
+           ('macos',['-UTARGET_OS_OSX','-DTARGET_OS_OSX=1']))
+    with tempfile.TemporaryDirectory(prefix='minis-jit-platform-') as tmp:
+        c=Path(tmp)/'platform.c'
+        for cc in ('gcc','clang'):
+            cmd=[cc,'-std=c11','-Wall','-Wextra','-Werror','-fsyntax-only']
+            c.write_text(preamble+suffix)
+            for name,flags in cases:
+                run(cmd+flags+[c])
+            for name,altered in (
+                ('missing-undef',preamble.replace(guard,'',1)),
+                ('wrong-target',preamble.replace('#define TARGET_OS_OSX 0','#define TARGET_OS_OSX 1',1))):
+                c.write_text(altered+suffix)
+                bad=subprocess.run(cmd+cases[-1][1]+[str(c)],capture_output=True,timeout=90)
+                assert bad.returncode!=0 and b'TARGET_OS_OSX' in bad.stderr, 'survived platform mutation '+cc+' '+name
+    print('PASS: 8 fixture platform compilations and 4 rejected mutations; GCC/Clang -Werror retained')
+
+
 def overlay_tests(source):
     source = source.resolve(strict=True)
     assert OV.GET.git(source,'rev-parse','HEAD').decode().strip()==OV.PIN
@@ -152,6 +181,7 @@ def overlay_tests(source):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--ish-source',type=Path); args=p.parse_args()
+    fixture_platform_tests()
     host_tests()
     if args.ish_source: overlay_tests(args.ish_source)
     else: print('NOT RUN: exact upstream overlay test (pass --ish-source)')
