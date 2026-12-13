@@ -26,6 +26,9 @@ def main():
     assert 'export CC=' not in text and 'export CXX=' not in text and 'PATH="$llvm/bin' not in text
     workflow=(ROOT/'.github/workflows/ios15.yml').read_text()
     assert 'python3 -B scripts/ios15/check-ci-native-deps.py' in workflow
+    assert 'diagnose_native_deps:' in workflow and 'inputs.diagnose_native_deps' in workflow
+    assert 'ci-native-deps-diagnostic.txt' in workflow
+    assert 'cp "$build/config.log" "$ROOT/ci-logs/libarchive-config.log"' in text
     assert 'bash scripts/ios15/prepare-ci-native-deps.sh' in workflow
     assert 'brew install ninja llvm lld libarchive pkg-config meson' not in workflow
     assert 'timeout-minutes: 180' in workflow and 'xcodebuild -downloadComponent MetalToolchain' in workflow
@@ -134,9 +137,11 @@ def main():
         executable(mock_src/'configure','''set -eu
 printf 'CC=%s\\nCFLAGS=%s\\nLDFLAGS=%s\\nPKG_CONFIG_PATH=%s\\nPKG_CONFIG_LIBDIR=%s\\n' "$CC" "$CFLAGS" "$LDFLAGS" "$PKG_CONFIG_PATH" "$PKG_CONFIG_LIBDIR" > "$BUILD_TRACE"
 printf '%s\\n' "$@" >> "$BUILD_TRACE"
+printf 'captured fake configure diagnostic\\n' > config.log
 exit "$CONFIG_EXIT"
 ''')
-        mock_make='''make() {
+        mock_make='''ROOT="$ROOT_TMP"; mkdir -p "$ROOT/ci-logs"
+make() {
   printf 'make %s\\n' "$*" >> "$BUILD_TRACE"
   if [ "$1" = -j2 ] && [ "$MAKE_EXIT" != 0 ]; then return "$MAKE_EXIT"; fi
   if [ "$1" = install ] && [ "$PRODUCTS" = yes ]; then
@@ -149,13 +154,19 @@ build_host_archive "$SOURCE" "$BUILD" "$PREFIX" /fake/Apple/clang /fake/MacOSX.s
         for n,cfg,mk,products,ok in [('good',0,0,'yes',True),('configure-fail',1,0,'yes',False),('make-fail',0,2,'yes',False),('missing-output',0,0,'no',False)]:
             trace=d/('host-trace-'+n);build=d/('host-build-'+n);installed=d/('host-install-'+n)
             run(mock_make,ok,{'SOURCE':str(mock_src),'BUILD':str(build),'PREFIX':str(installed),
-                'BUILD_TRACE':str(trace),'CONFIG_EXIT':str(cfg),'MAKE_EXIT':str(mk),'PRODUCTS':products})
+                'BUILD_TRACE':str(trace),'CONFIG_EXIT':str(cfg),'MAKE_EXIT':str(mk),'PRODUCTS':products,
+                'ROOT_TMP':str(d/('host-root-'+n))})
             recorded=trace.read_text()
             assert 'CC=/fake/Apple/clang' in recorded and '-isysroot /fake/MacOSX.sdk' in recorded
             assert 'PKG_CONFIG_PATH=\n' in recorded and '--enable-option-checking=fatal' in recorded
             assert '--without-zlib' not in recorded
             if cfg:assert 'make ' not in recorded
             if mk:assert 'make install' not in recorded
+            diagnostic=Path(str(d/('host-root-'+n))+'/ci-logs/libarchive-config.log')
+            if cfg or mk:
+                assert diagnostic.read_text().strip()=='captured fake configure diagnostic'
+            else:
+                assert not diagnostic.exists()
         # A complete main call must reject a non-CI environment BEFORE any tools.
         run('unset GITHUB_ACTIONS; main',False)
     print('PASS: %d actual CI bootstrap function scenarios; fake network/tool identities, real hashes/symlinks/ELF validation; macOS build not executed' % CHECKS)

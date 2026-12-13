@@ -39,6 +39,11 @@ on:
         type: boolean
         default: false
         required: false
+      diagnose_native_deps:
+        description: 'Opt-in to run only the bounded native dependency diagnostic in navigation-check'
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -108,6 +113,13 @@ jobs:
           bash scripts/ios15/check-navigation.sh 2>&1 | tee ci-logs/navigation.txt
           bash scripts/ios15/check-fileprovider.sh 2>&1 | tee ci-logs/fileprovider.txt
           bash scripts/ios15/check-localization.sh 2>&1 | tee ci-logs/localization.txt
+      - name: Diagnose bounded native dependencies only
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_native_deps }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/prepare-ci-native-deps.sh 2>&1 | tee ci-logs/ci-native-deps-diagnostic.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

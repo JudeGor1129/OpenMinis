@@ -56,6 +56,7 @@ PY
 build_host_archive() {
     local source="$1" build="$2" prefix="$3" cc="$4" sdk="$5"
     mkdir -p "$build"
+    local status=0
     (
         cd "$build"
         # fakefsify consumes gzip/tar only. SDK zlib supplies gzip; no Brew deps.
@@ -68,10 +69,18 @@ build_host_archive() {
             --without-bz2lib --without-libb2 --without-lz4 --without-zstd \
             --without-lzma --without-lzo2 --without-openssl --without-nettle \
             --without-mbedtls --without-xml2 --without-expat --without-bsdxml \
-            --without-cng --without-xmllite --without-md --without-iconv
-        make -j2
-        make install
-    )
+            --without-cng --without-xmllite --without-md --without-iconv || exit $?
+        make -j2 || exit $?
+        make install || exit $?
+    ) || status=$?
+    if [[ "$status" != 0 ]]; then
+        if [[ -f "$build/config.log" ]]; then
+            cp "$build/config.log" "$ROOT/ci-logs/libarchive-config.log"
+            echo "Preserved failing Autoconf diagnostics at ci-logs/libarchive-config.log" >&2
+            tail -n 80 "$build/config.log" >&2
+        fi
+        return "$status"
+    fi
     [[ -f "$prefix/lib/libarchive.dylib" && -f "$prefix/include/archive.h" ]] || { fail 'host libarchive install incomplete'; return 1; }
 }
 
