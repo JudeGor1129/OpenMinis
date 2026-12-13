@@ -34,6 +34,11 @@ on:
         type: boolean
         default: false
         required: false
+      runtime_jit_debug_package:
+        description: 'Build isolated TrollStore debug IPA (requires full build + experimental runtime JIT; default OFF)'
+        type: boolean
+        default: false
+        required: false
       aojit_off:
         description: 'Development-only compile check; omit all AOJIT images (not a final release)'
         type: boolean
@@ -82,6 +87,7 @@ jobs:
           python3 scripts/ios15/check-runtime-jit-core.py 2>&1 | tee ci-logs/runtime-jit-core.txt
           python3 scripts/ios15/check-runtime-jit-build.py 2>&1 | tee ci-logs/runtime-jit-build.txt
           python3 scripts/ios15/check-runtime-jit-app.py --require-swift 2>&1 | tee ci-logs/runtime-jit-app.txt
+          python3 scripts/ios15/check-runtime-jit-debug-package.py 2>&1 | tee ci-logs/runtime-jit-debug-package-contract.txt
           python3 -B scripts/ios15/check-aojit-recovery.py 2>&1 | tee ci-logs/aojit-recovery-import.txt
           python3 -B scripts/ios15/check-aojit-recovery-fetch.py 2>&1 | tee ci-logs/aojit-recovery-fetch.txt
           python3 -B scripts/ios15/check-ci-native-deps.py 2>&1 | tee ci-logs/ci-native-deps-contract.txt
@@ -134,7 +140,8 @@ jobs:
     # build on a static-style script when the nav path is already covered by
     # source guards elsewhere in this workflow.
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.full_build) ||
+      (github.event_name == 'workflow_dispatch' &&
+        (inputs.full_build || inputs.runtime_jit_debug_package)) ||
       (github.event_name == 'push' && (github.ref == 'refs/heads/ios15-port' ||
         github.ref == 'refs/heads/twork-parity-lld-20261111' ||
         github.ref == 'refs/heads/perf-preserve-20261113') &&
@@ -155,6 +162,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Validate runtime JIT debug package request
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.runtime_jit_debug_package }}
+        env:
+          FULL_BUILD: ${{ inputs.full_build }}
+          RUNTIME_JIT_DEBUG_PACKAGE: ${{ inputs.runtime_jit_debug_package }}
+          EXPERIMENTAL_RUNTIME_JIT: ${{ inputs.experimental_runtime_jit }}
+          AOJIT_OFF_INPUT: ${{ inputs.aojit_off }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNTIME_JIT_DEBUG_PACKAGE" == true && "$FULL_BUILD" == true ]] || {
+            echo 'error: debug IPA requires runtime_jit_debug_package=true and full_build=true' >&2; exit 1;
+          }
+          [[ "$EXPERIMENTAL_RUNTIME_JIT" == true ]] || {
+            echo 'error: debug IPA requires experimental_runtime_jit=true' >&2; exit 1;
+          }
+          [[ "$AOJIT_OFF_INPUT" == false ]] || {
+            echo 'error: debug IPA requires AOJIT_OFF=false' >&2; exit 1;
+          }
       - name: Fetch and verify locked AOJIT selected-source recovery
         if: ${{ env.AOJIT_OFF != 'true' && env.AOJIT_OFF != '1' }}
         shell: bash
@@ -248,6 +274,12 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ios15/package-trollstore.sh 2>&1 | tee ci-logs/trollstore-package.txt
+      - name: Package isolated runtime JIT-debug TrollStore IPA
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.runtime_jit_debug_package }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ios15/package-runtime-jit-debug.sh 2>&1 | tee ci-logs/trollstore-runtime-jit-debug-package.txt
       - name: Upload TrollStore test IPA
         uses: actions/upload-artifact@v4
         with:
