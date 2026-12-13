@@ -48,7 +48,22 @@ def main():
         alias=d/'alias'
         run('safe_alias "$SRC" "$ALIAS"',env={'SRC':str(src),'ALIAS':str(alias)})
         run('safe_alias "$SRC" "$ALIAS"',env={'SRC':str(src),'ALIAS':str(alias)})
-        assert alias.is_symlink() and alias.resolve()==src
+        assert alias.is_symlink() and alias.resolve(strict=True)==src.resolve(strict=True)
+        # macOS may expose TMPDIR via /var -> /private/var. Compare both
+        # endpoints canonically, while retaining the actual-symlink assertion.
+        linked_parent=d/'symlinked-parent'; linked_parent.symlink_to(d.resolve(strict=True))
+        via_src=linked_parent/'source'; via_alias=linked_parent/'parent-alias'
+        assert via_src != via_src.resolve(strict=True), 'fixture must exercise a symlinked parent'
+        run('safe_alias "$SRC" "$ALIAS"',env={'SRC':str(via_src),'ALIAS':str(via_alias)})
+        run('safe_alias "$SRC" "$ALIAS"',env={'SRC':str(via_src),'ALIAS':str(via_alias)})
+        assert via_alias.is_symlink() and via_alias.resolve(strict=True)==via_src.resolve(strict=True)
+        assert via_alias.resolve()!=via_src, 'old mixed canonical/lexical comparison must fail'
+        wrong=d/'other-source'; wrong.mkdir(); (wrong/'keep').write_text('untouched')
+        original_target=os.readlink(via_alias)
+        run('safe_alias "$SRC" "$ALIAS"',False,{'SRC':str(wrong),'ALIAS':str(via_alias)})
+        assert os.readlink(via_alias)==original_target and (wrong/'keep').read_text()=='untouched'
+        assert (via_src/'keep').read_text()=='original'
+        print('PASS: symlinked TMPDIR parent regression; old comparison rejects, strict endpoint identity retained')
         for kind in ('file','directory','foreign-link','dangling-link'):
             p=d/kind
             if kind=='file':p.write_text('user-data')
