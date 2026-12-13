@@ -136,6 +136,7 @@ def main():
         mock_src=d/'archive-src';mock_src.mkdir()
         executable(mock_src/'configure','''set -eu
 printf 'CC=%s\\nCFLAGS=%s\\nLDFLAGS=%s\\nPKG_CONFIG_PATH=%s\\nPKG_CONFIG_LIBDIR=%s\\n' "$CC" "$CFLAGS" "$LDFLAGS" "$PKG_CONFIG_PATH" "$PKG_CONFIG_LIBDIR" > "$BUILD_TRACE"
+printf 'CPPFLAGS=%s\\n' "$CPPFLAGS" >> "$BUILD_TRACE"
 printf '%s\\n' "$@" >> "$BUILD_TRACE"
 printf 'captured fake configure diagnostic\\n' > config.log
 exit "$CONFIG_EXIT"
@@ -158,6 +159,9 @@ build_host_archive "$SOURCE" "$BUILD" "$PREFIX" /fake/Apple/clang /fake/MacOSX.s
                 'ROOT_TMP':str(d/('host-root-'+n))})
             recorded=trace.read_text()
             assert 'CC=/fake/Apple/clang' in recorded and '-isysroot /fake/MacOSX.sdk' in recorded
+            # Autoconf's standalone uid_t probe runs $CPP $CPPFLAGS without CFLAGS.
+            assert 'CPPFLAGS=-isysroot /fake/MacOSX.sdk' in recorded.splitlines()
+            assert 'LDFLAGS=-isysroot /fake/MacOSX.sdk' in recorded.splitlines()
             assert 'PKG_CONFIG_PATH=\n' in recorded and '--enable-option-checking=fatal' in recorded
             assert '--without-zlib' not in recorded
             if cfg:assert 'make ' not in recorded

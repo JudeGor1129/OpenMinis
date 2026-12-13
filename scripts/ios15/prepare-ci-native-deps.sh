@@ -61,7 +61,9 @@ build_host_archive() {
         cd "$build"
         # fakefsify consumes gzip/tar only. SDK zlib supplies gzip; no Brew deps.
         # This is a HOST library, never linked or copied into the iOS App.
-        CC="$cc" CFLAGS="-O2 -isysroot $sdk" CPPFLAGS="" LDFLAGS="-isysroot $sdk" \
+        # The standalone uid_t probe uses $CPP $CPPFLAGS, not CFLAGS. Without
+        # the SDK it misses sys/types.h and defines bogus uid_t/gid_t macros.
+        CC="$cc" CFLAGS="-O2 -isysroot $sdk" CPPFLAGS="-isysroot $sdk" LDFLAGS="-isysroot $sdk" \
         PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$build/no-pkgconfig" \
         "$source/configure" --prefix="$prefix" --enable-option-checking=fatal \
             --enable-shared --disable-static --disable-bsdtar --disable-bsdcpio \
