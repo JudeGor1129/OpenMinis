@@ -11,6 +11,7 @@ on:
       - 'scripts/ios15/**'
       - 'toolchain-build/scripts/**'
       - 'toolchain-build/verified-toolchain-lock.json'
+      - 'toolchain-build/embedded-toolchain-recovery.json'
       - 'toolchain-build/verify-artifacts.sh'
       - 'toolchain-build/scripts/verify-toolchain-manifest.py'
       - 'deps/build_rclone_ios.sh'
@@ -78,6 +79,8 @@ jobs:
           python3 scripts/ios15/check-runtime-jit-app.py --require-swift 2>&1 | tee ci-logs/runtime-jit-app.txt
           python3 -B scripts/ios15/check-aojit-recovery.py 2>&1 | tee ci-logs/aojit-recovery-import.txt
           python3 -B scripts/ios15/check-aojit-recovery-fetch.py 2>&1 | tee ci-logs/aojit-recovery-fetch.txt
+          python3 -B scripts/ios15/check-ci-native-deps.py 2>&1 | tee ci-logs/ci-native-deps-contract.txt
+          python3 -B scripts/ios15/check-embedded-toolchain-recovery.py 2>&1 | tee ci-logs/embedded-toolchain-recovery-contract.txt
           python3 scripts/ios15/check-rea-ish-compat.py 2>&1 | tee ci-logs/rea-ish-compat-contract.txt
           python3 scripts/ios15/check-re-tools-status.py --require-swift 2>&1 | tee ci-logs/re-tools-status-contract.txt
           bash scripts/ios15/check-homework-coach-removed.sh 2>&1 | tee ci-logs/homework-coach-removed.txt
@@ -191,26 +194,16 @@ jobs:
           git -C deps/ish submodule update --init --recursive
           git -C deps/ish rev-parse HEAD | tee ci-logs/ish-commit.txt
           python3 scripts/ios15/check-runtime-jit-core.py --ish-source deps/ish 2>&1 | tee ci-logs/runtime-jit-pinned.txt
-      - name: Install native build requirements
+      - name: Prepare bounded native build requirements
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
-          brew install ninja llvm lld libarchive pkg-config meson
-          # Keep Apple Clang as the iOS compiler; expose only the ELF linker.
-          lld_bin="$(brew --prefix lld)/bin"
-          llvm_clang="$(brew --prefix llvm)/bin/clang"
-          export PATH="$lld_bin:$PATH"
-          printf '%s\n' "$lld_bin" >> "$GITHUB_PATH"
-          {
-            "$llvm_clang" --version
-            command -v ld.lld
-            ld.lld --version
-            printf 'int probe(void) { return 0; }\n' | \
-              "$llvm_clang" -target aarch64-linux-gnu -fuse-ld=lld \
-              -nostdlib -shared -fPIC -ffreestanding -x c - \
-              -o ci-logs/lld-probe.so
-            file ci-logs/lld-probe.so
-          } 2>&1 | tee ci-logs/lld.txt
+          bash scripts/ios15/prepare-ci-native-deps.sh 2>&1 | tee ci-logs/ci-native-deps.txt
+      - name: Verify selected Metal compiler
+        shell: bash
+        run: |
+          set -euo pipefail
           if ! xcrun --sdk iphoneos metal --version > ci-logs/metal.txt 2>&1; then
             xcodebuild -help > ci-logs/xcodebuild-help.txt 2>&1
             if ! grep -q -- '-downloadComponent' ci-logs/xcodebuild-help.txt; then
@@ -222,12 +215,15 @@ jobs:
           fi
           xcrun --sdk iphoneos metal --version 2>&1 | tee ci-logs/metal.txt
       - name: Download and verify embedded toolchain
+        timeout-minutes: 20
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash scripts/ios15/prepare-embedded-toolchain.sh 2>&1 | tee ci-logs/embedded-toolchain.txt
+          # Byte-for-byte original ZIP; original lock and all Xcode gates stay unchanged.
+          zip="$RUNNER_TEMP/embedded-toolchain-original-run101.zip"
+          trap 'rm -f "$zip"' EXIT
+          python3 -B scripts/ios15/fetch-embedded-toolchain-recovery.py --output "$zip" 2>&1 | tee ci-logs/embedded-toolchain-recovery.txt
+          OM_EMBEDDED_TOOLCHAIN_ARCHIVE="$zip" bash scripts/ios15/prepare-embedded-toolchain.sh 2>&1 | tee ci-logs/embedded-toolchain.txt
 
       - name: Build dependencies and collect compiler diagnostics
         shell: bash

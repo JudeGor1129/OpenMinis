@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "kind": "original-artifact-byte-for-byte",
+  "repository": "JudeGor1129/OpenMinis",
+  "tag": "embedded-toolchain-run101-recovery-20261213",
+  "source_commit": "341aa741761a6520adc02a1ec47dd6fb5a272a31",
+  "original_workflow_run_id": 45829292854,
+  "original_artifact_id": 15135440340,
+  "release_id": 480031650,
+  "asset_id": 872804495,
+  "asset": "OpenMinis-iOS-toolchain-341aa741761a6520adc02a1ec47dd6fb5a272a31.zip",
+  "archive_bytes": 172029696,
+  "archive_sha256": "f1ec8d55535601bd6b71fa563b5c46743cb7efddd7bf0310d179eed48e660dc6"
+}
