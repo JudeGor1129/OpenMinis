@@ -3,9 +3,12 @@
 `aot_<name>.S` files here are AOT images for the iSH ARM64 JIT: the
 translations of one guest module, recorded ahead of time and linked into the
 app (`deps/build_aot.sh` → `deps/libs/libish_aot.a`, force-loaded by the Minis
-target). The app turns them on with **Rootfs Management → AOJIT** (off by
-default); `libish` is built AOT-only (`-Djit=true -Djit_emit=false`), so
-nothing is translated at run time and no executable memory is mapped.
+target). AOJIT is enabled by default and can be switched in **Rootfs Management → AOJIT**.
+The production build compiles `libish` with `-Djit=true -Djit_emit=false`, so it
+runs the pre-recorded images without runtime code emission or executable-memory
+mapping. The independently opt-in experimental Runtime JIT build enables the
+emitter while retaining AOJIT as the fallback; it does not change these images
+(see `docs/ios15-runtime-jit-beta.md`).
 
 The `.S` files are gitignored. A normal build requires all 25 files in
 `images.lock.json` and verifies their ABI, module, family, build ID and
@@ -18,18 +21,19 @@ archive and never assembles local images, even if they are present.
 used OpenMinis/ish-arm64 commit `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`,
 ABI `1f3bb5a0`, and Alpine 3.21. Its public artifacts (56-member source/object
 ZIP, 28-entry manifest, and 25-row catalog report) were downloaded from the
-user-mounted Downloads folder and checked against GitHub artifact digests. This
-checkout imports only the 25 catalog `.S` files; `gh`, `rg`, `_ssl`, and all
-preassembled `.o` files are excluded.
+user-mounted Downloads folder and checked against GitHub artifact digests.
+The app build admits only the 25 catalog `.S` sources; `gh`, `rg`, `_ssl`,
+and all preassembled `.o` files are excluded.
 
-The 25 local sources were checked against the pinned full archive SHA-256, each
-selected file SHA-256, the 28-row run16 manifest, and the image headers. The
-normal build remains fail-closed: it requires all 25 sources and checks their
-ABI, module, family, build ID and SHA-256. `inputs_available: false` means the
-large assembly sources are ignored and not tracked by Git; it does not mean
-those verified sources are absent from this local workspace. Run `verify_inputs.py`
-after importing to check the exact local set. AOJIT-off development builds must
-not assemble or link these images.
+The selected sources are checked against the pinned full-archive digest, each
+file SHA-256, the 28-row run16 manifest, and the image headers. They are ignored
+rather than committed; a fresh checkout may have no local `.S` files. Before a
+normal full build, the iOS 15 workflow downloads the hash-locked recovery asset
+and `deps/aot/tools/import_recovery.py` restores the same 25 selected sources.
+This restores recorded inputs; it does not record new images. The build then
+fails closed unless all 25 sources pass the ABI, module, family, build-id and
+SHA-256 checks. `verify_inputs.py` checks the imported set. `AOJIT_OFF=1` is a
+development-only build and must not assemble or link any AOJIT images.
 
 The run16 catalog is aligned to the recorded package builds. The app creates
 its Alpine minirootfs separately, so packages installed in a guest can differ;
@@ -39,11 +43,7 @@ on-device acceleration.
 
 ## Images
 
-ish: `deps/ish` at `75da01ca` (ish-arm64 feat/aot-family-match `df9484e6` merged with
-the local fakefs commit `7cbfc56c`; JIT_CODE_VERSION 8), abi `1f3bb5a0`. An image loads only into an ish with
-the same abi (`cat /proc/ish/jit`); any other ish lists it as `rejected` -
-**images and deps/ish must move together**: new-format images on an older
-ish (or the reverse) all show `rejected` and the app runs without AOT.
+The selected images were recorded from the exact upstream source pin in `images.lock.json`: `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`. `deps/build_ish.sh` and the iOS 15 workflow build from the same pin. It reports `JIT_CODE_VERSION 8` and ABI `1f3bb5a0`; the runtime-JIT overlay only changes region allocation and initialization/eligibility, not the AOT translation format. Images and the iSH pin must move together: an ABI mismatch is rejected and execution falls back to emulation. A re-record is needed only if the translator/ABI changes, or if recorded package build IDs or the desired training coverage change.
 
 **Re-recorded for abi `1f3bb5a0` (2026-10-05).** The JIT change in ish
 `88f7680b` (one range check per TLB lookup, cycles counted on backward edges
@@ -178,7 +178,7 @@ to get full speed back, most often for OpenSSL, which gets frequent security
 updates.
 
 The app's AOJIT screen lists the same table (`AOJITImage.catalog` in
-`src/ios/Views/Rootfs/AOJITSettingsView.swift`); keep the two in sync when an
+`src/ios/Agent/ISH/AOJITCatalog.swift`); keep the two in sync when an
 image changes. `MinisTests/Standalone/AOJITTests.swift` checks them against each
 other and against the headers of the images present here.
 

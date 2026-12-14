@@ -629,8 +629,8 @@
 		9BF18B1A9C123A636521C73B /* ProviderQuotaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BD01A0A8874DE916903828A /* ProviderQuotaSection.swift */; };
 		2098F5DFEF1ED4E3F5DE4D49 /* QuotaDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23C8C062EA6A750932A1BD4 /* QuotaDetailSheet.swift */; };
 		775BD250CD58762D6806600A /* QuotaPickerHints.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0827AEED0CC495CD10558F39 /* QuotaPickerHints.swift */; };
+		4D4142D377A251966996BFD1 /* AOJITCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D41466B51E22C18E2F14880 /* AOJITCatalog.swift */; };
 		AF33E6343034F2870B3B8008 /* AOJITSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75E48B66950F6BA245CC4ED7 /* AOJITSettingsView.swift */; };
-		B28755BC4F980D40888A4F1B /* AOJITRuntimeStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7F88AB4A4EDDEE24F836AC /* AOJITRuntimeStatus.swift */; };
 		E9275D607EC81F11465F1A01 /* RuntimeJITStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9275D607EC81F11465F1A02 /* RuntimeJITStatus.swift */; };
 		E9275D607EC81F11465F1A03 /* RuntimeJITSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9275D607EC81F11465F1A04 /* RuntimeJITSettingsView.swift */; };
 		7BE9C2CF56E63D5014D697FE /* AOJITRestore in Resources */ = {isa = PBXBuildFile; fileRef = 8FD907D2C52452223B5F086F /* AOJITRestore */; };
@@ -1436,8 +1436,8 @@
 		7BD01A0A8874DE916903828A /* ProviderQuotaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Providers/ProviderQuotaSection.swift"; sourceTree = "<group>"; };
 		E23C8C062EA6A750932A1BD4 /* QuotaDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Providers/QuotaDetailSheet.swift"; sourceTree = "<group>"; };
 		0827AEED0CC495CD10558F39 /* QuotaPickerHints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Providers/QuotaPickerHints.swift"; sourceTree = "<group>"; };
+		4D41466B51E22C18E2F14880 /* AOJITCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Agent/ISH/AOJITCatalog.swift"; sourceTree = "<group>"; };
 		75E48B66950F6BA245CC4ED7 /* AOJITSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Rootfs/AOJITSettingsView.swift"; sourceTree = "<group>"; };
-		CF7F88AB4A4EDDEE24F836AC /* AOJITRuntimeStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "iSH/AOJITRuntimeStatus.swift"; sourceTree = "<group>"; };
 		E9275D607EC81F11465F1A02 /* RuntimeJITStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "iSH/RuntimeJITStatus.swift"; sourceTree = "<group>"; };
 		E9275D607EC81F11465F1A04 /* RuntimeJITSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/Rootfs/RuntimeJITSettingsView.swift"; sourceTree = "<group>"; };
 		8FD907D2C52452223B5F086F /* AOJITRestore */ = {isa = PBXFileReference; lastKnownFileType = folder; path = AOJITRestore; sourceTree = "<group>"; };
@@ -2708,8 +2708,8 @@
 				7BD01A0A8874DE916903828A /* ProviderQuotaSection.swift */,
 				E23C8C062EA6A750932A1BD4 /* QuotaDetailSheet.swift */,
 				0827AEED0CC495CD10558F39 /* QuotaPickerHints.swift */,
+				4D41466B51E22C18E2F14880 /* AOJITCatalog.swift */,
 				75E48B66950F6BA245CC4ED7 /* AOJITSettingsView.swift */,
-				CF7F88AB4A4EDDEE24F836AC /* AOJITRuntimeStatus.swift */,
 				E9275D607EC81F11465F1A02 /* RuntimeJITStatus.swift */,
 				E9275D607EC81F11465F1A04 /* RuntimeJITSettingsView.swift */,
 			);
@@ -3252,8 +3252,8 @@
 				9BF18B1A9C123A636521C73B /* ProviderQuotaSection.swift in Sources */,
 				2098F5DFEF1ED4E3F5DE4D49 /* QuotaDetailSheet.swift in Sources */,
 				775BD250CD58762D6806600A /* QuotaPickerHints.swift in Sources */,
+				4D4142D377A251966996BFD1 /* AOJITCatalog.swift in Sources */,
 				AF33E6343034F2870B3B8008 /* AOJITSettingsView.swift in Sources */,
-				B28755BC4F980D40888A4F1B /* AOJITRuntimeStatus.swift in Sources */,
 				E9275D607EC81F11465F1A01 /* RuntimeJITStatus.swift in Sources */,
 				E9275D607EC81F11465F1A03 /* RuntimeJITSettingsView.swift in Sources */,
 				E5VMB0002 /* AIChatViewModel+Fallback.swift in Sources */,

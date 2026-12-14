@@ -1,8 +1,8 @@
 // [T-ios-aojit] AOJIT: AOT images of the ARM64 JIT linked into the app,
-// switched from Rootfs Management (off by default).
+// switched from Rootfs Management (on by default).
 //
 //   [1] build-id probe: reads NT_GNU_BUILD_ID from a guest file's PT_NOTE
-//       (the port below is checked verbatim against AOJITSettingsView.swift).
+//       (the port below is checked verbatim against AOJITCatalog.swift).
 //   [2] runtime report parsing (jit_describe / /proc/ish/jit format).
 //   [3] the in-app catalog matches deps/aot/README.md: one image per module
 //       with its family pattern ([T-aojit-family]); the probe takes the
@@ -11,7 +11,7 @@
 //   [3c] plan B: a core package with no matching image can be restored to
 //        the bundled build, behind a warning, with the bundled r8 packages.
 //   [3e] the screen explains full / partial (family) / no image.
-//   [4] wiring: default off, applied before the first guest process, AOT-only
+//   [4] wiring: default on, applied before the first guest process, AOT-only
 //       libish, the archive force-loaded in both configurations.
 //
 // Standalone: `cd src/ios/MinisTests/Standalone && swift AOJITTests.swift`
@@ -28,14 +28,17 @@ let ios = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let repo = ios.deletingLastPathComponent().deletingLastPathComponent()
 func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
-let view = read(ios.appendingPathComponent("Views/Rootfs/AOJITSettingsView.swift"))
+let catalog = read(ios.appendingPathComponent("Agent/ISH/AOJITCatalog.swift"))
+let view = read(ios.appendingPathComponent("Views/Rootfs/AOJITSettingsView.swift")) + catalog
 let kernel = read(ios.appendingPathComponent("iSH/ISHKernel.m"))
 let pbx = read(ios.appendingPathComponent("Minis.xcodeproj/project.pbxproj"))
 let buildIsh = read(repo.appendingPathComponent("deps/build_ish.sh"))
 let buildAot = read(repo.appendingPathComponent("deps/build_aot.sh"))
 let readme = read(repo.appendingPathComponent("deps/aot/README.md"))
+let imageLock = read(repo.appendingPathComponent("deps/aot/images.lock.json"))
 let gitignore = read(repo.appendingPathComponent(".gitignore"))
-check("sources found", !view.isEmpty && !kernel.isEmpty && !pbx.isEmpty && !buildIsh.isEmpty && !buildAot.isEmpty && !readme.isEmpty)
+check("sources found", !catalog.isEmpty && !view.isEmpty && !kernel.isEmpty && !pbx.isEmpty && !buildIsh.isEmpty && !buildAot.isEmpty && !readme.isEmpty && !imageLock.isEmpty)
+check("1.16 layout: catalog, probe and report parser compile from Agent/ISH", catalog.contains("struct AOJITImage") && catalog.contains("enum AOJITModuleProbe") && catalog.contains("struct AOJITRuntimeStatus") && pbx.contains("AOJITCatalog.swift in Sources") && !pbx.contains("AOJITRuntimeStatus.swift in Sources") && !FileManager.default.fileExists(atPath: ios.appendingPathComponent("iSH/AOJITRuntimeStatus.swift").path))
 
 // MARK: - [1] build-id probe
 
@@ -245,9 +248,12 @@ check("PCRE2 says who does NOT benefit (ripgrep default, jq) and never claims jq
       && !view.contains("jq may") && !view.contains("jq and git"))
 check("AES-GCM's and OpenBLAS's limits are stated",
       view.contains("Bulk AES-GCM encryption gains little.") && view.contains("Linear algebra runs in OpenBLAS, which has no image."))
-check("README: one image per module, family matching, the ish commit and abi",
+check("README and build use the locked recorder source and ABI",
       readme.contains("**One image per module, family matching for other versions.**")
-      && readme.contains("ish: `deps/ish` at `75da01ca` (ish-arm64 feat/aot-family-match `df9484e6` merged with\nthe local fakefs commit `7cbfc56c`; JIT_CODE_VERSION 8), abi `1f3bb5a0`.")
+      && imageLock.contains("\"ish_commit\": \"0fd17a135e78b7a0cf08a4f5831217bbb76ed22f\"")
+      && imageLock.contains("\"abi\": \"1f3bb5a0\"")
+      && buildIsh.contains("ISH_PIN=\"0fd17a135e78b7a0cf08a4f5831217bbb76ed22f\"")
+      && readme.contains("The runtime-JIT overlay only changes region allocation")
       && readme.contains("Not carried any more (family matching serves them)"))
 check("README: maintenance now = full speed back, not silent breakage",
       readme.contains("Package upgrades no longer switch an image off"))
@@ -273,8 +279,8 @@ for i in images {
     try? h.close()
     let bidBytes = stride(from: 0, to: 40, by: 2).map { i.bid.dropFirst($0).prefix(2) }.map { String(Int($0, radix: 16)!) }
     let sym = tail.range(of: #"_ish_aot_module_\w+"#, options: .regularExpression).map { String(tail[$0]) }
-    // [T-aojit-compact] Compact-table layout. abi 1f3bb5a0 = 524006816
-    // (JIT_CODE_VERSION 8, deps/ish 75da01ca); was 97963b7f = 2543205247.
+    // [T-aojit-compact] Compact-table layout. ABI 1f3bb5a0 = 524006816
+    // (JIT_CODE_VERSION 8, recorder/build pin 0fd17a13); was 97963b7f = 2543205247.
     check("\(i.file): header names \(i.module), its build-id, family \(i.family) and abi 1f3bb5a0",
           tail.contains(".asciz \"\(i.module)\"") && tail.contains(".byte " + bidBytes.joined(separator: ", "))
           && tail.contains("Lfamily:\n    .asciz \"\(i.family)\"") && tail.contains(", 524006816\n"))

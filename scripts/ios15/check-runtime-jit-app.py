@@ -85,6 +85,22 @@ def source_checks():
                 assert any(start>=lo and end<=hi for lo,hi in allowed), f'unexpected thinking test edit lines {start}-{end}'
             assert b'wire: Sonnet 5.5 uses between_tools' in current and b'wire: Opus 5 uses adaptive + low effort' in current
             original=current
+        elif p=='src/ios/MinisTests/Standalone/AOJITTests.swift':
+            # The 1.16 AOJIT port moves catalog/probe/parser from the settings
+            # view to Agent/ISH/AOJITCatalog.swift and updates the locked-pin
+            # assertions. Permit only these reviewed test/comment hunks.
+            diff=subprocess.check_output(['git','diff','--unified=0',BASE,'--',p],cwd=ROOT,text=True)
+            allowed=[(2,2),(5,5),(14,14),(31,32),(36,40),(248,255),(276,279)]
+            hunks=[]
+            for header in (line for line in diff.splitlines() if line.startswith('@@ ')):
+                old_range=header.split('@@',2)[1].strip().split()[0][1:].split(',')
+                hunks.append((old_range[0],old_range[1] if len(old_range)>1 else '1'))
+            assert hunks, 'expected bounded AOJIT 1.16 migration hunks'
+            for start,count in hunks:
+                start=int(start); end=start+max(int(count or 1),1)-1
+                assert any(start>=lo and end<=hi for lo,hi in allowed), f'unexpected AOJIT test edit lines {start}-{end}'
+            assert b'Agent/ISH/AOJITCatalog.swift' in current and b'recorder source and ABI' in current and b'default on' in current
+            original=current
         elif p=='scripts/ios15/package-trollstore.sh':
             head=b'cd "$(dirname "$0")/../.."\nRUNTIME_JIT="${MINIS_EXPERIMENTAL_RUNTIME_JIT:-0}"\ncase "$RUNTIME_JIT" in\n  0|1) ;;\n  *) echo \'error: MINIS_EXPERIMENTAL_RUNTIME_JIT must be 0 or 1\' >&2; exit 1 ;;\nesac\nJIT_SUFFIX=\'\'\nif [[ "$RUNTIME_JIT" == 1 ]]; then JIT_SUFFIX=\'-runtime-jit\'; fi\n'
             assert current.count(head)==1, 'unexpected JIT package mode block'
