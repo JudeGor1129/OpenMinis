@@ -77,9 +77,10 @@ check("Sonnet 5 keeps disabled; Opus 5 variants use low effort", row("claude-son
 check("xhigh is supported on Claude 4.7+, not 4.6", row("claude-sonnet-4-7").contains("xhigh=true") && row("claude-sonnet-4-6").contains("xhigh=false"))
 check("legacy Claude 4.5 keeps thinking OFF omitted", row("claude-sonnet-4-5").contains("off=omit"))
 check("SDK and Node fingerprint match measured CLI release", client.contains("0.128.0") && client.contains("v26.12.1"))
+let betaList = extract(client, from: "let mimicryBetas = [", through: "]") ?? ""
 check("measured beta adds token counts but not redacted thinking",
-      client.contains("thinking-token-count-2026-05-13") && !client.contains("redact-thinking-2026-02-12"))
+      betaList.contains("thinking-token-count-2026-05-13") && !betaList.contains("redact-thinking-2026-02-12"))
 check("measured beta does not opt into mid-conversation system changes",
-      !client.contains("mid-conversation-system-2026-04-07"))
+      !betaList.contains("mid-conversation-system-2026-04-07"))
 print(failures == 0 ? "All Claude Fable 5.2 checks passed" : "\(failures) failure(s)")
 exit(failures == 0 ? 0 : 1)
