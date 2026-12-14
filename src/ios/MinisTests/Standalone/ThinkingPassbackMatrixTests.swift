@@ -15,8 +15,8 @@
 //      official endpoint or for Claude-class models.
 //   4. Reasoning captured from another model / family is dropped
 //      (Responses: modelId mismatch; Mistral: field forbidden → 422).
-//   5. Claude 5 with thinking off → no `thinking.type=disabled` literal
-//      (Claude 4.6–4.x still gets it).
+//   5. Claude adaptive thinking OFF intent → per-model disabled / between_tools / low effort
+//      (Claude 4.6–4.x still uses explicit `disabled`).
 //   6. `deepseek-flash` hits the DeepSeek sibling rule, not the generic
 //      reasoning_effort default.
 //
@@ -183,31 +183,57 @@ func injectThinkingBlocks(messages: [[String: Any]], history: [String?]?, inject
 
 func parseClaudeVersion(_ modelId: String) -> (major: Int, minor: Int)? {
     let lower = modelId.lowercased()
-    guard lower.contains("claude") else { return nil }
-    let pattern = #"[-/]?(\d+)(?:[-.](\d+))?(?:\b|[^0-9])"#
+    guard let family = lower.range(of: "claude") else { return nil }
+    let pattern = #"[-/]?(\d+)(?:[-.](\d{1,2}))?(?:\b|[^0-9])"#
     guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-    let range = NSRange(lower.startIndex..., in: lower)
+    let range = NSRange(family.upperBound..<lower.endIndex, in: lower)
     guard let match = regex.firstMatch(in: lower, range: range), match.numberOfRanges >= 3,
           let majorRange = Range(match.range(at: 1), in: lower), let major = Int(lower[majorRange]) else { return nil }
-    var minor = 0
-    if let minorRange = Range(match.range(at: 2), in: lower), let parsed = Int(lower[minorRange]) { minor = parsed }
+    let minorRange = Range(match.range(at: 2), in: lower)
+    let minor = minorRange.flatMap { Int(lower[$0]) } ?? 0
     return (major, minor)
 }
 func modelUsesAdaptiveThinking(_ id: String) -> Bool { guard let v = parseClaudeVersion(id) else { return false }; return v.major > 4 || (v.major == 4 && v.minor >= 6) }
 func modelAcceptsExplicitThinkingDisabled(_ id: String) -> Bool { guard let v = parseClaudeVersion(id) else { return false }; return v.major == 4 && v.minor >= 6 }
-func thinkingEffort(for level: ThinkingLevel) -> String { switch level { case .off, .low: return "low"; case .medium: return "medium"; case .high: return "high"; case .xhigh: return "xhigh"; case .max: return "max" } }
+func supportsXhighEffort(_ id: String) -> Bool { guard let v = parseClaudeVersion(id) else { return false }; return v.major > 4 || (v.major == 4 && v.minor >= 7) }
+enum OffThinking: Equatable { case omit, disabled, betweenTools, lowEffort }
+func offThinking(for id: String) -> OffThinking {
+    guard let v = parseClaudeVersion(id) else { return .omit }
+    if v.major < 4 || (v.major == 4 && v.minor < 6) { return .omit }
+    if v.major == 4 { return .disabled }
+    if v.major == 5, id.lowercased().contains("sonnet") {
+        if v.minor == 0 { return .disabled }
+        if v.minor == 5 { return .betweenTools }
+    }
+    return .lowEffort
+}
+func thinkingEffort(for level: ThinkingLevel, modelId: String) -> String {
+    switch level {
+    case .off: return "low"
+    case .low: return "low"
+    case .medium: return "medium"
+    case .high: return "high"
+    case .xhigh where supportsXhighEffort(modelId): return "xhigh"
+    case .xhigh, .max: return "max"
+    }
+}
 func anthropicThinkingShape(modelId: String, supportsReasoning: Bool?, level: ThinkingLevel, maxTokens: Int) -> [String: Any] {
     let adaptive = modelUsesAdaptiveThinking(modelId)
     if level.isEnabled, supportsReasoning ?? false {
-        if adaptive { return ["effort": thinkingEffort(for: level)] }
+        if adaptive { return ["effort": thinkingEffort(for: level, modelId: modelId)] }
         return ["budget_tokens": min(32768, maxTokens - 1)]
     }
-    return modelAcceptsExplicitThinkingDisabled(modelId) ? ["disabled": true] : [:]
+    return offThinking(for: modelId) == .omit ? [:] : ["disabled": true]
 }
 /// The wire-side re-derivation in RequestBodyPatcher.injectThinkingConfig.
-func wireThinkingField(modelId: String, disabledIntent: Bool) -> [String: Any]? {
-    guard disabledIntent, modelUsesAdaptiveThinking(modelId), modelAcceptsExplicitThinkingDisabled(modelId) else { return nil }
-    return ["type": "disabled"]
+func wireThinkingBody(modelId: String, disabledIntent: Bool) -> [String: Any]? {
+    guard disabledIntent else { return nil }
+    switch offThinking(for: modelId) {
+    case .omit: return nil
+    case .disabled: return ["thinking": ["type": "disabled"]]
+    case .betweenTools: return ["thinking": ["type": "between_tools"]]
+    case .lowEffort: return ["thinking": ["type": "adaptive", "display": "summarized"], "output_config": ["effort": "low"]]
+    }
 }
 
 // MARK: - Row 6: DeepSeek rule matching
@@ -398,19 +424,24 @@ do {
     check("supportsReasoning == false vetoes the echo gate", !veto.include && !veto.placeholder)
 }
 
-print("▶️  5. Claude 5 with thinking off: no `thinking.type=disabled`")
+print("▶️  5. Claude adaptive thinking OFF intent and model-specific wire mapping")
 do {
-    checkEq("claude-fable-5 off → empty shape (absent field = adaptive default)", anthropicThinkingShape(modelId: "claude-fable-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), [])
-    checkEq("claude-opus-5 off → empty shape", anthropicThinkingShape(modelId: "claude-opus-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), [])
-    checkEq("claude-fable-5-1 off → empty shape", anthropicThinkingShape(modelId: "claude-fable-5-1", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), [])
-    checkEq("claude-opus-4-6 off → explicit disabled (server default is ON)", anthropicThinkingShape(modelId: "claude-opus-4-6", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
-    checkEq("claude-opus-4.8 (dotted) off → explicit disabled", anthropicThinkingShape(modelId: "anthropic/claude-opus-4.8", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
-    checkEq("claude-sonnet-4-5 off → nothing (legacy default is off)", anthropicThinkingShape(modelId: "claude-sonnet-4-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), [])
-    check("wire re-derivation agrees: Claude 5 never gets the literal", wireThinkingField(modelId: "claude-fable-5", disabledIntent: true) == nil)
-    checkEq("wire re-derivation agrees: 4.6 gets it", json(wireThinkingField(modelId: "claude-opus-4-6", disabledIntent: true)!), #"{"type":"disabled"}"#)
-    checkEq("claude 5 ON → adaptive effort", anthropicThinkingShape(modelId: "claude-fable-5", supportsReasoning: true, level: .high, maxTokens: 8192)["effort"] as? String, "high")
-    checkEq("claude 4.5 ON → budget", anthropicThinkingShape(modelId: "claude-sonnet-4-5", supportsReasoning: true, level: .medium, maxTokens: 8192).keys.sorted(), ["budget_tokens"])
-    check("non-Claude id on the Anthropic protocol (MiniMax-M3) → no disabled literal", anthropicThinkingShape(modelId: "MiniMax-M3", supportsReasoning: true, level: .off, maxTokens: 8192).isEmpty)
+    checkEq("Claude 5 OFF becomes an explicit intent, not an empty shape", anthropicThinkingShape(modelId: "claude-fable-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("Claude Opus 5 OFF intent", anthropicThinkingShape(modelId: "claude-opus-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("Fable 5.1 OFF intent", anthropicThinkingShape(modelId: "claude-fable-5-1", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("Sonnet 5.5 OFF intent", anthropicThinkingShape(modelId: "claude-sonnet-5-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("Claude 4.6 OFF intent", anthropicThinkingShape(modelId: "claude-opus-4-6", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("Claude 4.8 dotted OFF intent", anthropicThinkingShape(modelId: "anthropic/claude-opus-4.8", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), ["disabled"])
+    checkEq("legacy Claude 4.5 OFF remains omitted", anthropicThinkingShape(modelId: "claude-sonnet-4-5", supportsReasoning: true, level: .off, maxTokens: 8192).keys.sorted(), [])
+    checkEq("wire: Opus 5 uses adaptive + low effort", json(wireThinkingBody(modelId: "claude-opus-5", disabledIntent: true)!), #"{"output_config":{"effort":"low"},"thinking":{"display":"summarized","type":"adaptive"}}"#)
+    checkEq("wire: Sonnet 5.5 uses between_tools", json(wireThinkingBody(modelId: "claude-sonnet-5-5", disabledIntent: true)!), #"{"thinking":{"type":"between_tools"}}"#)
+    checkEq("wire: Sonnet 5 accepts disabled", json(wireThinkingBody(modelId: "claude-sonnet-5", disabledIntent: true)!), #"{"thinking":{"type":"disabled"}}"#)
+    checkEq("wire: Claude 4.6 accepts disabled", json(wireThinkingBody(modelId: "claude-opus-4-6", disabledIntent: true)!), #"{"thinking":{"type":"disabled"}}"#)
+    check("wire: legacy and unknown ids stay unmodified", wireThinkingBody(modelId: "claude-sonnet-4-5", disabledIntent: true) == nil && wireThinkingBody(modelId: "MiniMax-M3", disabledIntent: true) == nil)
+    checkEq("Claude 4.7+ supports the separate xhigh tier", thinkingEffort(for: .xhigh, modelId: "claude-sonnet-4-7"), "xhigh")
+    checkEq("Claude 4.6 maps xhigh to max", thinkingEffort(for: .xhigh, modelId: "claude-sonnet-4-6"), "max")
+    checkEq("Claude 5 ON keeps requested adaptive effort", anthropicThinkingShape(modelId: "claude-fable-5", supportsReasoning: true, level: .high, maxTokens: 8192)["effort"] as? String, "high")
+    checkEq("legacy Claude 4.5 ON uses budget", anthropicThinkingShape(modelId: "claude-sonnet-4-5", supportsReasoning: true, level: .medium, maxTokens: 8192).keys.sorted(), ["budget_tokens"])
 }
 
 print("▶️  6. deepseek-flash hits the DeepSeek rule")
@@ -454,8 +485,8 @@ do {
         check("Anthropic: echo gated on the interleaved field, not the toggle", anth.contains("let echoReasoning           = modelMayReason && modelRequiresInterleave"))
         check("Anthropic: never on the official endpoint", anth.contains("!provider.isOfficialAnthropicEndpoint,"))
         check("patcher splices thinking at content[0]", http.contains("contentArray.insert([\n                \"type\": \"thinking\",\n                \"thinking\": thinkingText,\n            ], at: 0)"))
-        check("Claude 5 excluded from the disabled literal (resolver)", res.contains("return AnthropicProvider.modelAcceptsExplicitThinkingDisabled(modelId)\n            ? [\"disabled\": true]\n            : [:]"))
-        check("Claude 5 excluded from the disabled literal (wire)", http.contains("AnthropicProvider.modelAcceptsExplicitThinkingDisabled(modelId),"))
+        check("Claude OFF intent is selected per model (resolver)", res.contains("return AnthropicProvider.offThinking(for: modelId) == .omit\n            ? [:]\n            : [\"disabled\": true]"))
+        check("Claude 5 wire mapping supports disabled, between_tools, and low effort", http.contains("switch AnthropicProvider.offThinking(for: modelId) {") && http.contains("thinking = [\"type\": \"between_tools\"]") && http.contains("effort = \"low\""))
         check("accepts-disabled is 4.6 ≤ v < 5", ap.contains("return v.major == 4 && v.minor >= 6"))
         check("deepseek-flash sibling rule registered", res.contains("scope: .modelPattern(\"deepseek-flash*\")"))
         // [T-ios-cerebras-reasoning-400] issue #361.

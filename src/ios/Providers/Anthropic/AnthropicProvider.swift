@@ -125,6 +125,12 @@ final class AnthropicProvider: LLMProvider {
         return v.major > 4 || (v.major == 4 && v.minor >= 6)
     }
 
+    /// Claude 4.7 and later accept the distinct `xhigh` effort tier.
+    static func supportsXhighEffort(_ modelId: String) -> Bool {
+        guard let v = parseClaudeVersion(modelId) else { return false }
+        return v.major > 4 || (v.major == 4 && v.minor >= 7)
+    }
+
     /// Claude 4.6 and later use *adaptive* thinking — `thinking.type="adaptive"` plus
     /// `output_config.effort = "low"|"medium"|"high"|"xhigh"|"max"` — and silently
     /// ignore the older `thinking.type="enabled" + budget_tokens` form. Older Claude
@@ -142,23 +148,35 @@ final class AnthropicProvider: LLMProvider {
     /// call burns its whole budget on thinking and returns empty text (the
     /// reason `setThinkingDisabled` exists at all).
     ///
-    /// Claude 5+ does NOT. The API rejects the value outright:
-    ///
-    ///     [invalid_request_error] "thinking.type.disabled" is not supported
-    ///     for this model. Thinking defaults to adaptive mode when not
-    ///     specified; use "thinking.type.enabled" with "budget_tokens" for
-    ///     extended thinking.
-    ///
-    /// So on 5+ the correct encoding of "off" is to send NO thinking field —
-    /// the server's adaptive default handles it. Reported against fable 5
-    /// (Claude Opus 5, official OAuth) where every non-thinking message 400'd.
-    ///
-    /// Deliberately keyed on the version rather than a model allowlist: this is
-    /// a generation-wide API contract change, and an allowlist would 400 again
-    /// on the next Claude 5 variant nobody remembered to add.
+    /// Claude 5+ rejects the literal `disabled` value, but the supported
+    /// alternative is model-specific: Sonnet 5.5 uses `between_tools`; most
+    /// other Claude 5+ models remain adaptive and use low effort. See
+    /// `offThinking(for:)` for the complete mapping.
     static func modelAcceptsExplicitThinkingDisabled(_ modelId: String) -> Bool {
         guard let v = parseClaudeVersion(modelId) else { return false }
         return v.major == 4 && v.minor >= 6
+    }
+
+    /// How the provider should encode the user's "thinking off" intent.
+    /// Anthropic's adaptive models do not share one universal off encoding:
+    /// Sonnet 5.5 accepts `between_tools`, while other Claude 5+ models either
+    /// use adaptive low effort or (for Sonnet 5) accept `disabled`.
+    enum OffThinking: Equatable {
+        case omit
+        case disabled
+        case betweenTools
+        case lowEffort
+    }
+
+    static func offThinking(for modelId: String) -> OffThinking {
+        guard let v = parseClaudeVersion(modelId) else { return .omit }
+        if v.major < 4 || (v.major == 4 && v.minor < 6) { return .omit }
+        if v.major == 4 { return .disabled }
+        if v.major == 5, modelId.lowercased().contains("sonnet") {
+            if v.minor == 0 { return .disabled }
+            if v.minor == 5 { return .betweenTools }
+        }
+        return .lowEffort
     }
 
     /// Applies the per-model temperature policy: returns nil if the model rejects temperature.

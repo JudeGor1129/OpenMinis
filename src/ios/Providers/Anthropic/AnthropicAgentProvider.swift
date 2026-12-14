@@ -113,19 +113,11 @@ final class AnthropicAgentProvider: AgentProvider {
             RequestBodyPatcher.setThinkingBudget(budget)
             logger.info("Thinking enabled (budget): budget_tokens=\(budget)")
         } else if thinkShape["disabled"] != nil {
-            // Adaptive-generation models (4.6+/5) think by DEFAULT when the
-            // request carries no thinking field at all — "off" must be sent
-            // explicitly, or small-maxTokens calls burn the whole budget on
-            // thinking_tokens and return zero text (observed: voice-correction
-            // call with max_tokens=256 → stop_reason=max_tokens,
-            // thinking_tokens=256/256, empty body). Legacy (<=4.5) models
-            // default to no thinking, so absence is fine there.
-            // [T-ios-thinking-flag-cross-request] Stamp the model this intent
-            // belongs to — the flag is process-global and another Anthropic
-            // request (e.g. title generation, also `.off`, possibly a different
-            // model) may reach the wire between this set and its take.
+            // Stamp the OFF intent with this model so an interleaved request
+            // cannot apply it to another Claude model. The wire patcher maps
+            // this intent to disabled, between_tools, or adaptive + low effort.
             RequestBodyPatcher.setThinkingDisabled(modelId: model.id)
-            logger.info("Thinking explicitly DISABLED (adaptive default-on model, level=off) model=\(self.model.id)")
+            logger.info("Thinking OFF intent (adaptive model, level=off) model=\(model.id) wire=\(AnthropicProvider.offThinking(for: model.id))")
         }
 
         // Anthropic-compat proxies (e.g. DeepSeek's deepseek-v4-pro endpoint
@@ -474,17 +466,13 @@ final class AnthropicAgentProvider: AgentProvider {
     /// Map our ThinkingLevel onto Anthropic adaptive thinking effort strings.
     /// Used for Claude 4.6+ which take `output_config.effort` instead of
     /// `thinking.budget_tokens`.
-    ///
-    /// xhigh maps to "max" to match Anthropic's nomenclature (low/medium/high/max);
-    /// CLIProxyAPI's models.json shows opus 4.7 advertises levels
-    /// `[low, medium, high, xhigh, max]` so both `xhigh` and `max` are accepted,
-    /// but `max` is the more universally recognized token across 4.6 and 4.7.
-    static func thinkingEffort(for level: ThinkingLevel) -> String {
+    static func thinkingEffort(for level: ThinkingLevel, modelId: String) -> String {
         switch level {
         case .off: return "low"  // never reached: caller checks isEnabled first
         case .low: return "low"
         case .medium: return "medium"
         case .high: return "high"
+        case .xhigh where AnthropicProvider.supportsXhighEffort(modelId): return "xhigh"
         case .xhigh, .max, .ultra: return "max"
         }
     }

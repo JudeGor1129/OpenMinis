@@ -50,6 +50,12 @@ enum ThinkingLevelCatalog {
         // picker, with no error anywhere. Same class as the gpt-5.6-sol case the
         // comment above describes, reached by the other branch.
         ({ Self.normalizedHasPrefix($0, "claude-opus-5") }, .max),
+        // Claude Sonnet 5.5 is not in models.dev yet; keep its declared
+        // low…max range available for direct and dotted first-party ids.
+        ({ Self.normalizedHasPrefix($0, "claude-sonnet-5-5") }, .max),
+        // [FIX-261110-02] Fable 5.2 is absent from models.dev; retain its
+        // declared low…max range even when the online catalog is unavailable.
+        ({ Self.normalizedHasPrefix($0, "claude-fable-5-2") }, .max),
         // [T-deepseek-flash-scope] GH#356. DeepSeek's ladder is
         // ["low","high","max"] — no xhigh, which it rejects the same way Ark's
         // seed models do.

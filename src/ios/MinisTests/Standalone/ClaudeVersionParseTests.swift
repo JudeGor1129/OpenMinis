@@ -1,12 +1,9 @@
 // Tests for [T-claude-version-parse] — round-2 item M16, iOS half.
 //
 // Pins 500abe41b (single-segment versions: `claude-fable-5` → (5,0)) and
-// 69be65763 (no `thinking.type=disabled` for Claude 5+). One regex on the
-// lowercased id drives three wire decisions:
-//   * modelRejectsTemperature      — ≥ 4.6 drops `temperature`
-//   * modelUsesAdaptiveThinking    — ≥ 4.6 sends `output_config.effort`
-//   * modelAcceptsExplicitThinkingDisabled — 4.6 ≤ v < 5 ONLY
-// so a parse miss silently sends the wrong body to a whole generation.
+// 69be65763 (no literal `thinking.type=disabled` for most Claude 5+ models).
+// The parsed version drives temperature, adaptive mode, explicit-disabled support,
+// xhigh support, and the model-specific OFF encoding.
 //
 // Port: AnthropicProvider.parseClaudeVersion + the three predicates
 // (Providers/Anthropic/AnthropicProvider.swift ~L73-140), verbatim; the
@@ -151,7 +148,7 @@ do {
         check("acceptsExplicitThinkingDisabled = 4.6 ≤ v < 5", ap.contains("return v.major == 4 && v.minor >= 6"))
         check("effectiveTemperature consults the predicate", ap.contains("if Self.modelRejectsTemperature(model.id) { return nil }"))
         check("the wire patcher strips temperature for ≥ 4.6", http.contains("if AnthropicProvider.modelRejectsTemperature(modelId) {\n            json.removeValue(forKey: \"temperature\")"))
-        check("resolver's off shape asks acceptsExplicitThinkingDisabled, not adaptive", res.contains("return AnthropicProvider.modelAcceptsExplicitThinkingDisabled(modelId)\n            ? [\"disabled\": true]"))
+        check("resolver forwards per-model OFF intent", res.contains("return AnthropicProvider.offThinking(for: modelId) == .omit\n            ? [:]\n            : [\"disabled\": true]"))
     }
 }
 

@@ -845,22 +845,13 @@ enum ThinkingRuleResolver {
         return Int(id[id.index(after: dot)..<range.upperBound])
     }
 
-    /// The abstract thinking shape for an Anthropic request, as a small dictionary the
-    /// caller translates into RequestBodyPatcher calls.
-    ///
     ///   `["effort": "<tier>"]`      → adaptive thinking (Claude 4.6+)
     ///   `["budget_tokens": N]`      → legacy budget thinking (≤4.5)
-    ///   `["disabled": true]`        → adaptive model with thinking OFF; must be sent
-    ///                                 explicitly because those models think by DEFAULT
-    ///                                 when no thinking field is present, which burns a
-    ///                                 small max_tokens entirely on thinking and returns
-    ///                                 empty text. Claude 4.6-4.x ONLY — see
-    ///                                 `modelAcceptsExplicitThinkingDisabled`.
-    ///   `[:]`                       → send nothing. Correct for legacy models (OFF is
-    ///                                 their default) AND for Claude 5+, which rejects
-    ///                                 `thinking.type.disabled` outright and defaults to
-    ///                                 adaptive when the field is absent.
-    ///                                 [T-ios-claude5-thinking-disabled-400]
+    ///   `["disabled": true]`        → intent to turn thinking off on any adaptive
+    ///                                 model; the wire encoding is model-specific
+    ///                                 (disabled / between_tools / adaptive + low).
+    ///   `[:]`                       → send nothing. Correct for legacy models and
+    ///                                 non-Claude providers whose default is off.
     static func anthropicThinkingShape(
         modelId: String,
         supportsReasoning: Bool?,
@@ -870,7 +861,7 @@ enum ThinkingRuleResolver {
         let adaptive = AnthropicProvider.modelUsesAdaptiveThinking(modelId)
         if level.isEnabled, supportsReasoning ?? false {
             if adaptive {
-                return ["effort": AnthropicAgentProvider.thinkingEffort(for: level)]
+                return ["effort": AnthropicAgentProvider.thinkingEffort(for: level, modelId: modelId)]
             }
             let budget = AnthropicAgentProvider.thinkingBudget(
                 for: LLMModel(id: modelId, displayName: modelId, provider: "resolver",
@@ -879,13 +870,11 @@ enum ThinkingRuleResolver {
             )
             return budget > 0 ? ["budget_tokens": budget] : [:]
         }
-        // [T-ios-claude5-thinking-disabled-400] Note this is NOT `adaptive`:
-        // that is true for 4.6+ AND 5+, but only 4.6-4.x accepts the explicit
-        // disabled value. Claude 5+ 400s on it and treats an absent field as
-        // adaptive — which is exactly what OFF wants.
-        return AnthropicProvider.modelAcceptsExplicitThinkingDisabled(modelId)
-            ? ["disabled": true]
-            : [:]
+        // The resolver carries only the user's OFF intent; RequestBodyPatcher
+        // derives the per-model wire value from the on-wire model identifier.
+        return AnthropicProvider.offThinking(for: modelId) == .omit
+            ? [:]
+            : ["disabled": true]
     }
 
     /// [T-ios-qwen-extra-body-400] The Qwen thinking budget for this level, already

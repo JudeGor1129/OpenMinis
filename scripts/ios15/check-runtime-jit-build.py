@@ -11,6 +11,12 @@ def main():
     assert text.count('main "$@"')==1
     prefix=text.rsplit('main "$@"',1)[0]
     subprocess.run(['bash','-n',str(BUILD)],check=True)
+    package=(ROOT/'scripts/ios15/package-trollstore.sh').read_text()
+    assert 'RUNTIME_JIT="${MINIS_EXPERIMENTAL_RUNTIME_JIT:-0}"' in package
+    assert 'MINIS_EXPERIMENTAL_RUNTIME_JIT must be 0 or 1' in package
+    assert 'Minis-iOS15-TrollStore${JIT_SUFFIX}-test.ipa' in package
+    assert 'No StikDebug' in package and 'does not grant JIT permission' in package
+    assert 'AOJIT/interpreter fallback' in package
     assert "MINIS_EXPERIMENTAL_RUNTIME_JIT: ${{ github.event_name == 'workflow_dispatch' && inputs.experimental_runtime_jit && '1' || '0' }}" in workflow
     assert "experimental_runtime_jit:\n        description:" in workflow
     group=workflow.split('      experimental_runtime_jit:',1)[1].split('      aojit_off:',1)[0]

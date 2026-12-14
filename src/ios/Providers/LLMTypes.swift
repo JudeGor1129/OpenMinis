@@ -147,6 +147,17 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         maxOutputTokens: 128_000
     )
 
+    /// [FIX-261110-02] Claude Fable 5.2: 1M context and 128K output. The
+    /// model uses adaptive thinking only; Anthropic's model/version gates are
+    /// applied by AnthropicProvider and ClaudeCLIMimicry.
+    static let claudeFable52 = LLMModel(
+        id: "claude-fable-5-2",
+        displayName: "Claude Fable 5.2",
+        provider: "Anthropic",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000
+    )
+
     /// Fable 5.1 is adaptive-thinking ONLY — deliberately no manual thinking
     /// budget is modeled here. Declaring a min/max budget makes the server read
     /// the model as hybrid-thinking and reject the request upstream. The
@@ -164,11 +175,10 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
     /// [T-anthropic-opus55] Adaptive-thinking only, like Fable 5.1 above: Opus
     /// 5.5 REJECTS `thinking.type: "disabled"` with
     ///   400 … not supported for this model
-    /// so the request must carry adaptive thinking or no `thinking` field at
-    /// all. `AnthropicProvider.modelAcceptsExplicitThinkingDisabled` already
-    /// answers false for it (its version gate is `major == 4 && minor >= 6`,
-    /// and this is major 5), so no change was needed there — but that is a
-    /// load-bearing accident, and `AnthropicOpus55ThinkingTests` pins it.
+    /// so `thinking.type: "disabled"` is never sent. Its OFF intent is encoded
+    /// as adaptive low effort by `AnthropicProvider.offThinking(for:)`.
+    /// `modelAcceptsExplicitThinkingDisabled` still correctly answers false for
+    /// this major-5 model; `AnthropicOpus55ThinkingTests` pins that distinction.
     ///
     /// Also gated on the CLI fingerprint: Anthropic requires
     /// `claude-cli >= 2.1.280` for this id, which is why `ClaudeCLIMimicry`
@@ -206,6 +216,16 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         maxOutputTokens: 128_000
     )
 
+    /// [T-anthropic-sonnet55] Claude Sonnet 5.5: 1M context and 128K output.
+    /// This model has a provider-specific `between_tools` mode for "thinking off".
+    static let claudeSonnet55 = LLMModel(
+        id: "claude-sonnet-5-5",
+        displayName: "Claude Sonnet 5.5",
+        provider: "Anthropic",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000
+    )
+
     static let claudeSonnet5 = LLMModel(
         id: "claude-sonnet-5",
         displayName: "Claude Sonnet 5",
@@ -231,7 +251,7 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
     )
 
     static let allAnthropic: [LLMModel] = [
-        .claudeFable51, .claudeFable5, .claudeOpus55, .claudeOpus5, .claudeOpus48, .claudeOpus46, .claudeSonnet5, .claudeSonnet46, .claudeHaiku45,
+        .claudeFable52, .claudeFable51, .claudeFable5, .claudeOpus55, .claudeOpus5, .claudeOpus48, .claudeOpus46, .claudeSonnet55, .claudeSonnet5, .claudeSonnet46, .claudeHaiku45,
     ]
 
     // MARK: - Gemini Models

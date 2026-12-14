@@ -177,19 +177,19 @@ private let logger = AppLogger(category: "AnthropicStreamTransport")
 /// negotiation header (it names message-API betas), meaningless on a token
 /// request and a gratuitous difference from what the real CLI sends there.
 ///
-/// On bumping: `User-Agent` tracks the CLI release. The `X-Stainless-*` values
-/// do NOT move with it — `X-Stainless-Package-Version` tracks the Anthropic
-/// TypeScript SDK and `X-Stainless-Runtime-Version` the Node runtime, both on
-/// cadences independent of the CLI.
+/// On bumping: advertise a CLI version only when the matching wire shape has
+/// been measured. SDK and Node versions have independent release cadences;
+/// update those fields only from the same captured client profile, not by
+/// assuming they move with the CLI.
 enum ClaudeCLIMimicry {
     static let headers: [String: String] = [
-        "User-Agent": "claude-cli/2.1.280 (external, cli)",
+        "User-Agent": "claude-cli/2.1.321 (external, cli)",
         "X-Stainless-Lang": "js",
-        "X-Stainless-Package-Version": "0.106.0",
+        "X-Stainless-Package-Version": "0.128.0",
         "X-Stainless-OS": "Linux",
         "X-Stainless-Arch": "arm64",
         "X-Stainless-Runtime": "node",
-        "X-Stainless-Runtime-Version": "v24.18.0",
+        "X-Stainless-Runtime-Version": "v26.12.1",
         "X-Stainless-Retry-Count": "0",
         "X-Stainless-Timeout": "600",
         "X-App": "cli",
@@ -789,24 +789,23 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
         // backend/internal/pkg/claude/constants.go.
         let existing = mutable.value(forHTTPHeaderField: "anthropic-beta") ?? ""
         // [T-anthropic-redact-thinking] `redact-thinking-2026-02-12` is
-        // intentionally OMITTED. With it, the server returns thinking content
-        // blocks whose `thinking` text is blanked ("") — only `signature` is
-        // populated — so Claude 4.6+ adaptive-thinking models (sonnet-5,
-        // opus-4-8, …) reason (usage.thinking_tokens > 0) but the plaintext is
-        // never shown in the UI. Claude Code's official CLI only pushes this beta
-        // when `showThinkingSummaries !== true` (anthropics/
-        // claude-code#31326; code.claude.com/docs model-config notes interactive
-        // API sessions get redacted thinking by default unless
-        // showThinkingSummaries: true). Dropping it = always the
-        // showThinkingSummaries:true behavior, so thinking text is visible. The
-        // other 7 OAuth betas are unchanged.
+        // intentionally OMITTED. With it, the server blanks the thinking text
+        // while retaining only its signature; Claude 4.6+ can then spend tokens
+        // reasoning without showing the plaintext in the UI. Claude Code's
+        // official CLI only pushes this beta when `showThinkingSummaries !== true`
+        // (anthropics/claude-code#31326; code.claude.com/docs model-config notes
+        // interactive sessions get redacted by default unless summaries are
+        // enabled). Omitting it preserves visible thinking summaries. Keep this
+        // list aligned with the measured 2.1.321 OAuth fingerprint; never infer
+        // optional betas.
         let mimicryBetas = [
             "claude-code-20250219",
             "oauth-2025-04-20",
             "interleaved-thinking-2025-05-14",
-            "prompt-caching-scope-2026-01-05",
-            "effort-2025-11-24",
             "context-management-2025-06-27",
+            "prompt-caching-scope-2026-01-05",
+            "thinking-token-count-2026-05-13",
+            "effort-2025-11-24",
             "extended-cache-ttl-2025-04-11",
         ]
         var flags = existing.isEmpty ? [] : existing.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1571,7 +1570,7 @@ enum RequestBodyPatcher {
     /// — Claude 4.6+ rejects temperature entirely, so we drop it.
     static func injectThinkingConfig(into request: NSMutableURLRequest) {
         let budget = takeThinkingBudget()
-        let effort = takeThinkingEffort()
+        var effort = takeThinkingEffort()
         let (disabledRaw, disabledForModel) = takeThinkingDisabled()
         // Nothing to do if the caller didn't set any thinking intent for this request.
         guard budget > 0 || effort != nil || disabledRaw else { return }
@@ -1596,28 +1595,30 @@ enum RequestBodyPatcher {
             logger.info("[Thinking] dropped cross-request disable intent set for \(disabledForModel) — this request is \(modelId)")
         }
 
-        if disabled {
-            // Explicit off. Only 4.6-4.x needs it on the wire (their server
-            // default is thinking-on); legacy models are off by omission, and
-            // enable-intent always wins if both were set.
-            //
-            // [T-ios-claude5-thinking-disabled-400] Claude 5+ is excluded even
-            // though it is "adaptive": it rejects the value with
-            // `"thinking.type.disabled" is not supported for this model` and
-            // defaults to adaptive when the field is absent. This is the OAuth
-            // wire path (fable 5 / Opus 5 login), i.e. exactly where the 400
-            // was reported — it re-derives the decision from the on-wire model
-            // id rather than reusing the resolver's shape, so it needs the same
-            // gate independently.
-            if useAdaptive,
-               AnthropicProvider.modelAcceptsExplicitThinkingDisabled(modelId),
-               budget <= 0, effort == nil {
-                json["thinking"] = ["type": "disabled"]
+        if disabled, budget <= 0, effort == nil {
+            // Re-derive from the wire model id. Claude 5 variants do not share
+            // one "off" encoding: `disabled` 400s for most, and omitting the
+            // field leaves adaptive models at their default effort.
+            let thinking: [String: Any]
+            switch AnthropicProvider.offThinking(for: modelId) {
+            case .omit:
+                return
+            case .disabled:
+                thinking = ["type": "disabled"]
+            case .betweenTools:
+                thinking = ["type": "between_tools"]
+            case .lowEffort:
+                thinking = [:]
+                effort = "low"
+            }
+            if !thinking.isEmpty {
+                json["thinking"] = thinking
                 if let newBody = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) {
                     request.httpBody = newBody
                 }
+                return
             }
-            if budget <= 0, effort == nil { return }
+            // `.lowEffort` deliberately falls through to adaptive + effort=low.
         }
 
         // Beta headers: each protocol needs its own beta token. Append without

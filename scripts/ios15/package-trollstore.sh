@@ -2,6 +2,13 @@
 # CI-only TrollStore test package. No developer certificate/profile required.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+RUNTIME_JIT="${MINIS_EXPERIMENTAL_RUNTIME_JIT:-0}"
+case "$RUNTIME_JIT" in
+  0|1) ;;
+  *) echo 'error: MINIS_EXPERIMENTAL_RUNTIME_JIT must be 0 or 1' >&2; exit 1 ;;
+esac
+JIT_SUFFIX=''
+if [[ "$RUNTIME_JIT" == 1 ]]; then JIT_SUFFIX='-runtime-jit'; fi
 SOURCE=build/ios15/DerivedData/Build/Products/Release-iphoneos/Minis.app
 STAGE=build/ios15/trollstore-stage
 OUT=build/ios15/artifacts
@@ -69,7 +76,7 @@ codesign --force --sign - --timestamp=none --entitlements "$APP_ENT" "$APP"
 codesign --verify --deep --strict "$APP"
 codesign -d --entitlements :- "$APP" > ci-logs/trollstore-entitlements.plist 2> ci-logs/trollstore-signature.txt
 python3 scripts/ios15/verify-privileged-entitlements.py ci-logs/trollstore-entitlements.plist ci-logs/system-helper-entitlements.plist
-IPA="$OUT/Minis-iOS15-TrollStore-test.ipa"
+IPA="$OUT/Minis-iOS15-TrollStore${JIT_SUFFIX}-test.ipa"
 rm -f "$IPA"
 (cd "$STAGE" && /usr/bin/zip -qry -y "$OLDPWD/$IPA" Payload)
 unzip -t "$IPA" | tail -1
@@ -90,4 +97,20 @@ System access is default OFF, foreground-only, path-tiered, confirmed before
 write, backed up, audited and rollback-capable. Test launch and existing chat
 data before enabling read-only identity verification on the target device.
 NOTES
+if [[ "$RUNTIME_JIT" == 1 ]]; then
+  cat >> "$OUT/INSTALL-NOTES.txt" <<'JITNOTES'
+This IPA was built with the experimental runtime JIT emitter enabled. This
+build flag does not grant JIT permission. The App checks CS_DEBUGGED before
+mapping executable memory; permission denial or initialization failure keeps
+the existing AOJIT/interpreter fallback. The setting remains off by default;
+JIT must be explicitly requested in Minis and is applied only on next launch.
+A ready status/counters do not prove generated code was executed. No StikDebug
+launch integration or automatic TrollStore permission grant is claimed here.
+JITNOTES
+else
+  cat >> "$OUT/INSTALL-NOTES.txt" <<'NOJITNOTES'
+This IPA was built without the experimental runtime JIT emitter. AOJIT and the
+existing interpreter fallback remain available.
+NOJITNOTES
+fi
 echo "IPA ready: $IPA"

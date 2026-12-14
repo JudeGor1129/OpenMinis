@@ -8,6 +8,13 @@ python3 scripts/ios15/check-no-scroll-diagnostics.py
 python3 scripts/ios15/check-home-lifecycle.py --require-swift
 python3 scripts/ios15/check-user-question.py --require-swift
 python3 scripts/ios15/check-message-pagination.py
+python3 scripts/ios15/check-claude-fable52-backport.py
+(
+  cd src/ios/MinisTests/Standalone
+  swift ClaudeFable52Tests.swift
+  swift ClaudeVersionParseTests.swift
+  swift ThinkingPassbackMatrixTests.swift
+)
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 
