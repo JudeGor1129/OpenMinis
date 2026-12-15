@@ -66,14 +66,26 @@ final class AOJITSettingsModel: ObservableObject {
     /// matches none of the recorded images, and only called from the warning
     /// alert (AOJITSettingsSection). The work is done in the guest by
     /// AOJITRestore/restore.sh; see its header for the safety steps.
+    func hasBundledRestorePackages(_ image: AOJITImage) -> Bool {
+        guard !image.restorePackages.isEmpty,
+              let bundled = Bundle.main.url(forResource: "AOJITRestore", withExtension: nil),
+              let version = image.build.package.split(separator: " ").last.map(String.init) else {
+            return false
+        }
+        return image.restorePackages.allSatisfy { package in
+            FileManager.default.fileExists(atPath: bundled.appendingPathComponent("\(package)-\(version).apk").path)
+        }
+    }
+
     func restore(_ image: AOJITImage) {
         guard !image.restorePackages.isEmpty, fixing == nil else { return }
         guard ISHKernel.shared.isBooted else {
             fixError = AppLocalized("The Shell Container is not running yet. Open the terminal once, then try again.")
             return
         }
-        guard let bundled = Bundle.main.url(forResource: "AOJITRestore", withExtension: nil) else {
-            fixError = AppLocalized("The bundled packages are missing from this build of the app.")
+        guard hasBundledRestorePackages(image),
+              let bundled = Bundle.main.url(forResource: "AOJITRestore", withExtension: nil) else {
+            fixError = AppLocalized("Bundled core recovery packages are unavailable in this build. Restore was disabled; no changes have been made.")
             return
         }
         fixing = image.id
@@ -214,20 +226,25 @@ struct AOJITSettingsSection: View {
             }
             // Plan B only when the installed file is not in the family at all.
             if !image.restorePackages.isEmpty, case .mismatch = state {
-                Text("You can put back the build bundled with Minis.")
-                    .font(.caption2).foregroundStyle(.secondary)
-                Button(role: .destructive) {
-                    pendingRestore = image
-                } label: {
-                    if model.fixing == image.id {
-                        HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Restoring…") }
-                    } else {
-                        Text("Restore bundled \(image.build.package)")
+                if model.hasBundledRestorePackages(image) {
+                    Text("You can put back the build bundled with Minis.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Button(role: .destructive) {
+                        pendingRestore = image
+                    } label: {
+                        if model.fixing == image.id {
+                            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Restoring…") }
+                        } else {
+                            Text("Restore bundled \(image.build.package)")
+                        }
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(model.fixing != nil)
+                } else {
+                    Text(AppLocalized("Bundled core recovery packages are unavailable in this build. Restore was disabled; no changes have been made."))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.fixing != nil)
             }
             if image.apkSpec != nil, needsFix(image) {
                 Button {

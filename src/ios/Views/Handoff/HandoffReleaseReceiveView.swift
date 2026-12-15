@@ -35,7 +35,13 @@ struct HandoffReleaseReceiveView: View {
                     }
                     ForEach(preview.rows) { row in
                         Section(header: Text(row.document.name)) {
-                            Text(row.identical ? "Identical — no change" : (row.localHash == nil ? "New document" : "Conflict — local content differs"))
+                            if row.identical {
+                                Text("Identical — no change")
+                            } else if row.localHash == nil {
+                                Text("New document")
+                            } else {
+                                Text("Conflict — local content differs")
+                            }
                             Text("SHA-256: \(row.document.item.contentHash)").font(.caption).textSelection(.enabled)
                             if !row.identical {
                                 Picker("Action", selection: Binding(get: { choices[row.id] ?? .skip }, set: { choices[row.id] = $0 })) {
@@ -95,10 +101,10 @@ struct HandoffReleaseReceiveView: View {
                 let checked = try await HandoffReleaseStore.shared.preview(opened)
                 guard ticket == generation, !lock.appIsLocked else { return }
                 preview = checked
-                status = "Encryption, manifest MAC, exact package scope and every document hash verified. All actions default to Skip."
+                status = AppLocalized("Encryption, manifest MAC, exact package scope and every document hash verified. All actions default to Skip.")
             } catch {
                 guard ticket == generation else { return }
-                status = (error as? LocalizedError)?.errorDescription ?? "Could not verify this Handoff. Nothing was imported."
+                status = (error as? LocalizedError)?.errorDescription ?? AppLocalized("Could not verify this Handoff. Nothing was imported.")
             }
         }
     }
@@ -109,10 +115,10 @@ struct HandoffReleaseReceiveView: View {
             defer { busy = false }
             do {
                 let n = try await HandoffReleaseStore.shared.apply(checked, choices: choices)
-                status = "Imported \(n) document(s). Undo is available for up to 7 days."
+                status = AppLocalized("Imported \(n) document(s). Undo is available for up to 7 days.")
                 imported = true; preview = nil; choices = [:]
             } catch {
-                status = (error as? LocalizedError)?.errorDescription ?? "Import failed. Use the Handoff recovery screen if a receipt was created."
+                status = (error as? LocalizedError)?.errorDescription ?? AppLocalized("Import failed. Use the Handoff recovery screen if a receipt was created.")
                 imported = (try? await HandoffReleaseStore.shared.canUndo()) ?? false
                 preview = nil; choices = [:]
             }
@@ -123,8 +129,8 @@ struct HandoffReleaseReceiveView: View {
         busy = true
         Task {
             defer { busy = false }
-            do { let n = try await HandoffReleaseStore.shared.undo(); status = "Undid \(n) document(s)."; imported = false }
-            catch { status = (error as? LocalizedError)?.errorDescription ?? "Undo failed. The recovery receipt was retained." }
+            do { let n = try await HandoffReleaseStore.shared.undo(); status = AppLocalized("Undid \(n) document(s)."); imported = false }
+            catch { status = (error as? LocalizedError)?.errorDescription ?? AppLocalized("Undo failed. The recovery receipt was retained.") }
         }
     }
 }

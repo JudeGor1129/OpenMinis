@@ -12,17 +12,17 @@ enum HandoffReleaseError: LocalizedError {
     case localChanged, unsafeFile, limitExceeded, nothingSelected, undoUnavailable, interrupted
     var errorDescription: String? {
         switch self {
-        case .invalidPackage: return "Handoff validation failed. No unverified content was imported."
-        case .unsupportedScope: return "This Release supports GLOBAL.md and dated memory Markdown only. Other scopes, credentials, moves and partial packages are refused."
-        case .encryptionRequired: return "An authenticated encrypted Handoff package is required."
-        case .passwordRequired: return "Enter the Handoff passphrase, or receive using the intended device key."
-        case .wrongKey: return "The passphrase or device key does not match this Handoff."
-        case .localChanged: return "Local content changed since review. Verify again and choose each action again."
-        case .unsafeFile: return "A document path is unsafe, unreadable, or is not a regular UTF-8 file."
-        case .limitExceeded: return "Handoff exceeds this Release's limits (64 documents, 1 MiB each, 16 MiB total)."
-        case .nothingSelected: return "Select documents and explicitly choose each import action."
-        case .undoUnavailable: return "No unexpired Handoff undo receipt is available."
-        case .interrupted: return "Import was interrupted. Use Undo Handoff to recover; its durable receipt was retained."
+        case .invalidPackage: return AppLocalized("Handoff validation failed. No unverified content was imported.")
+        case .unsupportedScope: return AppLocalized("This Release supports GLOBAL.md and dated memory Markdown only. Other scopes, credentials, moves and partial packages are refused.")
+        case .encryptionRequired: return AppLocalized("An authenticated encrypted Handoff package is required.")
+        case .passwordRequired: return AppLocalized("Enter the Handoff passphrase, or receive using the intended device key.")
+        case .wrongKey: return AppLocalized("The passphrase or device key does not match this Handoff.")
+        case .localChanged: return AppLocalized("Local content changed since review. Verify again and choose each action again.")
+        case .unsafeFile: return AppLocalized("A document path is unsafe, unreadable, or is not a regular UTF-8 file.")
+        case .limitExceeded: return AppLocalized("Handoff exceeds this Release's limits (64 documents, 1 MiB each, 16 MiB total).")
+        case .nothingSelected: return AppLocalized("Select documents and explicitly choose each import action.")
+        case .undoUnavailable: return AppLocalized("No unexpired Handoff undo receipt is available.")
+        case .interrupted: return AppLocalized("Import was interrupted. Use Undo Handoff to recover; its durable receipt was retained.")
         }
     }
 }

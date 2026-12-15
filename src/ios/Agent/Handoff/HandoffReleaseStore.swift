@@ -9,7 +9,7 @@ actor HandoffReleaseStore {
         case skip, importNew, replace
         var id: String { rawValue }
         var title: String {
-            switch self { case .skip: return "Keep local / skip"; case .importNew: return "Import new"; case .replace: return "Replace local (undo available)" }
+            switch self { case .skip: return AppLocalized("Keep local / skip"); case .importNew: return AppLocalized("Import new"); case .replace: return AppLocalized("Replace local (undo available)") }
         }
     }
     struct Row: Identifiable {

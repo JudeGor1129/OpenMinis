@@ -153,12 +153,12 @@ final class NetworkHub: ObservableObject {
             settingsLoadError = nil
         case .setAsideCorrupt(let why):
             settingsAvailable = false
-            settingsLoadError = "Saved Network settings are corrupt and were left untouched: \(why)"
+            settingsLoadError = AppLocalized("Saved Network settings are corrupt and were left untouched: \(why)")
             lastError = settingsLoadError
             logger.error("[Net] refusing to use corrupt settings; no configuration or network side effects will run")
         case .wait(let why):
             settingsAvailable = false
-            settingsLoadError = "Network settings are not safely readable yet: \(why)"
+            settingsLoadError = AppLocalized("Network settings are not safely readable yet: \(why)")
             logger.warning("[Net] settings unavailable; updates and apply are blocked: \(why)")
         }
     }
@@ -186,8 +186,8 @@ final class NetworkHub: ObservableObject {
 
     func update(_ change: (inout NetworkSettings) -> Void) {
         guard settingsAvailable, ProtectedDataGate.isAvailable else {
-            let reason = settingsLoadError ?? "protected data is unavailable"
-            lastError = "Network settings update refused: \(reason)"
+            let reason = settingsLoadError ?? AppLocalized("Protected data is unavailable.")
+            lastError = AppLocalized("Network settings update refused: \(reason)")
             logger.error("[Net] update refused because settings are not reliably readable")
             return
         }
@@ -203,7 +203,7 @@ final class NetworkHub: ObservableObject {
         do {
             try persistSettings(s)
         } catch {
-            lastError = "Network settings were not changed: \(error.localizedDescription)"
+            lastError = AppLocalized("Network settings were not changed: \(error.localizedDescription)")
             logger.error("[Net] update refused: \(error.localizedDescription)")
             return
         }
@@ -239,7 +239,7 @@ final class NetworkHub: ObservableObject {
         let statusRequest = statusGeneration
         guard settingsAvailable, ProtectedDataGate.isAvailable else {
             isApplying = false
-            lastError = "Network apply refused: settings are not reliably readable."
+            lastError = AppLocalized("Network apply refused: settings are not reliably readable.")
             return
         }
         let s = settings
@@ -252,7 +252,7 @@ final class NetworkHub: ObservableObject {
             config = try routingConfig(for: s)
         } catch {
             isApplying = false
-            lastError = "Network apply refused: \(error.localizedDescription)"
+            lastError = AppLocalized("Network apply refused: \(error.localizedDescription)")
             logger.error("[Net] apply refused before side effects: \(error.localizedDescription)")
             return
         }
@@ -726,7 +726,7 @@ final class NetworkHub: ObservableObject {
     @discardableResult
     func saveProxy(_ proxy: ProxyServer, password: String?) -> Bool {
         guard settingsAvailable, ProtectedDataGate.isAvailable else {
-            lastError = "Proxy update refused: network settings are unavailable."
+            lastError = AppLocalized("Proxy update refused: network settings are unavailable.")
             return false
         }
         var previousPassword: String?
@@ -735,7 +735,7 @@ final class NetworkHub: ObservableObject {
                 previousPassword = try NetworkKeychain.password(for: proxy.id)
                 try NetworkKeychain.setPassword(password, for: proxy.id)
             } catch {
-                lastError = "Proxy password was not saved: \(error.localizedDescription)"
+                lastError = AppLocalized("Proxy password was not saved: \(error.localizedDescription)")
                 logger.error("[Net] proxy password save failed: \(error.localizedDescription)")
                 return false
             }
@@ -755,7 +755,7 @@ final class NetworkHub: ObservableObject {
     @discardableResult
     func deleteProxy(_ id: String) -> Bool {
         guard settingsAvailable, ProtectedDataGate.isAvailable else {
-            lastError = "Proxy deletion refused: network settings are unavailable."
+            lastError = AppLocalized("Proxy deletion refused: network settings are unavailable.")
             return false
         }
         guard settings.proxies.contains(where: { $0.id == id }) else { return true }
@@ -764,7 +764,7 @@ final class NetworkHub: ObservableObject {
             previousPassword = try NetworkKeychain.password(for: id)
             try NetworkKeychain.remove(for: id)
         } catch {
-            lastError = "Proxy password could not be removed: \(error.localizedDescription)"
+            lastError = AppLocalized("Proxy password could not be removed: \(error.localizedDescription)")
             logger.error("[Net] proxy deletion refused because Keychain removal failed: \(error.localizedDescription)")
             return false
         }

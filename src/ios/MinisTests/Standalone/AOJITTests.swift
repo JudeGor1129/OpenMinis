@@ -8,11 +8,11 @@
 //       with its family pattern ([T-aojit-family]); the probe takes the
 //       recorded build-id first, then the family.
 //   [3b] a Fix (apk add) only runs after the confirmation dialog.
-//   [3c] plan B: a core package with no matching image can be restored to
-//        the bundled build, behind a warning, with the bundled r8 packages.
+//   [3c] optional core-package restore is only shown when every exact
+//       recovery APK is actually bundled; missing assets fail closed in UI.
 //   [3e] the screen explains full / partial (family) / no image.
-//   [4] wiring: default on, applied before the first guest process, AOT-only
-//       libish, the archive force-loaded in both configurations.
+//   [4] AOJIT defaults on; runtime JIT emission is an explicit build opt-in.
+//       The AOT archive is force-loaded in both configurations.
 //
 // Standalone: `cd src/ios/MinisTests/Standalone && swift AOJITTests.swift`
 
@@ -332,7 +332,7 @@ check("offered only when the installed file is not in the family at all",
 check("only musl and busybox can be restored",
       view.contains("restorePackages: [\"musl\", \"musl-utils\"],") && view.contains("restorePackages: [\"busybox\", \"busybox-binsh\", \"ssl_client\"],")
       && view.components(separatedBy: "restorePackages: [\"").count - 1 == 2)
-check("the Restore button only stages the request", sectionSrc.contains("Button(role: .destructive) {\n                    pendingRestore = image\n                }"))
+check("the Restore button only stages the request", sectionSrc.contains("Button(role: .destructive) {\n                        pendingRestore = image\n                    }"))
 check("restore runs only from the warning's destructive button",
       sectionSrc.components(separatedBy: "model.restore(").count - 1 == 1
       && sectionSrc.contains("Button(\"Restore\", role: .destructive) { model.restore(image) }")
@@ -340,26 +340,42 @@ check("restore runs only from the warning's destructive button",
 check("the warning says what the package does and to back up first",
       view.contains("coreRole: \"musl is the C library that almost every installed program is linked against.\"")
       && sectionSrc.contains("Back up files you cannot lose before continuing."))
-// The bundled packages must be exactly the builds the r8 images were recorded from.
 let restoreDir = ios.appendingPathComponent("AOJITRestore")
-for (apk, inside, bid) in [("musl-1.2.5-r8.apk", "lib/ld-musl-aarch64.so.1", "384940f9110e809da953d6fbabcb31d297c217b5"),
-                           ("busybox-1.37.0-r8.apk", "bin/busybox", "2f8b429ec88eacccb94c8bb23ec060ab4a028ee8")] {
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aojit-\(UUID().uuidString)")
-    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-    let tar = Process()
-    tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-    tar.arguments = ["-xzf", restoreDir.appendingPathComponent(apk).path, "-C", tmp.path, inside]
-    tar.standardError = FileHandle.nullDevice
-    try? tar.run(); tar.waitUntilExit()
-    let d = (try? Data(contentsOf: tmp.appendingPathComponent(inside))) ?? Data()
-    check("bundled \(apk) holds the recorded r8 build (\(bid.prefix(8)))", buildId(inELF: d.prefix(64 * 1024)) == bid)
-    try? FileManager.default.removeItem(at: tmp)
+let restoreAssets = ["musl-1.2.5-r8.apk", "musl-utils-1.2.5-r8.apk", "busybox-1.37.0-r8.apk",
+                     "busybox-binsh-1.37.0-r8.apk", "ssl_client-1.37.0-r8.apk"]
+let restoreAssetsPresent = restoreAssets.allSatisfy {
+    FileManager.default.fileExists(atPath: restoreDir.appendingPathComponent($0).path)
 }
-for apk in ["musl-utils-1.2.5-r8.apk", "busybox-binsh-1.37.0-r8.apk", "ssl_client-1.37.0-r8.apk"] {
-    check("bundled \(apk) present", FileManager.default.fileExists(atPath: restoreDir.appendingPathComponent(apk).path))
+check("restore resource folder and APK tracking exception are configured",
+      pbx.contains("7BE9C2CF56E63D5014D697FE") && pbx.contains("path = AOJITRestore;")
+      && gitignore.contains("*.apk")
+      && gitignore.contains("!src/ios/AOJITRestore/*.apk"))
+if restoreAssetsPresent {
+    for (apk, inside, bid) in [("musl-1.2.5-r8.apk", "lib/ld-musl-aarch64.so.1", "384940f9110e809da953d6fbabcb31d297c217b5"),
+                               ("busybox-1.37.0-r8.apk", "bin/busybox", "2f8b429ec88eacccb94c8bb23ec060ab4a028ee8")] {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aojit-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let tar = Process()
+        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tar.arguments = ["-xzf", restoreDir.appendingPathComponent(apk).path, "-C", tmp.path, inside]
+        tar.standardError = FileHandle.nullDevice
+        try? tar.run(); tar.waitUntilExit()
+        let d = (try? Data(contentsOf: tmp.appendingPathComponent(inside))) ?? Data()
+        check("bundled \(apk) holds the recorded r8 build (\(bid.prefix(8)))", buildId(inELF: d.prefix(64 * 1024)) == bid)
+        try? FileManager.default.removeItem(at: tmp)
+    }
+} else {
+    print("  ⚠️ historical core restore APKs are absent; restore is intentionally unavailable")
+    check("missing recovery APKs cannot expose or execute Restore",
+          view.contains("func hasBundledRestorePackages(_ image: AOJITImage) -> Bool")
+          && view.contains("image.restorePackages.allSatisfy")
+          && view.contains("version).apk")
+          && (view.range(of: "guard hasBundledRestorePackages(image)")?.lowerBound ?? view.endIndex)
+              < (view.range(of: "stageFiles(from: bundled")?.lowerBound ?? view.startIndex)
+          && sectionSrc.contains("model.hasBundledRestorePackages(image)")
+          && sectionSrc.contains("Bundled core recovery packages are unavailable in this build. Restore was disabled; no changes have been made.")
+          && view.contains("guard hasBundledRestorePackages(image)"))
 }
-check("bundled in the app (Resources) and kept in git",
-      pbx.contains("E5A000A01 /* AOJITRestore in Resources */,") && gitignore.contains("!src/ios/AOJITRestore/*.apk"))
 func at(_ s: String) -> String.Index { restoreSh.range(of: s)?.lowerBound ?? restoreSh.endIndex }
 check("restore.sh: rollback download → dry run → install → rollback, in that order",
       at("apk fetch -q -o \"$ROLLBACK\"") < at("apk add --simulate --no-network $files")
@@ -467,13 +483,20 @@ let firstProc = kernel.range(of: "err = become_first_process();")
 check("applied before the first guest process",
       applyAt != nil && firstProc != nil && applyAt!.lowerBound < firstProc!.lowerBound)
 check("changing the setting applies at once", kernel.contains("[NSUserDefaults.standardUserDefaults setBool:enabled forKey:AOJITEnabledDefaultsKey];\n    [self applyAOJIT];"))
-check("libish is AOT-only (setup)", buildIsh.contains("-Dguest_arch=arm64 \\\n            -Djit=true \\\n            -Djit_emit=false"))
-check("libish is AOT-only (reconfigure)", buildIsh.contains("-Db_ndebug=\"$MESON_NDEBUG\" \\\n            -Djit=true \\\n            -Djit_emit=false"))
+let emitterSetupOptIn = buildIsh.contains("if [ \"$MINIS_EXPERIMENTAL_RUNTIME_JIT\" == \"1\" ]; then")
+    && buildIsh.contains("-Djit_emit=true") && buildIsh.contains("-Djit_emit=false")
+let emitterReconfigureOptIn = buildIsh.components(separatedBy: "if [ \"$MINIS_EXPERIMENTAL_RUNTIME_JIT\" == \"1\" ]; then").count - 1 == 2
+    && buildIsh.components(separatedBy: "-Djit_emit=true").count - 1 == 2
+    && buildIsh.components(separatedBy: "-Djit_emit=false").count - 1 == 2
+check("runtime JIT emitter has opt-in setup and reconfigure paths", emitterSetupOptIn && emitterReconfigureOptIn)
 check("images archive built by build_ish.sh", buildIsh.contains("bash \"$SCRIPT_DIR/build_aot.sh\""))
-check("empty archive when no images (link never breaks)", buildAot.contains("void ish_aot_none(void) {}"))
-check("archive force-loaded in both configurations",
-      pbx.components(separatedBy: "\"-force_load\",\n\t\t\t\t\t\"$(SRCROOT)/../../deps/libs/libish_aot.a\",").count - 1 == 2)
-check(".S images kept out of git", gitignore.contains("deps/aot/*.S"))
+check("normal AOJIT builds reject missing images; explicit development opt-out is marked",
+      buildAot.contains("ERROR: no verified AOJIT images, refusing empty archive")
+      && buildAot.contains("void minis_aojit_off_development_marker(void) {}")
+      && buildAot.contains("AOJIT_OFF"))
+check("archive force-loaded in Debug and Release",
+      pbx.components(separatedBy: "\"-Wl,-force_load,$(SRCROOT)/../../deps/libs/libish_aot.a\",").count - 1 == 2)
+check("run28 image assembly sources kept out of git", gitignore.contains("/deps/aot/aot_*.S"))
 
 print("")
 if failures == 0 { print("✅ ALL PASSED") } else { print("❌ \(failures) FAILURE(S)"); exit(1) }

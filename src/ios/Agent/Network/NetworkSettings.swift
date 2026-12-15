@@ -68,7 +68,7 @@ enum NetworkScope: String, CaseIterable, Identifiable {
 
 enum NetworkSettingsError: LocalizedError {
     case protectedDataUnavailable
-    var errorDescription: String? { "Network settings are not writable until protected data is available." }
+    var errorDescription: String? { AppLocalized("Network settings are not writable until protected data is available.") }
 }
 
 /// Everything in Settings > Network, persisted as protected JSON.
@@ -239,8 +239,8 @@ enum NetworkKeychain {
         case invalidData
         var errorDescription: String? {
             switch self {
-            case .status(let status): return "The proxy password could not be read or saved from Keychain (status \(status))."
-            case .invalidData: return "The proxy password in Keychain is not valid UTF-8."
+            case .status(let status): return AppLocalized("The proxy password could not be read or saved from Keychain (status \(String(status))).")
+            case .invalidData: return AppLocalized("The proxy password in Keychain is not valid UTF-8.")
             }
         }
     }

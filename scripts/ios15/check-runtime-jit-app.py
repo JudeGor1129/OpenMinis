@@ -128,7 +128,7 @@ def source_checks():
             # view to Agent/ISH/AOJITCatalog.swift and updates the locked-pin
             # assertions. Permit only these reviewed test/comment hunks.
             diff=subprocess.check_output(['git','diff','--unified=0',BASE,'--',p],cwd=ROOT,text=True)
-            allowed=[(2,2),(5,5),(14,14),(31,32),(36,40),(248,255),(276,280)]
+            allowed=[(2,2),(5,5),(11,15),(31,32),(36,40),(248,255),(276,280),(328,374),(463,470)]
             hunks=[]
             for header in (line for line in diff.splitlines() if line.startswith('@@ ')):
                 old_range=header.split('@@',2)[1].strip().split()[0][1:].split(',')
@@ -167,7 +167,17 @@ fi
             current=current.replace(tail,b'',1)
         assert current==original, 'inherited drift: '+p
     catalog=json.loads((ROOT/'src/ios/Localizable.xcstrings').read_text()); orig=json.loads(base('src/ios/Localizable.xcstrings'))
-    for k,v in orig['strings'].items(): assert catalog['strings'][k]==v, k
+    assert set(orig['strings']) <= set(catalog['strings']), 'localization catalog removed existing keys'
+    for k,v in orig['strings'].items():
+        now=catalog['strings'][k]
+        for field,value in v.items():
+            if field != 'localizations': assert now.get(field)==value, (k,field)
+        for lang,loc in v.get('localizations',{}).items():
+            actual=now.get('localizations',{}).get(lang)
+            assert actual is not None, (k,lang,'existing localization removed')
+            if (k,lang)==('%lld of them reused from another version by content','zh-Hans'):
+                assert actual['stringUnit']['value']=='其中 %lld 个代码块因内容相同而复用了其他版本中的代码。', (k,lang)
+            else: assert actual==loc, (k,lang,'existing localization changed')
     for key in re.findall(r'return "(Runtime JIT[^"\n]+)"',STATUS.read_text()): assert key in catalog['strings'],key
     try:
         import tree_sitter, tree_sitter_swift

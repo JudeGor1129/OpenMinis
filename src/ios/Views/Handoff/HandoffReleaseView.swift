@@ -60,7 +60,7 @@ struct HandoffReleaseView: View {
             .interactiveDismissDisabled(busy)
             .task { await refresh() }
             .fileImporter(isPresented: $showPicker, allowedContentTypes: [UTType(filenameExtension: "minisbak") ?? .data]) { result in
-                do { incoming = Incoming(url: try result.get()) } catch { status = "File selection failed." }
+                do { incoming = Incoming(url: try result.get()) } catch { status = AppLocalized("File selection failed.") }
             }
             .sheet(item: $incoming, onDismiss: { Task { await refresh() } }) { value in
                 HandoffReleaseReceiveView(packageURL: value.url)
@@ -78,7 +78,7 @@ struct HandoffReleaseView: View {
                     Task {
                         guard !lock.appIsLocked else { return }
                         do { try await HandoffReleaseStore.shared.discardUndo(); await refresh() }
-                        catch { status = "Could not discard the receipt." }
+                        catch { status = AppLocalized("Could not discard the receipt.") }
                     }
                 }
             } message: { Text("Imported documents stay in place. This removes the only Handoff undo receipt.") }
@@ -95,7 +95,7 @@ struct HandoffReleaseView: View {
         do {
             names = try await HandoffReleaseStore.shared.availableNames()
             hasUndo = try await HandoffReleaseStore.shared.canUndo()
-        } catch { status = "Could not read Handoff documents or recovery state." }
+        } catch { status = AppLocalized("Could not read Handoff documents or recovery state.") }
     }
     private func export() {
         guard !busy, !lock.appIsLocked else { return }
@@ -107,8 +107,8 @@ struct HandoffReleaseView: View {
                 let url = try await HandoffReleaseExporter.export(names: selected, protection: .passphrase(secret))
                 guard !lock.appIsLocked else { try? FileManager.default.removeItem(at: url); return }
                 cleanupExport(); exportedURL = url; outgoing = Incoming(url: url)
-                status = "Encrypted package created and read-back verified."
-            } catch { status = (error as? LocalizedError)?.errorDescription ?? "Export failed; no package was shared." }
+                status = AppLocalized("Encrypted package created and read-back verified.")
+            } catch { status = (error as? LocalizedError)?.errorDescription ?? AppLocalized("Export failed; no package was shared.") }
         }
     }
     private func undo() {
@@ -116,8 +116,8 @@ struct HandoffReleaseView: View {
         busy = true
         Task {
             defer { busy = false }
-            do { let count = try await HandoffReleaseStore.shared.undo(); status = "Undid \(count) document(s)."; await refresh() }
-            catch { status = (error as? LocalizedError)?.errorDescription ?? "Undo failed. The receipt was retained." }
+            do { let count = try await HandoffReleaseStore.shared.undo(); status = AppLocalized("Undid \(count) document(s)."); await refresh() }
+            catch { status = (error as? LocalizedError)?.errorDescription ?? AppLocalized("Undo failed. The receipt was retained.") }
         }
     }
 }

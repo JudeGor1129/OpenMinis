@@ -119,6 +119,13 @@ class SourceGates(unittest.TestCase):
             self.assertIn(value, p)
         self.assertIn('(choices[$0.id] ?? .skip) != .skip', source('HandoffReleaseStore.swift'))
         self.assertIn('choices[row.id] ?? .skip', (VIEWS/'HandoffReleaseReceiveView.swift').read_text())
+    def test_import_status_labels_are_localized(self):
+        catalog = json.loads((ROOT/'src/ios/Localizable.xcstrings').read_text())['strings']
+        for key in ('New document', 'Conflict — local content differs'):
+            self.assertIn(key, catalog)
+            for lang in ('zh-Hans', 'zh-Hant'):
+                value = catalog[key]['localizations'][lang]['stringUnit']['value']
+                self.assertTrue(value, (key, lang))
     def test_mandatory_authentication(self):
         s = source('HandoffReleaseReceiver.swift')
         for gate in ('files["manifest.mac"]', 'macBytes.count == 32', 'verifyManifestMAC(rawBytes:',

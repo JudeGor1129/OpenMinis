@@ -2,6 +2,12 @@
 // Swift 5 language mode, macOS host. No real Keychain, settings files, or network I/O.
 import Foundation
 
+// Match the app's interpolation-aware localization signature; Foundation only.
+// This fixture tests persistence, not the language or bundle resolution policy.
+func AppLocalized(_ key: String.LocalizationValue) -> String {
+    String(localized: key)
+}
+
 struct ProxyServer: Equatable {
     var id: String
     var name: String

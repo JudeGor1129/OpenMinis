@@ -14,6 +14,8 @@ captures/
 .cxx/
 *.aab
 *.apk
+# Historical Alpine packages, when independently verified, may be tracked for AOJIT recovery.
+!src/ios/AOJITRestore/*.apk
 output-metadata.json
 
 # IntelliJ
