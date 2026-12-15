@@ -47,17 +47,21 @@ def host_tests():
         alloc.write_text('''#include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <assert.h>
 #include <pthread.h>
 #define REGION_SIZE 4096u
 static uint8_t storage[REGION_SIZE];
 static uint8_t *region;
 static _Atomic size_t region_used;
+static _Atomic bool region_full;
 ''' + OV.ALLOCATOR + '''
 static void *worker(void *unused) { (void)unused; for (int i=0;i<1000;i++) region_alloc(17); return NULL; }
 int main(void) {
- assert(region_alloc(1)==NULL); region=storage;
- assert(region_alloc(SIZE_MAX)==NULL); assert(region_alloc(SIZE_MAX-15)==NULL);
+ assert(region_alloc(1)==NULL); assert(!atomic_load(&region_full)); region=storage;
+ assert(region_alloc(SIZE_MAX)==NULL); assert(atomic_load(&region_full));
+ atomic_store(&region_full,false);
+ assert(region_alloc(SIZE_MAX-15)==NULL); assert(atomic_load(&region_full));
  assert(atomic_load(&region_used)==0);
  assert(region_alloc(1)==storage); assert(atomic_load(&region_used)==16);
  assert(region_alloc(REGION_SIZE)==NULL); assert(atomic_load(&region_used)==16);
@@ -114,10 +118,41 @@ def overlay_tests(source):
         before=(root/OV.JIT).read_bytes(); assert OV.GET.sha(before)==OV.JIT_SHA
         patched=OV.derive_jit(before)
         assert 'minis_jit_start_region' in patched.decode()
+        assert patched.count(b'#define JIT_CODE_VERSION 10')==1
+        # Only four reviewed rewrites: no emitter/CPU/TLB/gadget ABI edits.
+        reconstructed=patched.decode()
+        for old,new in [(
+            'static _Atomic size_t region_used;',
+            'static _Atomic size_t region_used;\n#include \"minis_runtime_jit.inc\"'),
+            (OV.OLD_ALLOCATOR,OV.ALLOCATOR),(OV.OLD_INIT,OV.NEW_INIT),
+            ('    jit_on = true;\n}', '    jit_on = true;\n    minis_jit_finish_region(have_region);\n}')]:
+            assert reconstructed.count(new)==1
+            reconstructed=reconstructed.replace(new,old,1)
+        assert reconstructed.encode()==before
         # Verify the real initializer, with only platform mapping/stub emission mocked.
         body=patched.decode().split('static void jit_init(void) {',1)[1].split('\n}\n',1)[0]
         initializer='static void jit_init(void) {'+body+'\n}\n'
         template=(ROOT/'scripts/ios15/tests/runtime_jit_init.c.in').read_text()
+        # The shared fixture predates CODE_VERSION 10. Add only mock hosts for
+        # upstream's new PIC helper stubs; never strip calls from real jit_init.
+        def adapt(old,new):
+            nonlocal template
+            assert template.count(old)==1, 'v10 fixture anchor drift'
+            template=template.replace(old,new,1)
+        adapt('static void pin_init(bool pinned) { (void)pinned; }',
+              'static int n_pinned, helper_stubs;\n'
+              'static void pin_init(bool pinned) { n_pinned=pinned ? 1 : 0; }\n'
+              'static void make_stubs(void) { assert(maps==1); helper_stubs++; }')
+        adapt(' int requested=strcmp(mode,"default")!=0, permitted=strcmp(mode,"denied")!=0;',
+              ' unsetenv("ISH_JIT_STUBS"); unsetenv("ISH_JIT_PIN");\n'
+              ' if(!strcmp(mode,"ready-no-stubs")) setenv("ISH_JIT_STUBS","off",1);\n'
+              ' if(!strcmp(mode,"ready-no-pin")) setenv("ISH_JIT_PIN","off",1);\n'
+              ' if(!strcmp(mode,"ready-nonpic")) setenv("ISH_JIT_PIC","0",1);\n'
+              ' int requested=strcmp(mode,"default")!=0, permitted=strcmp(mode,"denied")!=0;')
+        adapt(' assert(maps==(int)wants && stubs==(int)have);',
+              ' assert(maps==(int)wants && stubs==(int)have);\n'
+              ' bool helpers=have && strcmp(mode,"ready-no-stubs") && strcmp(mode,"ready-no-pin") && strcmp(mode,"ready-nonpic");\n'
+              ' assert(helper_stubs==(int)helpers);')
         c=Path(tmp)/'init.c'; c.write_text(template.replace('@@INIT@@',initializer))
         for cc in ('gcc','clang'):
             for compiled in (0,1):
@@ -125,7 +160,7 @@ def overlay_tests(source):
                 cmd=[cc,'-std=c11','-Wall','-Wextra','-Werror','-O2','-pthread','-I'+str(ASSETS)]
                 if not compiled: cmd+=['-DISH_JIT_NO_EMIT=1']
                 run(cmd+[c,'-o',out])
-                for mode in ('default','denied','environment','aot-only','fail','no-images-fail','ready'):
+                for mode in ('default','denied','environment','aot-only','fail','no-images-fail','ready','ready-no-stubs','ready-no-pin','ready-nonpic'):
                     run([out,mode])
         pre=OV.apply(root,preflight=True); assert pre['changed_files']==0 and pre['pending_files']>0
         assert (root/OV.JIT).read_bytes()==before

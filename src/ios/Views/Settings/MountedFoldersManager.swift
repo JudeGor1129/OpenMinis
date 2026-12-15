@@ -130,6 +130,8 @@ final class MountedFoldersManager {
 
     /// In-memory snapshot of persisted entries.
     private(set) var entries: [MountedFolderEntry] = []
+    private(set) var waitingForProtectedData = false
+    static let entriesReloaded = Notification.Name("MountedFoldersReloaded")
 
     /// Resolved URL for each active mount (key = entry.id). Nil if activation failed.
     private var activeURLs: [UUID: URL] = [:]
@@ -154,6 +156,9 @@ final class MountedFoldersManager {
     private init() {
         migrateStoreFileIfNeeded()
         load()
+        if waitingForProtectedData {
+            ProtectedDataGate.whenAvailable("mounted folders") { [weak self] in self?.reloadAfterUnlock() }
+        }
     }
 
     // MARK: - Persistence
@@ -201,17 +206,40 @@ final class MountedFoldersManager {
     }
 
     private func load() {
-        let url = Self.storeURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            let data = try Data(contentsOf: url)
-            entries = try JSONDecoder().decode([MountedFolderEntry].self, from: data)
-        } catch {
-            mountLog.warning("load failed: \(error.localizedDescription)")
+        let read = ProtectedFile.read(Self.storeURL).map { try JSONDecoder().decode([MountedFolderEntry].self, from: $0) }
+        switch ProtectedLoadDecision.decide(read, protectedDataAvailable: ProtectedDataGate.isAvailable) {
+        case .use(let list): entries = list; waitingForProtectedData = false
+        case .startEmpty: waitingForProtectedData = false
+        case .setAsideCorrupt(let why):
+            let aside = Self.storeURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+            try? FileManager.default.moveItem(at: Self.storeURL, to: aside)
+            waitingForProtectedData = false
+            mountLog.error("load: corrupt mounted-folders.json (\(why))")
+        case .wait(let why):
+            waitingForProtectedData = true
+            mountLog.warning("load deferred until unlock: \(why)")
         }
     }
 
+    private func reloadAfterUnlock(attempt: Int = 1) {
+        guard waitingForProtectedData else { return }
+        load()
+        if waitingForProtectedData {
+            guard attempt < 5 else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.reloadAfterUnlock(attempt: attempt + 1)
+            }
+            return
+        }
+        didCompleteActivationPass = false
+        activateAll()
+        AIChatViewModel.refreshMountedFolderSymlinks()
+        NotificationCenter.default.post(name: Self.entriesReloaded, object: nil)
+    }
+
     private func save() {
+        guard !waitingForProtectedData else { return }
         do {
             let data = try JSONEncoder().encode(entries)
             try data.write(to: Self.storeURL, options: .atomic)
@@ -240,10 +268,13 @@ final class MountedFoldersManager {
 
     /// Returns true if `name` is unique among current entries (excluding `excludingId`).
     func isNameAvailable(_ name: String, excludingId: UUID? = nil) -> Bool {
-        !entries.contains { $0.name == name && $0.id != excludingId }
+        !waitingForProtectedData && !NetworkMountStore.shared.waitingForProtectedData
+            && !entries.contains { $0.name == name && $0.id != excludingId }
+            && !NetworkMountStore.shared.snapshot.contains { $0.name == name }
     }
 
     enum AddError: Error, LocalizedError {
+        case waitingForUnlock
         case invalidName
         case nameTaken
         case scopeDenied
@@ -252,6 +283,7 @@ final class MountedFoldersManager {
 
         var errorDescription: String? {
             switch self {
+            case .waitingForUnlock: return AppLocalized("Mounted folders are not available until the device has been unlocked. Try again in a moment.")
             case .invalidName: return AppLocalized("Mount name is invalid.")
             case .nameTaken: return AppLocalized("A mount with this name already exists.")
             case .scopeDenied: return AppLocalized("Could not access the selected folder.")
@@ -274,6 +306,7 @@ final class MountedFoldersManager {
     /// read-only folder (even if the source itself is writable).
     @discardableResult
     func add(pickedURL: URL, customName: String, userAllowWrite: Bool) throws -> MountedFolderEntry {
+        guard !waitingForProtectedData, !NetworkMountStore.shared.waitingForProtectedData else { throw AddError.waitingForUnlock }
         let name = customName.trimmingCharacters(in: .whitespaces)
         guard MountedFolderEntry.isValidMountName(name) else { throw AddError.invalidName }
         guard isNameAvailable(name) else { throw AddError.nameTaken }
@@ -362,6 +395,7 @@ final class MountedFoldersManager {
 
     /// Rename a mount. Stops old symlink, creates new one.
     func rename(id: UUID, to newName: String) throws {
+        guard !waitingForProtectedData, !NetworkMountStore.shared.waitingForProtectedData else { throw AddError.waitingForUnlock }
         let name = newName.trimmingCharacters(in: .whitespaces)
         guard MountedFolderEntry.isValidMountName(name) else { throw AddError.invalidName }
         guard isNameAvailable(name, excludingId: id) else { throw AddError.nameTaken }

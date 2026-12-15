@@ -740,6 +740,10 @@ private struct LegacySettingsSheet: View {
         case .environments: EnvironmentVariablesView(acceptsDeepLinkPrefill: false)
         case .mcpIntegrations: MCPIntegrationsView()
         case .mcpServerDetail(let id): MCPIntegrationsView(initialEditServerId: id)
+        case .network: NetworkSettingsView(page: .routing)
+        case .tailscale: NetworkSettingsView(page: .tailscale)
+        case .proxies: NetworkSettingsView(page: .proxies)
+        case .proxyDetail(let id): NetworkSettingsView(page: .proxies, initialEditProxyId: id)
         }
     }
 
@@ -753,6 +757,17 @@ private struct LegacySettingsSheet: View {
             }
             runtimeSection
             storageSection
+            Section("Network") {
+                NavigationLink(destination: NetworkSettingsView(page: .routing)) {
+                    Label("Network Routing", systemImage: "network")
+                }
+                NavigationLink(destination: NetworkSettingsView(page: .proxies)) {
+                    Label("Proxies", systemImage: "arrow.triangle.branch")
+                }
+                NavigationLink(destination: NetworkSettingsView(page: .tailscale)) {
+                    Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+            }
             Section("Permissions") {
                 NavigationLink(destination: OffloadPermissionSettingsView()) {
                     Label("Permissions", systemImage: "hand.raised.fill")

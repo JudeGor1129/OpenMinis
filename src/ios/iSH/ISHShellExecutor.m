@@ -7,6 +7,7 @@
 
 #import "ISHShellExecutor.h"
 #import "ISHKernel.h"
+#import "Minis-Swift.h" // MinisNetworkShellEnvironment, per-client routing snapshot.
 
 #include <poll.h>
 #include <libkern/OSAtomic.h>
@@ -562,6 +563,16 @@ static int32_t _sweptContexts = 0;
     // Node-specific: LD_PRELOAD for zero_free.so
     if (is_node) {
         ENVP_APPEND("LD_PRELOAD=/lib/zero_free.so");
+    }
+
+    // Per-execution routing; never log proxy URLs (they contain credentials).
+    // Omit any key explicitly supplied by the caller, including an empty value.
+    // Duplicate env entries are unsafe: getenv() generally selects the first.
+    NSDictionary<NSString *, NSString *> *proxyEnv = [MinisNetworkShellEnvironment proxyVariables];
+    for (NSString *key in proxyEnv) {
+        if (environment[key] != nil) continue;
+        NSString *entry = [NSString stringWithFormat:@"%@=%@", key, proxyEnv[key]];
+        ENVP_APPEND(entry.UTF8String);
     }
 
     // Custom environment

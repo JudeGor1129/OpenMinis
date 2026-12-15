@@ -11,6 +11,40 @@ TEST=ROOT/'scripts/ios15/tests/RuntimeJITStatusTests.swift'
 def base(rel): return subprocess.check_output(['git','show',BASE+':'+rel],cwd=ROOT)
 def between(text,start,end): return text.split(start,1)[1].split(end,1)[0]
 
+# Exact reviewed 8a61cd5 source-overlay upgrade; not an inherited-file whitelist.
+# Every other inherited fixture/privilege byte still compares against BASE below.
+ISH_UPGRADE_PIN='8a61cd5d3a6e226d6a56cfd556123b8658225f69'
+ISH_UPGRADE_SHA={
+    # Recorder run28, ABI bd14aa62 (independently checked in check-aojit-116-compat.py).
+    'deps/aot/images.lock.json': '76410bb20e28d00359989a32d10b1f734ab1d2ee8a1d22e4327eef5ac940e99b',
+    'deps/ish-patches/apply-getcpu.py': 'd8f42a88f8ea35003adc278b004745f8b6e2175efda5fd2d7f1ab5b494a31cdc',
+    'deps/ish-patches/apply-procfs.py': '69ca28da17c18b8f8e95619bcd6d29cc78007b0a4b144558208815e8d945c697',
+    'deps/ish-patches/apply-runtime-jit.py': '6b9ba75b21b8ed748bd2bcaf68d39e86a6bb2f286ebbd18dbda73869a1a6d00c',
+    'deps/ish-patches/runtime-jit/minis_runtime_jit.inc': '3c2a1371a13e2ae68e4b507eb39844257002111cb465e175954cb461d0bd30f0',
+    'deps/ish-patches/runtime-jit/minis_runtime_jit.h': 'd0743965f665a0339a4f8c34d76dce00d27f50fe1c9dc5385ebad06afea422e6',
+    'scripts/ios15/check-ish-procfs.py': '80c2866a15fdb4337fdab8873e6db3ba0105671ff48995d5c0d1ea5995875796',
+}
+
+def upgrade_checks(source=None):
+    import importlib.util
+    for relative,digest in ISH_UPGRADE_SHA.items():
+        assert hashlib.sha256((ROOT/relative).read_bytes()).hexdigest()==digest, 'unreviewed iSH upgrade drift: '+relative
+    spec=importlib.util.spec_from_file_location('reviewed_runtime_upgrade',ROOT/'deps/ish-patches/apply-runtime-jit.py')
+    overlay=importlib.util.module_from_spec(spec); spec.loader.exec_module(overlay)
+    assert overlay.PIN==overlay.GET.PIN==overlay.PROC.PIN==ISH_UPGRADE_PIN
+    assert overlay.JIT_SHA=='be2c737e4ecdc9e1e1548af30a93a63296d88972c930bacad50e0430c6fea4e5'
+    assert len(overlay.PROC.BASE_SHA)==15 and len(overlay.GET.CHANGES)==3
+    assert 'region_full' in overlay.ALLOCATOR and 'MINIS_JIT' not in overlay.OLD_INIT
+    if source is not None:
+        # Real exact-pin source locks, staged/dirty checks and deterministic output
+        # hashes; read-only. No PIN override or skipped upstream guards.
+        result=overlay.apply(source,check=True)
+        assert result['pin']==ISH_UPGRADE_PIN and result['changed_files']==0
+        assert len(result['verified_files'])==21
+        print('PASS: 21 exact upstream/support source locks verified read-only')
+    else:
+        print('NOT RUN: real iSH upgrade source locks (pass --ish-source); reviewed recipe hashes verified')
+
 def source_checks():
     m=(ROOT/'src/ios/iSH/ISHKernel.m').read_text(); old=base('src/ios/iSH/ISHKernel.m').decode()
     assert between(m,'#pragma mark - AOJIT [T-ios-aojit]','#pragma mark - Runtime JIT')==between(old,'#pragma mark - AOJIT [T-ios-aojit]','+ (ISHKernel *)shared {')
@@ -43,6 +77,10 @@ def source_checks():
     for p in keep:
         current=(ROOT/p).read_bytes()
         original=base(p)
+        if p in ISH_UPGRADE_SHA:
+            # Only this exact reviewed migration may differ from the old baseline.
+            assert hashlib.sha256(current).hexdigest()==ISH_UPGRADE_SHA[p], 'inherited upgrade drift: '+p
+            original=current
         # Selected Claude 1.16 backports update the tested CLI fingerprint and
         # two standalone thinking contracts; normalize only those reviewed deltas.
         # Keep every unrelated byte in inherited tests and privilege fixtures frozen.
@@ -90,7 +128,7 @@ def source_checks():
             # view to Agent/ISH/AOJITCatalog.swift and updates the locked-pin
             # assertions. Permit only these reviewed test/comment hunks.
             diff=subprocess.check_output(['git','diff','--unified=0',BASE,'--',p],cwd=ROOT,text=True)
-            allowed=[(2,2),(5,5),(14,14),(31,32),(36,40),(248,255),(276,279)]
+            allowed=[(2,2),(5,5),(14,14),(31,32),(36,40),(248,255),(276,280)]
             hunks=[]
             for header in (line for line in diff.splitlines() if line.startswith('@@ ')):
                 old_range=header.split('@@',2)[1].strip().split()[0][1:].split(',')
@@ -185,5 +223,5 @@ def swift_tests(required):
     return 0
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--require-swift',action='store_true'); args=p.parse_args()
-    source_checks(); permission_test(); raise SystemExit(swift_tests(args.require_swift))
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--require-swift',action='store_true'); p.add_argument('--ish-source',type=Path); args=p.parse_args()
+    upgrade_checks(args.ish_source); source_checks(); permission_test(); raise SystemExit(swift_tests(args.require_swift))

@@ -144,6 +144,12 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenRouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenRouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: ClaudeTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Claude: no OAuth token found for instance \(instanceId)")
         }
@@ -376,7 +382,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         }
         #endif
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"

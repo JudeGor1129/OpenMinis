@@ -336,6 +336,7 @@ class ISHTerminalViewModel: ObservableObject {
 
         stepStart = CFAbsoluteTimeGetCurrent()
         RootfsManager.shared.applyDefaultMountOverlay()
+        NetworkMountActivator.activateAll() // Lazy, read-only netfs; idempotent.
         logger.info("[StartShell] applyDefaultMountOverlay: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
 
         Task { @MainActor in MirrorSpeedTestViewModel.shared.autoDetectOnceIfNeeded() }

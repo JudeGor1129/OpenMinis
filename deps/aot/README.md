@@ -15,27 +15,31 @@ The `.S` files are gitignored. A normal build requires all 25 files in
 admitted SHA-256. `AOJIT_OFF=1` is development-only: it generates a marker
 archive and never assembles local images, even if they are present.
 
-## Recorder run16 inputs
+## Current recorder run28 inputs
 
-[Recorder run #16](https://github.com/JudeGor1129/aojit-recorder/actions/runs/45401233464)
-used OpenMinis/ish-arm64 commit `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`,
-ABI `1f3bb5a0`, and Alpine 3.21. Its public artifacts (56-member source/object
-ZIP, 28-entry manifest, and 25-row catalog report) were downloaded from the
-user-mounted Downloads folder and checked against GitHub artifact digests.
-The app build admits only the 25 catalog `.S` sources; `gh`, `rg`, `_ssl`,
-and all preassembled `.o` files are excluded.
+[Recorder run #28](https://github.com/JudeGor1129/aojit-recorder/actions/runs/49454638755)
+used iSH commit `8a61cd5d3a6e226d6a56cfd556123b8658225f69`,
+ABI `bd14aa62`, and Alpine 3.21. Its public run produced a 56-member
+source/object ZIP, a 28-entry manifest, and a catalog report. The supplied
+ZIP SHA-256 matches GitHub artifact `16841875442`; the manifest and catalog
+artifact digests are recorded in `images.lock.json`. The app build admits only
+the 25 catalog `.S` sources; `gh`, `rg`, `_ssl`, and all `.o` files are excluded.
 
 The selected sources are checked against the pinned full-archive digest, each
-file SHA-256, the 28-row run16 manifest, and the image headers. They are ignored
+file SHA-256, the 28-row run28 manifest, and the image headers. They are ignored
 rather than committed; a fresh checkout may have no local `.S` files. Before a
-normal full build, the iOS 15 workflow downloads the hash-locked recovery asset
-and `deps/aot/tools/import_recovery.py` restores the same 25 selected sources.
-This restores recorded inputs; it does not record new images. The build then
+normal full build, CI fetches the original artifact via `fetch-aojit-recorder.py`
+using the repository secret `AOJIT_ARTIFACT_TOKEN` (recorder Actions: read).
+`deps/aot/tools/import_recorder.py` verifies and imports it; it does not record new images.
+For a local build set `AOJIT_RECORDER_ARCHIVE` to the downloaded ZIP or run
+`python3 deps/aot/tools/import_recorder.py /path/to/aojit-images-ish-8a61cd5-run28.zip`.
+An expired artifact is not interchangeable with the old run16 recovery package.
+Keep a verified original ZIP: its SHA-256 must match `recorder_bundle.image_zip_sha256`. The build then
 fails closed unless all 25 sources pass the ABI, module, family, build-id and
 SHA-256 checks. `verify_inputs.py` checks the imported set. `AOJIT_OFF=1` is a
 development-only build and must not assemble or link any AOJIT images.
 
-The run16 catalog is aligned to the recorded package builds. The app creates
+The run28 catalog and package labels are aligned to the recorded package builds. The app creates
 its Alpine minirootfs separately, so packages installed in a guest can differ;
 the existing runtime uses its exact-build and family-match logic. This is a
 source/build-input verification only, not proof of a successful signed IPA or
@@ -43,9 +47,9 @@ on-device acceleration.
 
 ## Images
 
-The selected images were recorded from the exact upstream source pin in `images.lock.json`: `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`. `deps/build_ish.sh` and the iOS 15 workflow build from the same pin. It reports `JIT_CODE_VERSION 8` and ABI `1f3bb5a0`; the runtime-JIT overlay only changes region allocation and initialization/eligibility, not the AOT translation format. Images and the iSH pin must move together: an ABI mismatch is rejected and execution falls back to emulation. A re-record is needed only if the translator/ABI changes, or if recorded package build IDs or the desired training coverage change.
+The selected images were recorded from the exact iSH source pin in `images.lock.json`: `8a61cd5d3a6e226d6a56cfd556123b8658225f69`. `deps/build_ish.sh` and the iOS 15 workflow build from the same pin. It reports ABI `bd14aa62`. The runtime-JIT overlay only changes region allocation and initialization/eligibility, not the AOT translation format. Images and the iSH pin must move together: an ABI mismatch is rejected and execution falls back to emulation. A re-record is needed only if the translator/ABI changes, or if recorded package build IDs or the desired training coverage change.
 
-**Re-recorded for abi `1f3bb5a0` (2026-10-05).** The JIT change in ish
+**Historical re-record for abi `1f3bb5a0` (2026-10-05). Current images use ABI `bd14aa62` from run28.** The JIT change in ish
 `88f7680b` (one range check per TLB lookup, cycles counted on backward edges
 and rets) bumped JIT_CODE_VERSION 7 -> 8, which rejects every abi `97963b7f`
 image, so all 25 were recorded again by ish-arm64 into
@@ -101,31 +105,31 @@ the rest.
 
 | Image | Guest module | Recorded package (Alpine 3.21) | Family | build-id | Source |
 |---|---|---|---|---|---|
-| `aot_musl_1.2.5-r8.S` | `/lib/ld-musl-aarch64.so.1` | `musl 1.2.5-r8` | `ld-musl-aarch64.so.1*` | `384940f9110e809da953d6fbabcb31d297c217b5` | recorder run16 `4d62c2c250ff` |
-| `aot_busybox_1.37.0-r8.S` | `/bin/busybox` | `busybox 1.37.0-r8` | `busybox` | `2f8b429ec88eacccb94c8bb23ec060ab4a028ee8` | recorder run16 `4d62c2c250ff` |
-| `aot_python3_3.12.15-r0.S` | `/usr/lib/libpython3.12.so.1.0` | `python3 3.12.16-r0` | `libpython3.12.so.1*` | `2845aa4dc27db8f860cb82bb1e733fff26a1e111` | recorder run16 `4d62c2c250ff` |
-| `aot_nodejs_22.23.2-r0.S` | `/usr/bin/node` | `nodejs 22.23.5-r0` | `node` | `75fddd4ad61eb31ca5eb9917be4217eeebc889c6` | recorder run16 `4d62c2c250ff` |
-| `aot_pillow_11.0.0-r0.S` | `/usr/lib/python3.12/site-packages/PIL/_imaging.cpython-312-aarch64-linux-musl.so` | `py3-pillow 11.0.0-r0` | `_imaging.cpython-312-aarch64-linux-musl.so` | `4c527f1dd53c539fadb6e761f32fe1c97453f94e` | recorder run16 `4d62c2c250ff` |
-| `aot_libwebp_1.4.0-r0.S` | `/usr/lib/libwebp.so.7.1.9` | `libwebp 1.4.0-r0` | `libwebp.so.7*` | `8ef75205b20db80a13c5a7cc73c4010bf5ee4d6f` | recorder run16 `4d62c2c250ff` |
-| `aot_libjpeg_3.0.4-r0.S` | `/usr/lib/libjpeg.so.8.3.2` | `libjpeg-turbo 3.0.4-r0` | `libjpeg.so.8*` | `18c1b17b04d907c6774bf76263b9fa42e9408db8` | recorder run16 `4d62c2c250ff` |
-| `aot_numpy_2.1.3-r0.S` | `/usr/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-aarch64-linux-musl.so` | `py3-numpy 2.1.3-r0` | `_multiarray_umath.cpython-312-aarch64-linux-musl.so` | `04b4971c8e52a43f5c0608f64d7b13207b8c1c3e` | recorder run16 `4d62c2c250ff` |
-| `aot_zlib_1.3.1-r2.S` | `/usr/lib/libz.so.1.3.1` | `zlib 1.3.1-r2` | `libz.so.1*` | `0b23d104a896ab2e7e3a8144b70175fb3ce8cbd9` | recorder run16 `4d62c2c250ff` |
-| `aot_sqlite_3.48.0-r4.S` | `/usr/lib/libsqlite3.so.0.8.6` | `sqlite-libs 3.48.0-r4` | `libsqlite3.so.0*` | `0cd2f33152f67d2b77c8468184bbe0cef1d7e7f2` | recorder run16 `4d62c2c250ff` |
-| `aot_libcrypto_3.3.2-r4.S` | `/usr/lib/libcrypto.so.3` | `libcrypto3 3.3.7-r2` | `libcrypto.so.3*` | `96665a3d2bc0ff6c33b3b0855aea7ff72a4fadf3` | recorder run16 `4d62c2c250ff` |
-| `aot_libssl_3.3.2-r4.S` | `/usr/lib/libssl.so.3` | `libssl3 3.3.7-r2` | `libssl.so.3*` | `d33673f97d5df3ef789ba210cff379270c41db6c` | recorder run16 `4d62c2c250ff` |
-| `aot_pcre2_10.43-r0.S` | `/usr/lib/libpcre2-8.so.0.12.0` | `pcre2 10.43-r1` | `libpcre2-8.so.0*` | `670947d4acae16869d787c05238433d38333e1a1` | recorder run16 `4d62c2c250ff` |
-| `aot_ssh_9.9_p2-r0.S` | `/usr/bin/ssh` | `openssh-client-default 9.9_p2-r1` | `ssh` | `33af3e0eafe4766f4d33ae4eb16c8ea713be19e4` | recorder run16 `4d62c2c250ff` |
-| `aot_scp_9.9_p2-r0.S` | `/usr/bin/scp` | `openssh-client-common 9.9_p2-r1` | `scp` | `cbc5234e3d96db92e8acd726e6743ec76b66e03d` | recorder run16 `4d62c2c250ff` |
-| `aot_py_json_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_json.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_json.cpython-312-aarch64-linux-musl.so` | `12cee56865fb4afcc00f1e63be9f36e948488bd2` | recorder run16 `4d62c2c250ff` |
-| `aot_py_hashlib_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_hashlib.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_hashlib.cpython-312-aarch64-linux-musl.so` | `04dff23fff61f99ac22c4108fc8f70568f143e9d` | recorder run16 `4d62c2c250ff` |
-| `aot_py_blake2_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_blake2.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_blake2.cpython-312-aarch64-linux-musl.so` | `03d10fff74925418d8c4906ca19770360950ed03` | recorder run16 `4d62c2c250ff` |
-| `aot_py_struct_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_struct.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_struct.cpython-312-aarch64-linux-musl.so` | `ecbcff3097cc4dd5979c23c48a984a2d0fd30140` | recorder run16 `4d62c2c250ff` |
-| `aot_py_datetime_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_datetime.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_datetime.cpython-312-aarch64-linux-musl.so` | `fcd4442d8c5e41cb71112640a189e7c280db9377` | recorder run16 `4d62c2c250ff` |
-| `aot_py_binascii_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/binascii.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `binascii.cpython-312-aarch64-linux-musl.so` | `7072c03062e91be10b95a26d5a47b7b439b2d8a9` | recorder run16 `4d62c2c250ff` |
-| `aot_py_math_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/math.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `math.cpython-312-aarch64-linux-musl.so` | `31ed699ffa119d5a25859a07b52c3d96770df3c7` | recorder run16 `4d62c2c250ff` |
-| `aot_py_zlib_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/zlib.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `zlib.cpython-312-aarch64-linux-musl.so` | `90b5288013235ec78c00dd519d77053f613995e3` | recorder run16 `4d62c2c250ff` |
-| `aot_py_socket_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_socket.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_socket.cpython-312-aarch64-linux-musl.so` | `f8ed76b8a5d6e84dac715cb934b26dc2caa28a88` | recorder run16 `4d62c2c250ff` |
-| `aot_py_select_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/select.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `select.cpython-312-aarch64-linux-musl.so` | `fd5415e308662b00a8e8426432c97de619fda99d` | recorder run16 `4d62c2c250ff` |
+| `aot_musl_1.2.5-r8.S` | `/lib/ld-musl-aarch64.so.1` | `musl 1.2.5-r8` | `ld-musl-aarch64.so.1*` | `384940f9110e809da953d6fbabcb31d297c217b5` | recorder run28 `5ccf9ca90e89` |
+| `aot_busybox_1.37.0-r8.S` | `/bin/busybox` | `busybox 1.37.0-r8` | `busybox` | `2f8b429ec88eacccb94c8bb23ec060ab4a028ee8` | recorder run28 `5ccf9ca90e89` |
+| `aot_python3_3.12.15-r0.S` | `/usr/lib/libpython3.12.so.1.0` | `python3 3.12.16-r0` | `libpython3.12.so.1*` | `2845aa4dc27db8f860cb82bb1e733fff26a1e111` | recorder run28 `5ccf9ca90e89` |
+| `aot_nodejs_22.23.2-r0.S` | `/usr/bin/node` | `nodejs 22.23.5-r0` | `node` | `75fddd4ad61eb31ca5eb9917be4217eeebc889c6` | recorder run28 `5ccf9ca90e89` |
+| `aot_pillow_11.0.0-r0.S` | `/usr/lib/python3.12/site-packages/PIL/_imaging.cpython-312-aarch64-linux-musl.so` | `py3-pillow 11.0.0-r0` | `_imaging.cpython-312-aarch64-linux-musl.so` | `4c527f1dd53c539fadb6e761f32fe1c97453f94e` | recorder run28 `5ccf9ca90e89` |
+| `aot_libwebp_1.4.0-r0.S` | `/usr/lib/libwebp.so.7.1.9` | `libwebp 1.4.0-r0` | `libwebp.so.7*` | `8ef75205b20db80a13c5a7cc73c4010bf5ee4d6f` | recorder run28 `5ccf9ca90e89` |
+| `aot_libjpeg_3.0.4-r0.S` | `/usr/lib/libjpeg.so.8.3.2` | `libjpeg-turbo 3.0.4-r0` | `libjpeg.so.8*` | `18c1b17b04d907c6774bf76263b9fa42e9408db8` | recorder run28 `5ccf9ca90e89` |
+| `aot_numpy_2.1.3-r0.S` | `/usr/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-aarch64-linux-musl.so` | `py3-numpy 2.1.3-r0` | `_multiarray_umath.cpython-312-aarch64-linux-musl.so` | `04b4971c8e52a43f5c0608f64d7b13207b8c1c3e` | recorder run28 `5ccf9ca90e89` |
+| `aot_zlib_1.3.1-r2.S` | `/usr/lib/libz.so.1.3.1` | `zlib 1.3.1-r2` | `libz.so.1*` | `0b23d104a896ab2e7e3a8144b70175fb3ce8cbd9` | recorder run28 `5ccf9ca90e89` |
+| `aot_sqlite_3.48.0-r4.S` | `/usr/lib/libsqlite3.so.0.8.6` | `sqlite-libs 3.48.0-r4` | `libsqlite3.so.0*` | `0cd2f33152f67d2b77c8468184bbe0cef1d7e7f2` | recorder run28 `5ccf9ca90e89` |
+| `aot_libcrypto_3.3.2-r4.S` | `/usr/lib/libcrypto.so.3` | `libcrypto3 3.3.7-r2` | `libcrypto.so.3*` | `96665a3d2bc0ff6c33b3b0855aea7ff72a4fadf3` | recorder run28 `5ccf9ca90e89` |
+| `aot_libssl_3.3.2-r4.S` | `/usr/lib/libssl.so.3` | `libssl3 3.3.7-r2` | `libssl.so.3*` | `d33673f97d5df3ef789ba210cff379270c41db6c` | recorder run28 `5ccf9ca90e89` |
+| `aot_pcre2_10.43-r0.S` | `/usr/lib/libpcre2-8.so.0.12.0` | `pcre2 10.43-r1` | `libpcre2-8.so.0*` | `670947d4acae16869d787c05238433d38333e1a1` | recorder run28 `5ccf9ca90e89` |
+| `aot_ssh_9.9_p2-r0.S` | `/usr/bin/ssh` | `openssh-client-default 9.9_p2-r1` | `ssh` | `33af3e0eafe4766f4d33ae4eb16c8ea713be19e4` | recorder run28 `5ccf9ca90e89` |
+| `aot_scp_9.9_p2-r0.S` | `/usr/bin/scp` | `openssh-client-common 9.9_p2-r1` | `scp` | `cbc5234e3d96db92e8acd726e6743ec76b66e03d` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_json_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_json.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_json.cpython-312-aarch64-linux-musl.so` | `12cee56865fb4afcc00f1e63be9f36e948488bd2` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_hashlib_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_hashlib.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_hashlib.cpython-312-aarch64-linux-musl.so` | `04dff23fff61f99ac22c4108fc8f70568f143e9d` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_blake2_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_blake2.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_blake2.cpython-312-aarch64-linux-musl.so` | `03d10fff74925418d8c4906ca19770360950ed03` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_struct_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_struct.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_struct.cpython-312-aarch64-linux-musl.so` | `ecbcff3097cc4dd5979c23c48a984a2d0fd30140` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_datetime_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_datetime.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_datetime.cpython-312-aarch64-linux-musl.so` | `fcd4442d8c5e41cb71112640a189e7c280db9377` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_binascii_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/binascii.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `binascii.cpython-312-aarch64-linux-musl.so` | `7072c03062e91be10b95a26d5a47b7b439b2d8a9` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_math_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/math.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `math.cpython-312-aarch64-linux-musl.so` | `31ed699ffa119d5a25859a07b52c3d96770df3c7` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_zlib_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/zlib.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `zlib.cpython-312-aarch64-linux-musl.so` | `90b5288013235ec78c00dd519d77053f613995e3` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_socket_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/_socket.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `_socket.cpython-312-aarch64-linux-musl.so` | `f8ed76b8a5d6e84dac715cb934b26dc2caa28a88` | recorder run28 `5ccf9ca90e89` |
+| `aot_py_select_3.12.15-r0.S` | `/usr/lib/python3.12/lib-dynload/select.cpython-312-aarch64-linux-musl.so` | `python3 3.12.16-r0` | `select.cpython-312-aarch64-linux-musl.so` | `fd5415e308662b00a8e8426432c97de619fda99d` | recorder run28 `5ccf9ca90e89` |
 
 **Provenance (2026-09-26).**
 - "ish-arm64 set": `benchmark/aojit/images/daf8fcc7/`

@@ -1,559 +1,559 @@
 {
-  "ish_commit": "0fd17a135e78b7a0cf08a4f5831217bbb76ed22f",
-  "abi": "1f3bb5a0",
+  "ish_commit": "8a61cd5d3a6e226d6a56cfd556123b8658225f69",
+  "abi": "bd14aa62",
   "inputs_available": false,
-  "provenance": "Exact 25 catalog modules imported from successful public recorder run16. ABI, module path, family, build-id, symbol, translations, full ZIP digest and per-image SHA-256 are verified. Three unused modules are excluded.",
+  "provenance": "Exact 25 catalog modules imported from successful recorder run28 for iSH commit 8a61cd5d3a6e226d6a56cfd556123b8658225f69. ABI, module path, family, build-id, symbol, translations, full ZIP digest and per-image SHA-256 are verified. Three unused modules and all preassembled objects are excluded.",
   "recorder_bundle": {
     "repository": "JudeGor1129/aojit-recorder",
-    "commit": "4d62c2c250ff8884e026fbe5b11f33c3a2494980",
-    "run_id": 45401233464,
-    "image_artifact_id": 14923953426,
-    "manifest_artifact_id": 14923244396,
-    "catalog_artifact_id": 14923469008,
-    "image_zip_bytes": 172160659,
-    "image_zip_sha256": "6cb9d077c0edf59c03ca69c096313e14d05b03f52409896d5689218beeaf9e29",
-    "manifest_zip_sha256": "ff071f1110fdd7f167386c91e2ddff22a22dbf2c9c45e52efdd084b7794a8a8e",
-    "catalog_zip_sha256": "ecd587c177779e1b382aaab0be4fc330ef4a858b4c4887a66c8957f286928df1",
+    "commit": "5ccf9ca90e896c0466434fd13823466242d6a5ca",
+    "run_id": 49454638755,
+    "image_artifact_id": 16841875442,
+    "manifest_artifact_id": 16841490816,
+    "catalog_artifact_id": 16841096091,
+    "image_zip_bytes": 131283106,
+    "image_zip_sha256": "89e91f3a8101633ffa6337abb5be67aa3beae4d621140f33085d9d81e39bf525",
+    "manifest_zip_sha256": "c718a0a5c93dc1c2521df94e530d35ceb189b3b18c1f263ecebee2ac419505cf",
+    "catalog_zip_sha256": "b1c67fa007ff92b24465d24d104185879a2ec3efeb0bdfc2b39e55b63cadd338",
     "archive_members": [
       {
         "name": "aot_busybox.S",
-        "size": 28314684
+        "size": 16076874
       },
       {
         "name": "aot_busybox_ios.o",
-        "size": 7216312
+        "size": 4794704
       },
       {
         "name": "aot_crypto.S",
-        "size": 81552402
+        "size": 49344295
       },
       {
         "name": "aot_crypto_ios.o",
-        "size": 21000712
+        "size": 14820736
       },
       {
         "name": "aot_gh.S",
-        "size": 468864098
+        "size": 317635578
       },
       {
         "name": "aot_gh_ios.o",
-        "size": 116739168
+        "size": 88057696
       },
       {
         "name": "aot_imaging.S",
-        "size": 5171220
+        "size": 3226702
       },
       {
         "name": "aot_imaging_ios.o",
-        "size": 1356872
+        "size": 981080
       },
       {
         "name": "aot_jpeg.S",
-        "size": 5488139
+        "size": 3563062
       },
       {
         "name": "aot_jpeg_ios.o",
-        "size": 1451520
+        "size": 1078088
       },
       {
         "name": "aot_musl.S",
-        "size": 18125687
+        "size": 12308776
       },
       {
         "name": "aot_musl_ios.o",
-        "size": 4711440
+        "size": 3725296
       },
       {
         "name": "aot_node.S",
-        "size": 616177652
+        "size": 261113706
       },
       {
         "name": "aot_node_ios.o",
-        "size": 154618320
+        "size": 74007376
       },
       {
         "name": "aot_numpy.S",
-        "size": 89592288
+        "size": 57429107
       },
       {
         "name": "aot_numpy_ios.o",
-        "size": 22817368
+        "size": 17057144
       },
       {
         "name": "aot_pcre2.S",
-        "size": 12030978
+        "size": 6720108
       },
       {
         "name": "aot_pcre2_ios.o",
-        "size": 3121920
+        "size": 2069856
       },
       {
         "name": "aot_pybinascii.S",
-        "size": 851165
+        "size": 497009
       },
       {
         "name": "aot_pybinascii_ios.o",
-        "size": 239672
+        "size": 170408
       },
       {
         "name": "aot_pyblake2.S",
-        "size": 1747311
+        "size": 1230614
       },
       {
         "name": "aot_pyblake2_ios.o",
-        "size": 522960
-      },
-      {
-        "name": "aot_pyhashlib.S",
-        "size": 1870279
-      },
-      {
-        "name": "aot_pydatetime_ios.o",
-        "size": 676840
+        "size": 422432
       },
       {
         "name": "aot_pydatetime.S",
-        "size": 2532947
+        "size": 1595037
+      },
+      {
+        "name": "aot_pydatetime_ios.o",
+        "size": 507288
+      },
+      {
+        "name": "aot_pyhashlib.S",
+        "size": 1114968
       },
       {
         "name": "aot_pyhashlib_ios.o",
-        "size": 500088
+        "size": 355912
       },
       {
         "name": "aot_pyjson.S",
-        "size": 3154976
+        "size": 1616359
       },
       {
         "name": "aot_pyjson_ios.o",
-        "size": 824080
+        "size": 518888
       },
       {
         "name": "aot_pymath.S",
-        "size": 404983
+        "size": 242966
       },
       {
         "name": "aot_pymath_ios.o",
-        "size": 123616
+        "size": 92424
       },
       {
         "name": "aot_pyselect.S",
-        "size": 776429
+        "size": 666988
       },
       {
         "name": "aot_pyselect_ios.o",
-        "size": 221152
+        "size": 221832
       },
       {
         "name": "aot_pysocket.S",
-        "size": 4358573
+        "size": 2634240
       },
       {
         "name": "aot_pysocket_ios.o",
-        "size": 1162256
+        "size": 865624
       },
       {
         "name": "aot_pyssl.S",
-        "size": 3663199
+        "size": 2145908
       },
       {
         "name": "aot_pyssl_ios.o",
-        "size": 961088
+        "size": 674432
       },
       {
         "name": "aot_pystruct.S",
-        "size": 1604454
+        "size": 930334
       },
       {
         "name": "aot_pystruct_ios.o",
-        "size": 429528
+        "size": 298464
       },
       {
         "name": "aot_python.S",
-        "size": 211721463
+        "size": 118922141
       },
       {
         "name": "aot_python_ios.o",
-        "size": 53110232
+        "size": 34858472
       },
       {
         "name": "aot_pyzlib.S",
-        "size": 1469268
+        "size": 846892
       },
       {
         "name": "aot_pyzlib_ios.o",
-        "size": 398384
+        "size": 278352
       },
       {
         "name": "aot_rg.S",
-        "size": 87316802
+        "size": 54291051
       },
       {
         "name": "aot_rg_ios.o",
-        "size": 22172496
-      },
-      {
-        "name": "aot_scp.S",
-        "size": 2727820
+        "size": 15637224
       },
       {
         "name": "aot_scp_ios.o",
-        "size": 732912
+        "size": 1260088
+      },
+      {
+        "name": "aot_scp.S",
+        "size": 4052477
       },
       {
         "name": "aot_sqlite.S",
-        "size": 76884362
-      },
-      {
-        "name": "aot_sqlite_ios.o",
-        "size": 19377816
+        "size": 45328278
       },
       {
         "name": "aot_ssh.S",
-        "size": 7505349
+        "size": 23533493
       },
       {
         "name": "aot_ssh_ios.o",
-        "size": 1972032
+        "size": 7126784
+      },
+      {
+        "name": "aot_sqlite_ios.o",
+        "size": 13164664
       },
       {
         "name": "aot_ssl.S",
-        "size": 31204815
+        "size": 18182757
       },
       {
         "name": "aot_ssl_ios.o",
-        "size": 7898752
+        "size": 5369256
       },
       {
         "name": "aot_webp.S",
-        "size": 8622335
+        "size": 5661591
       },
       {
         "name": "aot_webp_ios.o",
-        "size": 2278136
+        "size": 1696464
       },
       {
         "name": "aot_zlib.S",
-        "size": 4924649
+        "size": 2966517
       },
       {
         "name": "aot_zlib_ios.o",
-        "size": 1299520
+        "size": 910280
       }
     ],
     "manifest_images": [
       {
         "file": "aot_busybox.S",
-        "size": 28314684,
-        "module": "/bin/busybox",
-        "abi": "1f3bb5a0",
-        "build_id": "2f8b429ec88eacccb94c8bb23ec060ab4a028ee8",
-        "family": "busybox",
+        "size": 16076874,
         "symbol": "_ish_aot_module_busybox",
-        "translations": 6554,
-        "sha256": "85ab7218f87329f45c04b36f0ede69b3c6012facdbbb6f9dc83e1084a46ca711"
+        "module": "/bin/busybox",
+        "family": "busybox",
+        "build_id": "2f8b429ec88eacccb94c8bb23ec060ab4a028ee8",
+        "abi": "bd14aa62",
+        "translations": 6386,
+        "sha256": "254b85b763ac119b0f0ff8334f1e3095b2f0a5e1d9f1eb2492f0c2b9987df538"
       },
       {
         "file": "aot_crypto.S",
-        "size": 81552402,
-        "module": "/usr/lib/libcrypto.so.3",
-        "abi": "1f3bb5a0",
-        "build_id": "96665a3d2bc0ff6c33b3b0855aea7ff72a4fadf3",
-        "family": "libcrypto.so.3*",
+        "size": 49344295,
         "symbol": "_ish_aot_module_crypto",
-        "translations": 19124,
-        "sha256": "e1611474bd10430cebd1804f2c9fabdc8701c1b1dae5958728bb13e7319d2388"
+        "module": "/usr/lib/libcrypto.so.3",
+        "family": "libcrypto.so.3*",
+        "build_id": "96665a3d2bc0ff6c33b3b0855aea7ff72a4fadf3",
+        "abi": "bd14aa62",
+        "translations": 19125,
+        "sha256": "2e736c38a20213a385cbd049895f012a7281adb0e758a3c62a7907108eac15f3"
       },
       {
         "file": "aot_gh.S",
-        "size": 468864098,
-        "module": "/usr/bin/gh",
-        "abi": "1f3bb5a0",
-        "build_id": null,
-        "family": "gh",
+        "size": 317635578,
         "symbol": "_ish_aot_module_gh",
-        "translations": 86814,
+        "module": "/usr/bin/gh",
+        "family": "gh",
+        "build_id": null,
+        "abi": "bd14aa62",
+        "translations": 87085,
         "sha256": null
       },
       {
         "file": "aot_imaging.S",
-        "size": 5171220,
-        "module": "/usr/lib/python3.12/site-packages/PIL/_imaging.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "4c527f1dd53c539fadb6e761f32fe1c97453f94e",
-        "family": "_imaging.cpython-312-aarch64-linux-musl.so",
+        "size": 3226702,
         "symbol": "_ish_aot_module_imaging",
+        "module": "/usr/lib/python3.12/site-packages/PIL/_imaging.cpython-312-aarch64-linux-musl.so",
+        "family": "_imaging.cpython-312-aarch64-linux-musl.so",
+        "build_id": "4c527f1dd53c539fadb6e761f32fe1c97453f94e",
+        "abi": "bd14aa62",
         "translations": 1131,
-        "sha256": "f4a79043c47ecd5c1fc6cb8c9a1005ee49c676c46baa40d16976abdd3295af09"
+        "sha256": "4bf87491700a9e22bb2235d699d92c128c7570aab843ae83c0d276257cbf90e3"
       },
       {
         "file": "aot_jpeg.S",
-        "size": 5488139,
-        "module": "/usr/lib/libjpeg.so.8.3.2",
-        "abi": "1f3bb5a0",
-        "build_id": "18c1b17b04d907c6774bf76263b9fa42e9408db8",
-        "family": "libjpeg.so.8*",
+        "size": 3563062,
         "symbol": "_ish_aot_module_jpeg",
-        "translations": 1115,
-        "sha256": "ecfdcee49c5d830c114fdcbc40bdc4279659aef210a544c61008c3c0377fc6b7"
+        "module": "/usr/lib/libjpeg.so.8.3.2",
+        "family": "libjpeg.so.8*",
+        "build_id": "18c1b17b04d907c6774bf76263b9fa42e9408db8",
+        "abi": "bd14aa62",
+        "translations": 1116,
+        "sha256": "a43b0842e57f9a1b05d7a9db692bf5f038b8c355275777aba716caff6a5d2786"
       },
       {
         "file": "aot_musl.S",
-        "size": 18125687,
-        "module": "/lib/ld-musl-aarch64.so.1",
-        "abi": "1f3bb5a0",
-        "build_id": "384940f9110e809da953d6fbabcb31d297c217b5",
-        "family": "ld-musl-aarch64.so.1*",
+        "size": 12308776,
         "symbol": "_ish_aot_module_musl",
-        "translations": 4221,
-        "sha256": "2a26acf3069a1fc151d89f95e9c61db93711af237a03852c905f1cc80edfea6f"
+        "module": "/lib/ld-musl-aarch64.so.1",
+        "family": "ld-musl-aarch64.so.1*",
+        "build_id": "384940f9110e809da953d6fbabcb31d297c217b5",
+        "abi": "bd14aa62",
+        "translations": 4854,
+        "sha256": "6ff40e7162389f23168d38457eaf4977df6b3155a6646d94b41d30fad043b978"
       },
       {
         "file": "aot_node.S",
-        "size": 616177652,
-        "module": "/usr/bin/node",
-        "abi": "1f3bb5a0",
-        "build_id": "75fddd4ad61eb31ca5eb9917be4217eeebc889c6",
-        "family": "node",
+        "size": 261113706,
         "symbol": "_ish_aot_module_node",
-        "translations": 121250,
-        "sha256": "263c648b6cc972c92c895fafa0d2b560a08f913714933e11b9cbf1366499d44c"
+        "module": "/usr/bin/node",
+        "family": "node",
+        "build_id": "75fddd4ad61eb31ca5eb9917be4217eeebc889c6",
+        "abi": "bd14aa62",
+        "translations": 81187,
+        "sha256": "7962305e04b064864c82d7981840f83bd71546747a4635ace6bcef8eefbbac0a"
       },
       {
         "file": "aot_numpy.S",
-        "size": 89592288,
-        "module": "/usr/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "04b4971c8e52a43f5c0608f64d7b13207b8c1c3e",
-        "family": "_multiarray_umath.cpython-312-aarch64-linux-musl.so",
+        "size": 57429107,
         "symbol": "_ish_aot_module_numpy",
-        "translations": 19319,
-        "sha256": "a2ea2bedad4f57e544bb5c3ee4419a99fa452a9de534c71de3b1ae00f37c3677"
+        "module": "/usr/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-aarch64-linux-musl.so",
+        "family": "_multiarray_umath.cpython-312-aarch64-linux-musl.so",
+        "build_id": "04b4971c8e52a43f5c0608f64d7b13207b8c1c3e",
+        "abi": "bd14aa62",
+        "translations": 21554,
+        "sha256": "c206b4d6a3ea2970dc1983938930f24a0e6f8d2d1a2c545fa75312a638b304c8"
       },
       {
         "file": "aot_pcre2.S",
-        "size": 12030978,
-        "module": "/usr/lib/libpcre2-8.so.0.12.0",
-        "abi": "1f3bb5a0",
-        "build_id": "670947d4acae16869d787c05238433d38333e1a1",
-        "family": "libpcre2-8.so.0*",
+        "size": 6720108,
         "symbol": "_ish_aot_module_pcre2",
+        "module": "/usr/lib/libpcre2-8.so.0.12.0",
+        "family": "libpcre2-8.so.0*",
+        "build_id": "670947d4acae16869d787c05238433d38333e1a1",
+        "abi": "bd14aa62",
         "translations": 2662,
-        "sha256": "ca415b890ed1b896e9fce95ec6668e89d971aed155dabf5a971f3284556e8366"
+        "sha256": "aee6e14fc997ee56e481859beebf27535b06080558e842fc380d1bc80cbae2bc"
       },
       {
         "file": "aot_pybinascii.S",
-        "size": 851165,
-        "module": "/usr/lib/python3.12/lib-dynload/binascii.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "7072c03062e91be10b95a26d5a47b7b439b2d8a9",
-        "family": "binascii.cpython-312-aarch64-linux-musl.so",
+        "size": 497009,
         "symbol": "_ish_aot_module_pybinascii",
+        "module": "/usr/lib/python3.12/lib-dynload/binascii.cpython-312-aarch64-linux-musl.so",
+        "family": "binascii.cpython-312-aarch64-linux-musl.so",
+        "build_id": "7072c03062e91be10b95a26d5a47b7b439b2d8a9",
+        "abi": "bd14aa62",
         "translations": 202,
-        "sha256": "504ac2455dc172afa34f2ff055ab0da20fdebdb1088a3a38c26640502dbd7f07"
+        "sha256": "295cf4813a2d561bc8b5f8e42c27a66c8000b1d15fa05012e3cc255550c0c68c"
       },
       {
         "file": "aot_pyblake2.S",
-        "size": 1747311,
-        "module": "/usr/lib/python3.12/lib-dynload/_blake2.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "03d10fff74925418d8c4906ca19770360950ed03",
-        "family": "_blake2.cpython-312-aarch64-linux-musl.so",
+        "size": 1230614,
         "symbol": "_ish_aot_module_pyblake2",
+        "module": "/usr/lib/python3.12/lib-dynload/_blake2.cpython-312-aarch64-linux-musl.so",
+        "family": "_blake2.cpython-312-aarch64-linux-musl.so",
+        "build_id": "03d10fff74925418d8c4906ca19770360950ed03",
+        "abi": "bd14aa62",
         "translations": 289,
-        "sha256": "2c6f0ad398f8a60ab88ba66c1d497ad3f91547e9f1909e8a2576899515947d6f"
+        "sha256": "f5c8c80fd3a973627e006870ab08127df2c30764e5f0e330780a722253e5b9c2"
       },
       {
         "file": "aot_pydatetime.S",
-        "size": 2532947,
-        "module": "/usr/lib/python3.12/lib-dynload/_datetime.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "fcd4442d8c5e41cb71112640a189e7c280db9377",
-        "family": "_datetime.cpython-312-aarch64-linux-musl.so",
+        "size": 1595037,
         "symbol": "_ish_aot_module_pydatetime",
-        "translations": 598,
-        "sha256": "386b7c78c6484b7d43ad29eddc98643df110d0ffbe8016510f0c9b61f8556952"
+        "module": "/usr/lib/python3.12/lib-dynload/_datetime.cpython-312-aarch64-linux-musl.so",
+        "family": "_datetime.cpython-312-aarch64-linux-musl.so",
+        "build_id": "fcd4442d8c5e41cb71112640a189e7c280db9377",
+        "abi": "bd14aa62",
+        "translations": 646,
+        "sha256": "bd50e3102f505e0f09f7bb9c923b18515388d8968f55c240fc30a2cd2899297b"
       },
       {
         "file": "aot_pyhashlib.S",
-        "size": 1870279,
-        "module": "/usr/lib/python3.12/lib-dynload/_hashlib.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "04dff23fff61f99ac22c4108fc8f70568f143e9d",
-        "family": "_hashlib.cpython-312-aarch64-linux-musl.so",
+        "size": 1114968,
         "symbol": "_ish_aot_module_pyhashlib",
+        "module": "/usr/lib/python3.12/lib-dynload/_hashlib.cpython-312-aarch64-linux-musl.so",
+        "family": "_hashlib.cpython-312-aarch64-linux-musl.so",
+        "build_id": "04dff23fff61f99ac22c4108fc8f70568f143e9d",
+        "abi": "bd14aa62",
         "translations": 477,
-        "sha256": "c8af550c1bdcd3897b42bf4a6bf7a65690f04c6f08b96f1f7192c694f3eb12ff"
+        "sha256": "ab8097aa01cb17ba09563cc6e916094de1426c38902e3aba7eeced30b1db17be"
       },
       {
         "file": "aot_pyjson.S",
-        "size": 3154976,
-        "module": "/usr/lib/python3.12/lib-dynload/_json.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "12cee56865fb4afcc00f1e63be9f36e948488bd2",
-        "family": "_json.cpython-312-aarch64-linux-musl.so",
+        "size": 1616359,
         "symbol": "_ish_aot_module_pyjson",
-        "translations": 790,
-        "sha256": "55d306a3e6e8f82d4938fb35bd5198ec5c19d3fda171fcb130916198a7d714bb"
+        "module": "/usr/lib/python3.12/lib-dynload/_json.cpython-312-aarch64-linux-musl.so",
+        "family": "_json.cpython-312-aarch64-linux-musl.so",
+        "build_id": "12cee56865fb4afcc00f1e63be9f36e948488bd2",
+        "abi": "bd14aa62",
+        "translations": 792,
+        "sha256": "c57356b923f3deda7f258c54d1a5a9eddb9d4625a860783dc093d80c5f2a284c"
       },
       {
         "file": "aot_pymath.S",
-        "size": 404983,
-        "module": "/usr/lib/python3.12/lib-dynload/math.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "31ed699ffa119d5a25859a07b52c3d96770df3c7",
-        "family": "math.cpython-312-aarch64-linux-musl.so",
+        "size": 242966,
         "symbol": "_ish_aot_module_pymath",
+        "module": "/usr/lib/python3.12/lib-dynload/math.cpython-312-aarch64-linux-musl.so",
+        "family": "math.cpython-312-aarch64-linux-musl.so",
+        "build_id": "31ed699ffa119d5a25859a07b52c3d96770df3c7",
+        "abi": "bd14aa62",
         "translations": 102,
-        "sha256": "1505d878e17c0f30fc01f75dee1f18a7a8b5ab3645d0ce5517fe4ba7f1a8ce0b"
+        "sha256": "57e449224a894ef7b3318bed3ee84b4872e56126e06e4aa528ab6e6c02027ce8"
       },
       {
         "file": "aot_pyselect.S",
-        "size": 776429,
-        "module": "/usr/lib/python3.12/lib-dynload/select.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "fd5415e308662b00a8e8426432c97de619fda99d",
-        "family": "select.cpython-312-aarch64-linux-musl.so",
+        "size": 666988,
         "symbol": "_ish_aot_module_pyselect",
-        "translations": 207,
-        "sha256": "07b70414d81953756521d1bdbcaf51aa34304cba08142fc2e5fffba853516613"
+        "module": "/usr/lib/python3.12/lib-dynload/select.cpython-312-aarch64-linux-musl.so",
+        "family": "select.cpython-312-aarch64-linux-musl.so",
+        "build_id": "fd5415e308662b00a8e8426432c97de619fda99d",
+        "abi": "bd14aa62",
+        "translations": 284,
+        "sha256": "01094cb25d713eabb5660655d995f4f368f69e121fdbfb975aa0488eec6f75a2"
       },
       {
         "file": "aot_pysocket.S",
-        "size": 4358573,
-        "module": "/usr/lib/python3.12/lib-dynload/_socket.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "f8ed76b8a5d6e84dac715cb934b26dc2caa28a88",
-        "family": "_socket.cpython-312-aarch64-linux-musl.so",
+        "size": 2634240,
         "symbol": "_ish_aot_module_pysocket",
-        "translations": 1227,
-        "sha256": "8351b085c8e10aa06910ee6d06731f70404f1c8cc4edf45dc1e02ca46620c452"
+        "module": "/usr/lib/python3.12/lib-dynload/_socket.cpython-312-aarch64-linux-musl.so",
+        "family": "_socket.cpython-312-aarch64-linux-musl.so",
+        "build_id": "f8ed76b8a5d6e84dac715cb934b26dc2caa28a88",
+        "abi": "bd14aa62",
+        "translations": 1372,
+        "sha256": "5a70df2bd91443f0170142d15aba9f3de3e0c0bbe68d15fb068c6018c6d42e43"
       },
       {
         "file": "aot_pyssl.S",
-        "size": 3663199,
-        "module": "/usr/lib/python3.12/lib-dynload/_ssl.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "6c3fd405ac9d69524b840f287bb4019d241c65bb",
-        "family": "_ssl.cpython-312-aarch64-linux-musl.so",
+        "size": 2145908,
         "symbol": "_ish_aot_module_pyssl",
-        "translations": 989,
+        "module": "/usr/lib/python3.12/lib-dynload/_ssl.cpython-312-aarch64-linux-musl.so",
+        "family": "_ssl.cpython-312-aarch64-linux-musl.so",
+        "build_id": "6c3fd405ac9d69524b840f287bb4019d241c65bb",
+        "abi": "bd14aa62",
+        "translations": 991,
         "sha256": null
       },
       {
         "file": "aot_pystruct.S",
-        "size": 1604454,
-        "module": "/usr/lib/python3.12/lib-dynload/_struct.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "ecbcff3097cc4dd5979c23c48a984a2d0fd30140",
-        "family": "_struct.cpython-312-aarch64-linux-musl.so",
+        "size": 930334,
         "symbol": "_ish_aot_module_pystruct",
+        "module": "/usr/lib/python3.12/lib-dynload/_struct.cpython-312-aarch64-linux-musl.so",
+        "family": "_struct.cpython-312-aarch64-linux-musl.so",
+        "build_id": "ecbcff3097cc4dd5979c23c48a984a2d0fd30140",
+        "abi": "bd14aa62",
         "translations": 390,
-        "sha256": "a0390f0228855d2193ecd525226964595651cc24a1024f7ae7794f52aedf8ffe"
+        "sha256": "dc9b3524fd7f631593f5b56446d3091181fe1d241d7df0302311efdf443f9544"
       },
       {
         "file": "aot_python.S",
-        "size": 211721463,
-        "module": "/usr/lib/libpython3.12.so.1.0",
-        "abi": "1f3bb5a0",
-        "build_id": "2845aa4dc27db8f860cb82bb1e733fff26a1e111",
-        "family": "libpython3.12.so.1*",
+        "size": 118922141,
         "symbol": "_ish_aot_module_python",
-        "translations": 48517,
-        "sha256": "d02b2c911e08899b893ae1cabd9d602ca2a9c993f1b878af9683a1887e448436"
+        "module": "/usr/lib/libpython3.12.so.1.0",
+        "family": "libpython3.12.so.1*",
+        "build_id": "2845aa4dc27db8f860cb82bb1e733fff26a1e111",
+        "abi": "bd14aa62",
+        "translations": 48528,
+        "sha256": "f7778f972a4244427918fd94315c8c5da17d79b20eeafabdac4acff19ed3b7cf"
       },
       {
         "file": "aot_pyzlib.S",
-        "size": 1469268,
-        "module": "/usr/lib/python3.12/lib-dynload/zlib.cpython-312-aarch64-linux-musl.so",
-        "abi": "1f3bb5a0",
-        "build_id": "90b5288013235ec78c00dd519d77053f613995e3",
-        "family": "zlib.cpython-312-aarch64-linux-musl.so",
+        "size": 846892,
         "symbol": "_ish_aot_module_pyzlib",
+        "module": "/usr/lib/python3.12/lib-dynload/zlib.cpython-312-aarch64-linux-musl.so",
+        "family": "zlib.cpython-312-aarch64-linux-musl.so",
+        "build_id": "90b5288013235ec78c00dd519d77053f613995e3",
+        "abi": "bd14aa62",
         "translations": 377,
-        "sha256": "4491a45ce97d0ec1d748868ead0a9c9036102f9936bc1c112369467babaa870a"
+        "sha256": "b2e30951df8195f33080863ed6a7ad7ec2bdc65f80287b493044f8e2291779b1"
       },
       {
         "file": "aot_rg.S",
-        "size": 87316802,
-        "module": "/usr/bin/rg",
-        "abi": "1f3bb5a0",
-        "build_id": "01824e097c53d82e312d3a4ec62f080c21920409",
-        "family": "rg",
+        "size": 54291051,
         "symbol": "_ish_aot_module_rg",
-        "translations": 16855,
+        "module": "/usr/bin/rg",
+        "family": "rg",
+        "build_id": "01824e097c53d82e312d3a4ec62f080c21920409",
+        "abi": "bd14aa62",
+        "translations": 16913,
         "sha256": null
       },
       {
         "file": "aot_scp.S",
-        "size": 2727820,
-        "module": "/usr/bin/scp",
-        "abi": "1f3bb5a0",
-        "build_id": "cbc5234e3d96db92e8acd726e6743ec76b66e03d",
-        "family": "scp",
+        "size": 4052477,
         "symbol": "_ish_aot_module_scp",
-        "translations": 638,
-        "sha256": "6de8195e2d6fb3a2fb055b1d77c788e2e9c4e38fe1010c7b3215799db3599cbe"
+        "module": "/usr/bin/scp",
+        "family": "scp",
+        "build_id": "cbc5234e3d96db92e8acd726e6743ec76b66e03d",
+        "abi": "bd14aa62",
+        "translations": 1588,
+        "sha256": "913aad8cd9114b47be46baff0856683df031c188fd73ae0f99c1b876d78d0bc7"
       },
       {
         "file": "aot_sqlite.S",
-        "size": 76884362,
-        "module": "/usr/lib/libsqlite3.so.0.8.6",
-        "abi": "1f3bb5a0",
-        "build_id": "0cd2f33152f67d2b77c8468184bbe0cef1d7e7f2",
-        "family": "libsqlite3.so.0*",
+        "size": 45328278,
         "symbol": "_ish_aot_module_sqlite",
-        "translations": 15639,
-        "sha256": "3a02a1efdb7c6f1abcb061c7491558ccc81552294272f26bb875f5b8aa7bc162"
+        "module": "/usr/lib/libsqlite3.so.0.8.6",
+        "family": "libsqlite3.so.0*",
+        "build_id": "0cd2f33152f67d2b77c8468184bbe0cef1d7e7f2",
+        "abi": "bd14aa62",
+        "translations": 15649,
+        "sha256": "f428b6cc08e64232e52f44ba677cc8d3cf1359c32e2c4ae1af7d249d07c4f758"
       },
       {
         "file": "aot_ssh.S",
-        "size": 7505349,
-        "module": "/usr/bin/ssh",
-        "abi": "1f3bb5a0",
-        "build_id": "33af3e0eafe4766f4d33ae4eb16c8ea713be19e4",
-        "family": "ssh",
+        "size": 23533493,
         "symbol": "_ish_aot_module_ssh",
-        "translations": 1755,
-        "sha256": "dd64b39066e55825c1a5f749fb4f307ce00b02d4cb0b877169fde375209f200f"
+        "module": "/usr/bin/ssh",
+        "family": "ssh",
+        "build_id": "33af3e0eafe4766f4d33ae4eb16c8ea713be19e4",
+        "abi": "bd14aa62",
+        "translations": 8976,
+        "sha256": "08cd0e8c9567a60c3b17d8eb766b27637021aaa8d767b6ec1a5bd61aeb6fcd89"
       },
       {
         "file": "aot_ssl.S",
-        "size": 31204815,
-        "module": "/usr/lib/libssl.so.3",
-        "abi": "1f3bb5a0",
-        "build_id": "d33673f97d5df3ef789ba210cff379270c41db6c",
-        "family": "libssl.so.3*",
+        "size": 18182757,
         "symbol": "_ish_aot_module_ssl",
-        "translations": 7333,
-        "sha256": "ce54e4b92d1f5c5a319b992dca6b01163f783d67f5f2a0f751f054dbc9fa9868"
+        "module": "/usr/lib/libssl.so.3",
+        "family": "libssl.so.3*",
+        "build_id": "d33673f97d5df3ef789ba210cff379270c41db6c",
+        "abi": "bd14aa62",
+        "translations": 7330,
+        "sha256": "a4ae1b8d60e9c0b37efecd3c3a5d18332bf8d23e842669e5d3de5730f3b5ad67"
       },
       {
         "file": "aot_webp.S",
-        "size": 8622335,
-        "module": "/usr/lib/libwebp.so.7.1.9",
-        "abi": "1f3bb5a0",
-        "build_id": "8ef75205b20db80a13c5a7cc73c4010bf5ee4d6f",
-        "family": "libwebp.so.7*",
+        "size": 5661591,
         "symbol": "_ish_aot_module_webp",
-        "translations": 1527,
-        "sha256": "cdcf2be117da449cd2d6fc35a063f106a4929af10167cf486df4381f64a0f950"
+        "module": "/usr/lib/libwebp.so.7.1.9",
+        "family": "libwebp.so.7*",
+        "build_id": "8ef75205b20db80a13c5a7cc73c4010bf5ee4d6f",
+        "abi": "bd14aa62",
+        "translations": 1528,
+        "sha256": "3a4bc78be4f8bc37f8cf1eb64c21ce0059423faf3cd53c338d8079990d67cf1f"
       },
       {
         "file": "aot_zlib.S",
-        "size": 4924649,
-        "module": "/usr/lib/libz.so.1.3.1",
-        "abi": "1f3bb5a0",
-        "build_id": "0b23d104a896ab2e7e3a8144b70175fb3ce8cbd9",
-        "family": "libz.so.1*",
+        "size": 2966517,
         "symbol": "_ish_aot_module_zlib",
-        "translations": 954,
-        "sha256": "409a44daf290527ce7d9ad03f1db52c4b6e51a4c06372e4b49da5a0d1e818842"
+        "module": "/usr/lib/libz.so.1.3.1",
+        "family": "libz.so.1*",
+        "build_id": "0b23d104a896ab2e7e3a8144b70175fb3ce8cbd9",
+        "abi": "bd14aa62",
+        "translations": 955,
+        "sha256": "f5923f4a22badae2a4e94aeffe9d1079c37fc404c55e14732419ccb9992d4d75"
       }
     ],
     "excluded_modules": [
       "/usr/bin/gh",
-      "/usr/lib/python3.12/lib-dynload/_ssl.cpython-312-aarch64-linux-musl.so",
-      "/usr/bin/rg"
+      "/usr/bin/rg",
+      "/usr/lib/python3.12/lib-dynload/_ssl.cpython-312-aarch64-linux-musl.so"
     ]
   },
   "images": [
@@ -563,14 +563,14 @@
       "package": "musl 1.2.5-r8",
       "family": "ld-musl-aarch64.so.1*",
       "build_id": "384940f9110e809da953d6fbabcb31d297c217b5",
-      "sha256": "2a26acf3069a1fc151d89f95e9c61db93711af237a03852c905f1cc80edfea6f",
+      "sha256": "6ff40e7162389f23168d38457eaf4977df6b3155a6646d94b41d30fad043b978",
       "recorder_member": "aot_musl.S",
-      "recorder_bytes": 18125687,
+      "recorder_bytes": 12308776,
       "apk_spec": null,
       "catalog_module": "/lib/ld-musl-aarch64.so.1",
       "recorded_path": null,
       "recorder_symbol": "_ish_aot_module_musl",
-      "translations": 4221,
+      "translations": 4854,
       "recorder_package": "musl 1.2.5-r8"
     },
     {
@@ -579,14 +579,14 @@
       "package": "busybox 1.37.0-r8",
       "family": "busybox",
       "build_id": "2f8b429ec88eacccb94c8bb23ec060ab4a028ee8",
-      "sha256": "85ab7218f87329f45c04b36f0ede69b3c6012facdbbb6f9dc83e1084a46ca711",
+      "sha256": "254b85b763ac119b0f0ff8334f1e3095b2f0a5e1d9f1eb2492f0c2b9987df538",
       "recorder_member": "aot_busybox.S",
-      "recorder_bytes": 28314684,
+      "recorder_bytes": 16076874,
       "apk_spec": null,
       "catalog_module": "/bin/busybox",
       "recorded_path": null,
       "recorder_symbol": "_ish_aot_module_busybox",
-      "translations": 6554,
+      "translations": 6386,
       "recorder_package": "busybox 1.37.0-r8"
     },
     {
@@ -595,14 +595,14 @@
       "package": "python3 3.12.16-r0",
       "family": "libpython3.12.so.1*",
       "build_id": "2845aa4dc27db8f860cb82bb1e733fff26a1e111",
-      "sha256": "d02b2c911e08899b893ae1cabd9d602ca2a9c993f1b878af9683a1887e448436",
+      "sha256": "f7778f972a4244427918fd94315c8c5da17d79b20eeafabdac4acff19ed3b7cf",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/libpython3.12.so.1.0",
       "recorded_path": null,
       "recorder_member": "aot_python.S",
-      "recorder_bytes": 211721463,
+      "recorder_bytes": 118922141,
       "recorder_symbol": "_ish_aot_module_python",
-      "translations": 48517,
+      "translations": 48528,
       "recorder_package": "python3 3.12.16-r0"
     },
     {
@@ -611,14 +611,14 @@
       "package": "nodejs 22.23.5-r0",
       "family": "node",
       "build_id": "75fddd4ad61eb31ca5eb9917be4217eeebc889c6",
-      "sha256": "263c648b6cc972c92c895fafa0d2b560a08f913714933e11b9cbf1366499d44c",
+      "sha256": "7962305e04b064864c82d7981840f83bd71546747a4635ace6bcef8eefbbac0a",
       "apk_spec": "nodejs=22.23.5-r0",
       "catalog_module": "/usr/bin/node",
       "recorded_path": null,
       "recorder_member": "aot_node.S",
-      "recorder_bytes": 616177652,
+      "recorder_bytes": 261113706,
       "recorder_symbol": "_ish_aot_module_node",
-      "translations": 121250,
+      "translations": 81187,
       "recorder_package": "nodejs 22.23.5-r0"
     },
     {
@@ -627,12 +627,12 @@
       "package": "py3-pillow 11.0.0-r0",
       "family": "_imaging.cpython-312-aarch64-linux-musl.so",
       "build_id": "4c527f1dd53c539fadb6e761f32fe1c97453f94e",
-      "sha256": "f4a79043c47ecd5c1fc6cb8c9a1005ee49c676c46baa40d16976abdd3295af09",
+      "sha256": "4bf87491700a9e22bb2235d699d92c128c7570aab843ae83c0d276257cbf90e3",
       "apk_spec": "py3-pillow=11.0.0-r0",
       "catalog_module": "/usr/lib/python3.12/site-packages/PIL/_imaging.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_imaging.S",
-      "recorder_bytes": 5171220,
+      "recorder_bytes": 3226702,
       "recorder_symbol": "_ish_aot_module_imaging",
       "translations": 1131,
       "recorder_package": "py3-pillow 11.0.0-r0"
@@ -643,14 +643,14 @@
       "package": "libwebp 1.4.0-r0",
       "family": "libwebp.so.7*",
       "build_id": "8ef75205b20db80a13c5a7cc73c4010bf5ee4d6f",
-      "sha256": "cdcf2be117da449cd2d6fc35a063f106a4929af10167cf486df4381f64a0f950",
+      "sha256": "3a4bc78be4f8bc37f8cf1eb64c21ce0059423faf3cd53c338d8079990d67cf1f",
       "apk_spec": "libwebp=1.4.0-r0",
       "catalog_module": "/usr/lib/libwebp.so.7",
       "recorded_path": "/usr/lib/libwebp.so.7.1.9",
       "recorder_member": "aot_webp.S",
-      "recorder_bytes": 8622335,
+      "recorder_bytes": 5661591,
       "recorder_symbol": "_ish_aot_module_webp",
-      "translations": 1527,
+      "translations": 1528,
       "recorder_package": "libwebp 1.4.0-r0"
     },
     {
@@ -659,14 +659,14 @@
       "package": "libjpeg-turbo 3.0.4-r0",
       "family": "libjpeg.so.8*",
       "build_id": "18c1b17b04d907c6774bf76263b9fa42e9408db8",
-      "sha256": "ecfdcee49c5d830c114fdcbc40bdc4279659aef210a544c61008c3c0377fc6b7",
+      "sha256": "a43b0842e57f9a1b05d7a9db692bf5f038b8c355275777aba716caff6a5d2786",
       "apk_spec": "libjpeg-turbo=3.0.4-r0",
       "catalog_module": "/usr/lib/libjpeg.so.8",
       "recorded_path": "/usr/lib/libjpeg.so.8.3.2",
       "recorder_member": "aot_jpeg.S",
-      "recorder_bytes": 5488139,
+      "recorder_bytes": 3563062,
       "recorder_symbol": "_ish_aot_module_jpeg",
-      "translations": 1115,
+      "translations": 1116,
       "recorder_package": "libjpeg-turbo 3.0.4-r0"
     },
     {
@@ -675,14 +675,14 @@
       "package": "py3-numpy 2.1.3-r0",
       "family": "_multiarray_umath.cpython-312-aarch64-linux-musl.so",
       "build_id": "04b4971c8e52a43f5c0608f64d7b13207b8c1c3e",
-      "sha256": "a2ea2bedad4f57e544bb5c3ee4419a99fa452a9de534c71de3b1ae00f37c3677",
+      "sha256": "c206b4d6a3ea2970dc1983938930f24a0e6f8d2d1a2c545fa75312a638b304c8",
       "apk_spec": "py3-numpy=2.1.3-r0",
       "catalog_module": "/usr/lib/python3.12/site-packages/numpy/_core/_multiarray_umath.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_numpy.S",
-      "recorder_bytes": 89592288,
+      "recorder_bytes": 57429107,
       "recorder_symbol": "_ish_aot_module_numpy",
-      "translations": 19319,
+      "translations": 21554,
       "recorder_package": "py3-numpy 2.1.3-r0"
     },
     {
@@ -691,14 +691,14 @@
       "package": "zlib 1.3.1-r2",
       "family": "libz.so.1*",
       "build_id": "0b23d104a896ab2e7e3a8144b70175fb3ce8cbd9",
-      "sha256": "409a44daf290527ce7d9ad03f1db52c4b6e51a4c06372e4b49da5a0d1e818842",
+      "sha256": "f5923f4a22badae2a4e94aeffe9d1079c37fc404c55e14732419ccb9992d4d75",
       "apk_spec": null,
       "catalog_module": "/usr/lib/libz.so.1",
       "recorded_path": "/usr/lib/libz.so.1.3.1",
       "recorder_member": "aot_zlib.S",
-      "recorder_bytes": 4924649,
+      "recorder_bytes": 2966517,
       "recorder_symbol": "_ish_aot_module_zlib",
-      "translations": 954,
+      "translations": 955,
       "recorder_package": "zlib 1.3.1-r2"
     },
     {
@@ -707,14 +707,14 @@
       "package": "sqlite-libs 3.48.0-r4",
       "family": "libsqlite3.so.0*",
       "build_id": "0cd2f33152f67d2b77c8468184bbe0cef1d7e7f2",
-      "sha256": "3a02a1efdb7c6f1abcb061c7491558ccc81552294272f26bb875f5b8aa7bc162",
+      "sha256": "f428b6cc08e64232e52f44ba677cc8d3cf1359c32e2c4ae1af7d249d07c4f758",
       "apk_spec": "sqlite-libs=3.48.0-r4",
       "catalog_module": "/usr/lib/libsqlite3.so.0",
       "recorded_path": "/usr/lib/libsqlite3.so.0.8.6",
       "recorder_member": "aot_sqlite.S",
-      "recorder_bytes": 76884362,
+      "recorder_bytes": 45328278,
       "recorder_symbol": "_ish_aot_module_sqlite",
-      "translations": 15639,
+      "translations": 15649,
       "recorder_package": "sqlite-libs 3.48.0-r4"
     },
     {
@@ -723,14 +723,14 @@
       "package": "libcrypto3 3.3.7-r2",
       "family": "libcrypto.so.3*",
       "build_id": "96665a3d2bc0ff6c33b3b0855aea7ff72a4fadf3",
-      "sha256": "e1611474bd10430cebd1804f2c9fabdc8701c1b1dae5958728bb13e7319d2388",
+      "sha256": "2e736c38a20213a385cbd049895f012a7281adb0e758a3c62a7907108eac15f3",
       "apk_spec": null,
       "catalog_module": "/usr/lib/libcrypto.so.3",
       "recorded_path": null,
       "recorder_member": "aot_crypto.S",
-      "recorder_bytes": 81552402,
+      "recorder_bytes": 49344295,
       "recorder_symbol": "_ish_aot_module_crypto",
-      "translations": 19124,
+      "translations": 19125,
       "recorder_package": "libcrypto3 3.3.7-r2"
     },
     {
@@ -739,14 +739,14 @@
       "package": "libssl3 3.3.7-r2",
       "family": "libssl.so.3*",
       "build_id": "d33673f97d5df3ef789ba210cff379270c41db6c",
-      "sha256": "ce54e4b92d1f5c5a319b992dca6b01163f783d67f5f2a0f751f054dbc9fa9868",
+      "sha256": "a4ae1b8d60e9c0b37efecd3c3a5d18332bf8d23e842669e5d3de5730f3b5ad67",
       "apk_spec": null,
       "catalog_module": "/usr/lib/libssl.so.3",
       "recorded_path": null,
       "recorder_member": "aot_ssl.S",
-      "recorder_bytes": 31204815,
+      "recorder_bytes": 18182757,
       "recorder_symbol": "_ish_aot_module_ssl",
-      "translations": 7333,
+      "translations": 7330,
       "recorder_package": "libssl3 3.3.7-r2"
     },
     {
@@ -755,12 +755,12 @@
       "package": "pcre2 10.43-r1",
       "family": "libpcre2-8.so.0*",
       "build_id": "670947d4acae16869d787c05238433d38333e1a1",
-      "sha256": "ca415b890ed1b896e9fce95ec6668e89d971aed155dabf5a971f3284556e8366",
+      "sha256": "aee6e14fc997ee56e481859beebf27535b06080558e842fc380d1bc80cbae2bc",
       "apk_spec": "pcre2=10.43-r1",
       "catalog_module": "/usr/lib/libpcre2-8.so.0",
       "recorded_path": "/usr/lib/libpcre2-8.so.0.12.0",
       "recorder_member": "aot_pcre2.S",
-      "recorder_bytes": 12030978,
+      "recorder_bytes": 6720108,
       "recorder_symbol": "_ish_aot_module_pcre2",
       "translations": 2662,
       "recorder_package": "pcre2 10.43-r1"
@@ -771,14 +771,14 @@
       "package": "openssh-client-default 9.9_p2-r1",
       "family": "ssh",
       "build_id": "33af3e0eafe4766f4d33ae4eb16c8ea713be19e4",
-      "sha256": "dd64b39066e55825c1a5f749fb4f307ce00b02d4cb0b877169fde375209f200f",
+      "sha256": "08cd0e8c9567a60c3b17d8eb766b27637021aaa8d767b6ec1a5bd61aeb6fcd89",
       "apk_spec": "openssh-client-default=9.9_p2-r1",
       "catalog_module": "/usr/bin/ssh",
       "recorded_path": null,
       "recorder_member": "aot_ssh.S",
-      "recorder_bytes": 7505349,
+      "recorder_bytes": 23533493,
       "recorder_symbol": "_ish_aot_module_ssh",
-      "translations": 1755,
+      "translations": 8976,
       "recorder_package": "openssh-client-default 9.9_p2-r1"
     },
     {
@@ -787,14 +787,14 @@
       "package": "openssh-client-common 9.9_p2-r1",
       "family": "scp",
       "build_id": "cbc5234e3d96db92e8acd726e6743ec76b66e03d",
-      "sha256": "6de8195e2d6fb3a2fb055b1d77c788e2e9c4e38fe1010c7b3215799db3599cbe",
+      "sha256": "913aad8cd9114b47be46baff0856683df031c188fd73ae0f99c1b876d78d0bc7",
       "apk_spec": "openssh-client-common=9.9_p2-r1",
       "catalog_module": "/usr/bin/scp",
       "recorded_path": null,
       "recorder_member": "aot_scp.S",
-      "recorder_bytes": 2727820,
+      "recorder_bytes": 4052477,
       "recorder_symbol": "_ish_aot_module_scp",
-      "translations": 638,
+      "translations": 1588,
       "recorder_package": "openssh-client-common 9.9_p2-r1"
     },
     {
@@ -803,14 +803,14 @@
       "package": "python3 3.12.16-r0",
       "family": "_json.cpython-312-aarch64-linux-musl.so",
       "build_id": "12cee56865fb4afcc00f1e63be9f36e948488bd2",
-      "sha256": "55d306a3e6e8f82d4938fb35bd5198ec5c19d3fda171fcb130916198a7d714bb",
+      "sha256": "c57356b923f3deda7f258c54d1a5a9eddb9d4625a860783dc093d80c5f2a284c",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_json.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pyjson.S",
-      "recorder_bytes": 3154976,
+      "recorder_bytes": 1616359,
       "recorder_symbol": "_ish_aot_module_pyjson",
-      "translations": 790,
+      "translations": 792,
       "recorder_package": "python3 3.12.16-r0"
     },
     {
@@ -819,12 +819,12 @@
       "package": "python3 3.12.16-r0",
       "family": "_hashlib.cpython-312-aarch64-linux-musl.so",
       "build_id": "04dff23fff61f99ac22c4108fc8f70568f143e9d",
-      "sha256": "c8af550c1bdcd3897b42bf4a6bf7a65690f04c6f08b96f1f7192c694f3eb12ff",
+      "sha256": "ab8097aa01cb17ba09563cc6e916094de1426c38902e3aba7eeced30b1db17be",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_hashlib.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pyhashlib.S",
-      "recorder_bytes": 1870279,
+      "recorder_bytes": 1114968,
       "recorder_symbol": "_ish_aot_module_pyhashlib",
       "translations": 477,
       "recorder_package": "python3 3.12.16-r0"
@@ -835,12 +835,12 @@
       "package": "python3 3.12.16-r0",
       "family": "_blake2.cpython-312-aarch64-linux-musl.so",
       "build_id": "03d10fff74925418d8c4906ca19770360950ed03",
-      "sha256": "2c6f0ad398f8a60ab88ba66c1d497ad3f91547e9f1909e8a2576899515947d6f",
+      "sha256": "f5c8c80fd3a973627e006870ab08127df2c30764e5f0e330780a722253e5b9c2",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_blake2.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pyblake2.S",
-      "recorder_bytes": 1747311,
+      "recorder_bytes": 1230614,
       "recorder_symbol": "_ish_aot_module_pyblake2",
       "translations": 289,
       "recorder_package": "python3 3.12.16-r0"
@@ -851,12 +851,12 @@
       "package": "python3 3.12.16-r0",
       "family": "_struct.cpython-312-aarch64-linux-musl.so",
       "build_id": "ecbcff3097cc4dd5979c23c48a984a2d0fd30140",
-      "sha256": "a0390f0228855d2193ecd525226964595651cc24a1024f7ae7794f52aedf8ffe",
+      "sha256": "dc9b3524fd7f631593f5b56446d3091181fe1d241d7df0302311efdf443f9544",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_struct.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pystruct.S",
-      "recorder_bytes": 1604454,
+      "recorder_bytes": 930334,
       "recorder_symbol": "_ish_aot_module_pystruct",
       "translations": 390,
       "recorder_package": "python3 3.12.16-r0"
@@ -867,14 +867,14 @@
       "package": "python3 3.12.16-r0",
       "family": "_datetime.cpython-312-aarch64-linux-musl.so",
       "build_id": "fcd4442d8c5e41cb71112640a189e7c280db9377",
-      "sha256": "386b7c78c6484b7d43ad29eddc98643df110d0ffbe8016510f0c9b61f8556952",
+      "sha256": "bd50e3102f505e0f09f7bb9c923b18515388d8968f55c240fc30a2cd2899297b",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_datetime.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pydatetime.S",
-      "recorder_bytes": 2532947,
+      "recorder_bytes": 1595037,
       "recorder_symbol": "_ish_aot_module_pydatetime",
-      "translations": 598,
+      "translations": 646,
       "recorder_package": "python3 3.12.16-r0"
     },
     {
@@ -883,12 +883,12 @@
       "package": "python3 3.12.16-r0",
       "family": "binascii.cpython-312-aarch64-linux-musl.so",
       "build_id": "7072c03062e91be10b95a26d5a47b7b439b2d8a9",
-      "sha256": "504ac2455dc172afa34f2ff055ab0da20fdebdb1088a3a38c26640502dbd7f07",
+      "sha256": "295cf4813a2d561bc8b5f8e42c27a66c8000b1d15fa05012e3cc255550c0c68c",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/binascii.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pybinascii.S",
-      "recorder_bytes": 851165,
+      "recorder_bytes": 497009,
       "recorder_symbol": "_ish_aot_module_pybinascii",
       "translations": 202,
       "recorder_package": "python3 3.12.16-r0"
@@ -899,12 +899,12 @@
       "package": "python3 3.12.16-r0",
       "family": "math.cpython-312-aarch64-linux-musl.so",
       "build_id": "31ed699ffa119d5a25859a07b52c3d96770df3c7",
-      "sha256": "1505d878e17c0f30fc01f75dee1f18a7a8b5ab3645d0ce5517fe4ba7f1a8ce0b",
+      "sha256": "57e449224a894ef7b3318bed3ee84b4872e56126e06e4aa528ab6e6c02027ce8",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/math.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pymath.S",
-      "recorder_bytes": 404983,
+      "recorder_bytes": 242966,
       "recorder_symbol": "_ish_aot_module_pymath",
       "translations": 102,
       "recorder_package": "python3 3.12.16-r0"
@@ -915,12 +915,12 @@
       "package": "python3 3.12.16-r0",
       "family": "zlib.cpython-312-aarch64-linux-musl.so",
       "build_id": "90b5288013235ec78c00dd519d77053f613995e3",
-      "sha256": "4491a45ce97d0ec1d748868ead0a9c9036102f9936bc1c112369467babaa870a",
+      "sha256": "b2e30951df8195f33080863ed6a7ad7ec2bdc65f80287b493044f8e2291779b1",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/zlib.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pyzlib.S",
-      "recorder_bytes": 1469268,
+      "recorder_bytes": 846892,
       "recorder_symbol": "_ish_aot_module_pyzlib",
       "translations": 377,
       "recorder_package": "python3 3.12.16-r0"
@@ -931,14 +931,14 @@
       "package": "python3 3.12.16-r0",
       "family": "_socket.cpython-312-aarch64-linux-musl.so",
       "build_id": "f8ed76b8a5d6e84dac715cb934b26dc2caa28a88",
-      "sha256": "8351b085c8e10aa06910ee6d06731f70404f1c8cc4edf45dc1e02ca46620c452",
+      "sha256": "5a70df2bd91443f0170142d15aba9f3de3e0c0bbe68d15fb068c6018c6d42e43",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/_socket.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pysocket.S",
-      "recorder_bytes": 4358573,
+      "recorder_bytes": 2634240,
       "recorder_symbol": "_ish_aot_module_pysocket",
-      "translations": 1227,
+      "translations": 1372,
       "recorder_package": "python3 3.12.16-r0"
     },
     {
@@ -947,14 +947,14 @@
       "package": "python3 3.12.16-r0",
       "family": "select.cpython-312-aarch64-linux-musl.so",
       "build_id": "fd5415e308662b00a8e8426432c97de619fda99d",
-      "sha256": "07b70414d81953756521d1bdbcaf51aa34304cba08142fc2e5fffba853516613",
+      "sha256": "01094cb25d713eabb5660655d995f4f368f69e121fdbfb975aa0488eec6f75a2",
       "apk_spec": "python3=3.12.16-r0",
       "catalog_module": "/usr/lib/python3.12/lib-dynload/select.cpython-312-aarch64-linux-musl.so",
       "recorded_path": null,
       "recorder_member": "aot_pyselect.S",
-      "recorder_bytes": 776429,
+      "recorder_bytes": 666988,
       "recorder_symbol": "_ish_aot_module_pyselect",
-      "translations": 207,
+      "translations": 284,
       "recorder_package": "python3 3.12.16-r0"
     }
   ]

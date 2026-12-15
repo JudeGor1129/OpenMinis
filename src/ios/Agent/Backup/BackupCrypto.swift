@@ -83,16 +83,17 @@ enum BackupCrypto {
             verifierKey = sub("minisbak/verify")
         }
 
-        /// `HMAC(verifier_key, "minisbak-v1")` truncated to 16 bytes (§5.2).
-        /// Written to the manifest at export; recomputed at import so a wrong
-        /// passphrase fails instantly instead of surfacing as a decrypt error
-        /// halfway through a multi-GB restore.
+        /// HMAC(verifier_key, "minisbak-v1") truncated to 16 bytes.
         var verifier: String {
             var mac = HMAC<SHA256>(key: verifierKey)
             mac.update(data: Data("minisbak-v1".utf8))
             return Data(mac.finalize().prefix(16)).base64EncodedString()
         }
     }
+
+    /// Derive the ordinary backup subkeys from an externally wrapped Handoff
+    /// bundle key. Passphrase and backup derivation behavior is unchanged.
+    static func keys(bundleKey: SymmetricKey) -> Keys { Keys(kek: bundleKey) }
 
     enum CryptoError: LocalizedError {
         case unsupportedKDF(String)

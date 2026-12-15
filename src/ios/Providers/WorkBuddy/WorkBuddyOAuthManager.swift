@@ -254,7 +254,7 @@ enum WorkBuddyAPI {
         }
     }
 
-    static func makeSession(timeout: TimeInterval) -> URLSession {
+    static func makeSession(timeout: TimeInterval, tag: String? = nil) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = max(timeout, 30)
@@ -263,6 +263,9 @@ enum WorkBuddyAPI {
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if let tag {
+            return NetworkSessionFactory.makeSession(tag: tag, config: config, delegate: NoRedirect(), delegateQueue: nil)
+        }
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }
     private static let metadataSession = makeSession(timeout: 15)
@@ -296,10 +299,14 @@ enum WorkBuddyAPI {
     static func reply(_ route: Route, headers: [String: String] = [:],
                       beforeSend: (() throws -> Void)? = nil) async throws -> Reply {
         let request = try makeRequest(route, headers: headers)
+        let config = metadataSession.configuration
+        let routedSession: URLSession? = NetworkSessionFactory.apply(config, tag: NetworkSessionFactory.ambientTag) == nil
+            ? nil : URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        defer { routedSession?.finishTasksAndInvalidate() }
         try Task.checkCancellation()
         try beforeSend?()
         do {
-            let (data, response) = try await metadataSession.data(for: request)
+            let (data, response) = try await (routedSession ?? metadataSession).data(for: request)
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw WorkBuddyError.invalidResponse }
             return try WorkBuddyAPI.Reply.decodeReply(http: http.statusCode, body: data)
@@ -494,6 +501,12 @@ final class WorkBuddyOAuthManager: ObservableObject {
     }
 
     func authorizedHeaders(for bound: Binding) async throws -> [String: String] {
+        try await NetworkSessionFactory.withProvider(bound.instanceID) {
+            try await authorizedHeadersRouted(for: bound)
+        }
+    }
+
+    private func authorizedHeadersRouted(for bound: Binding) async throws -> [String: String] {
         try Task.checkCancellation()
         guard isCurrent(bound), let current = stored(bound.instanceID) else { throw WorkBuddyError.signInRequired }
         let needed = current.grant.expires.map { $0.timeIntervalSinceNow < 120 } ?? false

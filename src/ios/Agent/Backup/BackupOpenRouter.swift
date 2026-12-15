@@ -25,9 +25,17 @@ final class BackupOpenRouter: ObservableObject {
         let url: URL
     }
 
+    /// A Handoff-marked package is routed separately so the ordinary backup
+    /// restore UI can never accidentally consume it as a whole-device backup.
+    struct PendingHandoff: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     /// Set when a package is waiting to be restored; the Settings UI observes
     /// this and presents `BackupRestoreView` for it.
     @Published var pendingPackage: PendingPackage?
+    @Published var pendingHandoff: PendingHandoff?
 
     private init() {}
 
@@ -68,7 +76,8 @@ final class BackupOpenRouter: ObservableObject {
             return false
         }
 
-        logger.info("[Restore] package opened from outside the app: \(url.lastPathComponent)")
+        let isHandoff = HandoffReleaseReceiver.containsHandoffMarker(at: dest)
+        logger.info("[Restore] package opened from outside the app: \(url.lastPathComponent) handoff=\(isHandoff)")
         Task { @MainActor in
             // Clear whatever is already on screen BEFORE publishing the
             // package.
@@ -90,7 +99,13 @@ final class BackupOpenRouter: ObservableObject {
             NotificationCenter.default.post(name: .dismissAllImmersivePresentations,
                                             object: nil)
             try? await Task.sleep(nanoseconds: 350_000_000)
-            BackupOpenRouter.shared.pendingPackage = .init(url: dest)
+            if isHandoff {
+                BackupOpenRouter.shared.pendingPackage = nil
+                BackupOpenRouter.shared.pendingHandoff = .init(url: dest)
+            } else {
+                BackupOpenRouter.shared.pendingHandoff = nil
+                BackupOpenRouter.shared.pendingPackage = .init(url: dest)
+            }
         }
         return true
     }

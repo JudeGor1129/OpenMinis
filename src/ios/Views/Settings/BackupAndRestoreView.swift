@@ -22,6 +22,8 @@ struct BackupAndRestoreView: View {
     /// Which half to show. Defaults to `.backup` so the existing path through
     /// the app is unchanged; the restore deep-link passes `.restore`.
     @State private var tab: Tab
+    @State private var showSecureHandoff = false
+    @ObservedObject private var sessionLockStore = SessionLockStore.shared
 
     /// A package to open immediately in the restore tab — set when the user
     /// opened a `.minisbak` from Files / AirDrop.
@@ -74,6 +76,21 @@ struct BackupAndRestoreView: View {
         }
         .navigationTitle("Backup & Restore")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    guard !sessionLockStore.appIsLocked else { return }
+                    showSecureHandoff = true
+                } label: {
+                    Label("Secure Handoff", systemImage: "arrow.left.arrow.right")
+                }
+                .disabled(sessionLockStore.appIsLocked)
+                .accessibilityIdentifier("settings.secureHandoff")
+            }
+        }
+        .sheet(isPresented: $showSecureHandoff) {
+            HandoffReleaseView() // Owns its navigation container.
+        }
     }
 }
 

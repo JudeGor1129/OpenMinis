@@ -79,9 +79,12 @@ build_ish
                     assert '--stage getcpu' in first and '--stage procfs' in first
                     assert 'apply-procfs.py' not in again
                     selected=(case/'selected').read_text().strip()
-                    assert selected.endswith(('build-ios' if platform=='iphoneos' else 'build-ios-sim')+('-runtime-jit' if emitting else ''))
+                    stem='build-ios' if platform=='iphoneos' else 'build-ios-sim'
+                    assert selected.endswith(stem+'-8a61cd5d3a6e-runtime-procfs-v2-code10'+('-runtime-jit' if emitting else ''))
                     output=case/'libs'/('iphonesimulator' if platform=='iphonesimulator' else '')
-                    assert (output/'.minis-build-id').read_text().strip().endswith('runtime-jit='+str(int(emitting)))
+                    identity=(output/'.minis-build-id').read_text().strip()
+                    assert identity.startswith('8a61cd5d3a6e226d6a56cfd556123b8658225f69/runtime-procfs-v2-code10/code-version=10/')
+                    assert identity.endswith('runtime-jit='+str(int(emitting)))
         # Mode transitions preserve old archives outside common link paths, both directions.
         case=tmp/'transitions'; case.mkdir()
         s=case/'test.sh'; s.write_text('''set -euo pipefail
@@ -96,11 +99,51 @@ printf experiment > "$OUTPUT_LIBS/libish.a"
 MINIS_EXPERIMENTAL_RUNTIME_JIT=0; prepare_output_mode
 [ ! -e "$OUTPUT_LIBS/libish.a" ]
 [ "$(find "$SCRIPT_DIR" -name libish.a | wc -l | tr -d ' ')" = 3 ]
+# Source upgrade with unchanged emitter mode also quarantines BOTH SDKs.
+printf stale > "$OUTPUT_LIBS/libish.a"; printf stalesim > "$OUTPUT_LIBS/iphonesimulator/libish.a"
+printf old-pin > "$OUTPUT_LIBS/.minis-ish-source-id"
+prepare_output_mode
+[ ! -e "$OUTPUT_LIBS/libish.a" ] && [ ! -e "$OUTPUT_LIBS/iphonesimulator/libish.a" ]
+[ "$(find "$SCRIPT_DIR" -name libish.a | wc -l | tr -d ' ')" = 5 ]
+[ "$(cat "$OUTPUT_LIBS/libother.a")" = other ]
+[ "$(cat "$OUTPUT_LIBS/.minis-ish-source-id")" = "$ISH_PIN/$ISH_OVERLAY_REV/code-version=10" ]
+printf current > "$OUTPUT_LIBS/libish.a"
+prepare_output_mode
+[ "$(cat "$OUTPUT_LIBS/libish.a")" = current ]
+# An unmarked legacy output is never trusted even if its mode is still zero.
+rm "$OUTPUT_LIBS/.minis-ish-source-id"
+prepare_output_mode
+[ ! -e "$OUTPUT_LIBS/libish.a" ]
+[ "$(find "$SCRIPT_DIR" -name libish.a | wc -l | tr -d ' ')" = 6 ]
 printf invalid > "$OUTPUT_LIBS/.minis-runtime-jit-mode"
 prepare_output_mode
 ''')
         p=subprocess.run(['bash',str(s)],env=dict(env,FUNCS=str(functions),CASE=str(case),MINIS_EXPERIMENTAL_RUNTIME_JIT='0'),capture_output=True,timeout=20)
         assert p.returncode!=0 and b'Invalid iSH output mode marker' in p.stdout+p.stderr
-    print('PASS: actual build Bash functions, 12 SDK/mode/setup cases x2 passes, 7 invalid inputs, output quarantine and workflow opt-in')
+        # Exercise clean only in this disposable fixture, never in the worktree.
+        case=tmp/'clean'; case.mkdir()
+        s=case/'test.sh'; s.write_text('''set -euo pipefail
+source "$FUNCS"
+SCRIPT_DIR="$CASE/deps"; ISH_DIR="$CASE/ish"
+OUTPUT_LIBS="$CASE/libs"; OUTPUT_INCLUDE="$CASE/include"; OUTPUT_RESOURCES="$CASE/resources"
+log_info() { :; }; log_success() { :; }
+mkdir -p "$OUTPUT_LIBS" "$OUTPUT_INCLUDE" "$OUTPUT_RESOURCES"
+mkdir -p "$ISH_DIR/build-ios-other-revision" "$SCRIPT_DIR/.ish-libs-mode-preserve"
+for stem in build-ios build-ios-sim; do
+    for mode in "" "-runtime-jit"; do
+        mkdir -p "$ISH_DIR/$stem$mode" "$ISH_DIR/$stem$ISH_CACHE_SUFFIX$mode"
+    done
+ done
+clean_build
+for stem in build-ios build-ios-sim; do
+    for mode in "" "-runtime-jit"; do
+        [ ! -e "$ISH_DIR/$stem$mode" ] && [ ! -e "$ISH_DIR/$stem$ISH_CACHE_SUFFIX$mode" ]
+    done
+ done
+[ ! -e "$OUTPUT_LIBS" ] && [ ! -e "$OUTPUT_INCLUDE" ] && [ ! -e "$OUTPUT_RESOURCES" ]
+[ -d "$ISH_DIR/build-ios-other-revision" ] && [ -d "$SCRIPT_DIR/.ish-libs-mode-preserve" ]
+''')
+        subprocess.run(['bash',str(s)],env=dict(env,FUNCS=str(functions),CASE=str(case),MINIS_EXPERIMENTAL_RUNTIME_JIT='0'),check=True,capture_output=True,timeout=20)
+    print('PASS: actual build Bash functions, 12 SDK/mode/setup cases x2 passes, 7 invalid inputs, source/mode quarantine, bounded clean and workflow opt-in')
 
 if __name__=='__main__': main()

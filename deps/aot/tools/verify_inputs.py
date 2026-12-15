@@ -2,13 +2,21 @@
 """Fail closed unless official AOJIT input metadata and admitted digests match.
 Reading assembly is static verification only; this script never runs guest code.
 """
-import argparse,hashlib,json,sys
+import argparse,hashlib,json,re,sys
 from pathlib import Path
 from image_info import info
 p=argparse.ArgumentParser();p.add_argument('deps_dir',type=Path);args=p.parse_args()
 root=args.deps_dir.resolve();lock=root/'aot/images.lock.json'
 if not lock.is_file():raise SystemExit('ERROR: AOJIT images.lock.json missing; cannot claim an AOJIT build.')
-manifest=json.loads(lock.read_text());assert manifest['ish_commit']=='0fd17a135e78b7a0cf08a4f5831217bbb76ed22f'
+manifest=json.loads(lock.read_text())
+build=root/'build_ish.sh'
+if not build.is_file():raise SystemExit('ERROR: build_ish.sh missing; cannot bind AOJIT images to an admitted kernel.')
+pins=re.findall(r'^ISH_PIN="([0-9a-f]{40})"$',build.read_text(),re.M)
+if len(pins)!=1:raise SystemExit('ERROR: missing or ambiguous kernel pin.')
+if manifest.get('ish_commit')!=pins[0]:
+ raise SystemExit('ERROR: AOJIT images were recorded for a different iSH commit. Re-record and admit matching images; relabeling old inputs is forbidden.')
+if not isinstance(manifest.get('images'),list) or not manifest['images']:
+ raise SystemExit('ERROR: no admitted AOJIT images.')
 missing=[row['file'] for row in manifest['images'] if not (root/'aot'/row['file']).is_file()]
 if missing:
  print('ERROR: required pre-recorded AOJIT images are not supplied ('+str(len(missing))+' missing).',file=sys.stderr)

@@ -38,7 +38,9 @@ def sha(data):
 PROTECTED = {p: sha(p.read_bytes()) for p in
              (AOT / 'images.lock.json', AOT / 'tools/import_recorder.py')}
 REAL_PIN = import_recovery.ORIGINAL_LOCK_SHA256
-TEMPLATE = json.loads((AOT / 'images.lock.json').read_bytes())
+LEGACY = ROOT / 'scripts/ios15/fixtures/aojit-run16.images.lock.json'
+assert sha(LEGACY.read_bytes()) == REAL_PIN
+TEMPLATE = json.loads(LEGACY.read_bytes())
 COUNTS = Counter()
 
 

@@ -183,6 +183,12 @@ enum RcloneRemoteStore {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Copy a backup server's login into the network disk's independent
+    /// Keychain account. Never expose this through tools or diagnostics.
+    static func secretForCopy(remoteName: String) -> String? {
+        loadSecret(for: remoteName)
+    }
+
     /// DEBUG ONLY: a short, non-reversible fingerprint of the stored secret,
     /// so a test can tell "the password changed" from "the write silently
     /// failed" without ever printing the credential.

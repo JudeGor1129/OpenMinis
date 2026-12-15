@@ -205,4 +205,46 @@ typedef NSString * _Nullable (^ISHPathReverseHandler)(NSString *hostPath);
 
 @end
 
+/// Read-only network mounts served by the host callbacks in ish/fs/netfs.h
+/// (iSH pin 8a61cd5d3a6e226d6a56cfd556123b8658225f69). No callbacks are
+/// installed until the first mount. All return 0 or a negative Linux errno.
+@interface ISHKernel (Netfs)
+/// source is display-only (/proc/mounts): never pass credentials here.
+- (int)netfsMountAt:(NSString *)point source:(NSString *)source mountID:(NSString *)mountID;
+- (int)netfsUnmountAt:(NSString *)point;
+@end
+
+/// Transparent TCP/UDP/DNS through the local SOCKS5 entry. Thread-safe,
+/// usable before boot, and off until explicitly enabled. Existing sockets
+/// are unaffected by later entry/route/switch changes. Strings are copied.
+@interface ISHKernel (TransparentNet)
+/// Port 0 or nil password unconfigures the entry. Never logged or in /proc.
++ (int)xnetConfigureEntryPort:(uint16_t)port
+                     username:(NSString *)username
+                     password:(nullable NSString *)password
+                 appendConnID:(BOOL)appendConnID;
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed;
+/// Full ish_xnet_set_routes2 snapshot, including UDP and guest resolvers.
+/// Exempt wins over hook. An invalid prefix leaves the old snapshot intact.
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                       udpHook:(NSArray<NSString *> *)udpHook
+                     resolvers:(NSArray<NSString *> *)resolvers
+                  dnsIntercept:(BOOL)dnsIntercept
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed;
+/// Reads the same host file bind-mounted at guest /etc/resolv.conf.
++ (NSArray<NSString *> *)xnetGuestResolvers;
++ (void)xnetSetEnabled:(BOOL)enabled;
++ (BOOL)xnetEnabled;
+/// Numeric counters only, with no endpoints or credentials.
++ (NSDictionary<NSString *, NSNumber *> *)xnetStats;
++ (NSString *)xnetDescribe;
+@end
+
 NS_ASSUME_NONNULL_END

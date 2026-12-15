@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-PIN = "0fd17a135e78b7a0cf08a4f5831217bbb76ed22f"
+PIN = "8a61cd5d3a6e226d6a56cfd556123b8658225f69"
 GETCPU = """int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t UNUSED(cache_addr)) {
     // iSH does not expose Darwin CPU migration or NUMA topology to the guest.
     // Report the stable virtual execution location (CPU 0, node 0), not a
@@ -28,21 +28,23 @@ GETCPU = """int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t UNUSED(ca
 }
 
 """
+# Upstream already implements getcpu and wires syscall 168. Harden that single
+# native handler; the prototype/table are identity recipes (verification only),
+# never a second declaration, syscall registration or replacement table.
 CHANGES = {
     "kernel/resource.c": (
-        "56516ecb886471d0f95bdb1a3379f157fa9ced7c1798b8897f5e7aa3d43de966",
-        "int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr) {",
-        GETCPU + "int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr) {",
+        '54bf635914940135547f20f3d8e95f5533b85d5284d6b923127fa148e764b59b',
+        'int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t UNUSED(tcache)) {\n    STRACE("getcpu(%#x, %#x)", cpu_addr, node_addr);\n    // The host doesn\'t say which core a thread is on; one node, CPU 0 is a valid answer.\n    dword_t zero = 0;\n    if (cpu_addr && user_put(cpu_addr, zero))\n        return _EFAULT;\n    if (node_addr && user_put(node_addr, zero))\n        return _EFAULT;\n    return 0;\n}\n\n',
+        GETCPU,
     ),
     "kernel/resource.h": (
-        "7bdaf2240158b30c0e4d23ed04c8339c114cf8a098a6e9eea31f737b80c83549",
-        "int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr);",
-        "int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t cache_addr);\n"
-        "int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr);",
+        '302af84d53b6e6bba301c0e47383c62cbc5d84f2b06cb8a11b33f69362f4d13f',
+        "int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t tcache);",
+        "int_t sys_getcpu(addr_t cpu_addr, addr_t node_addr, addr_t tcache);",
     ),
     "kernel/arch/arm64/calls.c": (
-        "4887642848888e7c54e348b3e32bebcffccd508783d92485ac03f000f29c4fc7",
-        "    [168] = (syscall_t) syscall_stub, // getcpu",
+        '593b0d0efce749c69284adc69f85ad747d8b14d8d43deb09e8ae24870ffd806b',
+        "    [168] = (syscall_t) sys_getcpu,",
         "    [168] = (syscall_t) sys_getcpu,",
     ),
 }
@@ -75,7 +77,8 @@ def apply(root, *, check=False, pin=PIN, changes=None):
     records = []
     for relative, (digest, old, new) in changes.items():
         path = root / relative
-        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+        if (path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root)
+                or any(p.is_symlink() for p in path.parents if p != root and root in p.parents)):
             raise ValueError(f"unsafe or missing source file: {relative}")
         before = git(root, "show", "HEAD:" + relative)
         if sha(before) != digest:
@@ -87,7 +90,7 @@ def apply(root, *, check=False, pin=PIN, changes=None):
         current = path.read_bytes()
         if current not in (before, after):
             raise ValueError(f"unexpected iSH source bytes: {relative}")
-        if current == before:
+        if current != after:
             if check:
                 raise ValueError(f"getcpu overlay is missing: {relative}")
             pending.append((path, after))

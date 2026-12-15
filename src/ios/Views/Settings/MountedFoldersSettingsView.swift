@@ -30,6 +30,9 @@ struct MountedFoldersSettingsView: View {
     @State private var showingPicker = false
     @State private var pendingMount: PendingMount?
     @State private var errorText: String?
+    @ObservedObject private var network = NetworkMountStore.shared
+    @State private var showingNetworkEditor = false
+    @State private var networkStates: [String: String] = [:]
 
     var body: some View {
         List {
@@ -37,7 +40,9 @@ struct MountedFoldersSettingsView: View {
                 InfoBanner()
             }
 
-            if model.entries.isEmpty {
+            if model.waitingForProtectedData || network.waitingForProtectedData {
+                ProtectedDataWaitingNotice()
+            } else if model.entries.isEmpty && network.entries.isEmpty {
                 Section {
                     VStack(spacing: 10) {
                         Image(systemName: "externaldrive.badge.plus")
@@ -53,7 +58,7 @@ struct MountedFoldersSettingsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                 }
-            } else {
+            } else if !model.entries.isEmpty {
                 Section {
                     ForEach(model.entries) { entry in
                         NavigationLink {
@@ -91,17 +96,37 @@ struct MountedFoldersSettingsView: View {
                     }
                 }
             }
+            if !network.entries.isEmpty { networkSection }
         }
         .navigationTitle("Mount External Folders")
+        .onAppear { model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: MountedFoldersManager.entriesReloaded)) { _ in model.refresh() }
+        .task { await refreshNetworkStates() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showingPicker = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .disabled(model.isAtCapacity)
+                Menu {
+                    Button { showingPicker = true } label: {
+                        Label(AppLocalized("Folder From Files"), systemImage: "folder.badge.plus")
+                    }
+                    .disabled(model.isAtCapacity || model.waitingForProtectedData || network.waitingForProtectedData)
+                    Button { showingNetworkEditor = true } label: {
+                        Label(AppLocalized("Network Disk"), systemImage: "network")
+                    }
+                    .disabled(network.entries.count >= NetworkMountStore.maxCount
+                              || model.waitingForProtectedData || network.waitingForProtectedData)
+                } label: { Image(systemName: "plus") }
+                .accessibilityLabel(Text(AppLocalized("Add Mount")))
+            }
+        }
+        .sheet(isPresented: $showingNetworkEditor) {
+            MinisNavigationContainer {
+                NetworkMountEditorView(existing: nil)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(AppLocalized("Cancel")) { showingNetworkEditor = false }
+                        }
+                    }
             }
         }
         .sheet(isPresented: $showingPicker) {
@@ -165,6 +190,51 @@ struct MountedFoldersSettingsView: View {
             Button(AppLocalized("OK"), role: .cancel) { errorText = nil }
         } message: {
             Text(errorText ?? "")
+        }
+    }
+
+    // MARK: - Network disks
+
+    private var networkSection: some View {
+        Section {
+            ForEach(network.entries) { entry in
+                NavigationLink {
+                    NetworkMountEditorView(existing: entry)
+                } label: {
+                    NetworkMountRow(entry: entry, state: networkStates[entry.id])
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        do { try network.remove(id: entry.id) }
+                        catch { errorText = error.localizedDescription }
+                    } label: {
+                        Label("Remove", systemImage: "trash")
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text(AppLocalized("Network Disks"))
+                Spacer()
+                Text("\(network.entries.count) / \(NetworkMountStore.maxCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(network.entries.count >= NetworkMountStore.maxCount ? .orange : .secondary)
+            }
+        } footer: {
+            Text(AppLocalized("Read-only. Connected on first use; nothing is downloaded until a file is opened."))
+        }
+    }
+
+    /// States come from the Go mount objects' snapshots: no network access.
+    @MainActor
+    private func refreshNetworkStates() async {
+        while !Task.isCancelled {
+            let list = network.entries
+            let states = await Task.detached(priority: .utility) {
+                Dictionary(uniqueKeysWithValues: list.compactMap { e in NetworkMountIO.status(e).map { (e.id, $0.state) } })
+            }.value
+            networkStates = states
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
         }
     }
 
@@ -429,6 +499,7 @@ private struct FolderPicker: UIViewControllerRepresentable {
 final class MountedFoldersViewModel: ObservableObject {
     @Published private(set) var entries: [MountedFolderEntry] = []
     @Published private(set) var states: [UUID: MountActivationState] = [:]
+    @Published private(set) var waitingForProtectedData = false
 
     var isAtCapacity: Bool {
         entries.count >= MountedFoldersManager.maxMountCount
@@ -439,6 +510,7 @@ final class MountedFoldersViewModel: ObservableObject {
     }
 
     func refresh() {
+        waitingForProtectedData = MountedFoldersManager.shared.waitingForProtectedData
         entries = MountedFoldersManager.shared.entries
         states = MountedFoldersManager.shared.activationStates
     }

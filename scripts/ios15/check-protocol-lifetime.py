@@ -116,7 +116,8 @@ helper, protocols=extract(text)
 tests=ROOT/'scripts/ios15/tests/ProtocolLoadLifetimeTests.swift'
 fixture_inputs = [FILE, Path(__file__).resolve(), tests,
     ROOT/'scripts/ios15/tests/ProtocolAdapterDependencies.swift',
-    ROOT/'scripts/ios15/tests/ProtocolAdapterProbes.swift']
+    ROOT/'scripts/ios15/tests/ProtocolAdapterProbes.swift',
+    ROOT/'scripts/ios15/fixtures/NetworkRoutingDependencies.swift']
 for path in fixture_inputs:
     assert path.is_file() and path.stat().st_size, 'missing fixture input: '+str(path)
 if args.require_tracked:
@@ -169,6 +170,7 @@ let package = Package(name: "ProtocolLifetimeFixture", platforms: [.macOS(.v12)]
 ''')
     (source/'ProtocolLoadLifetime.swift').write_text('import Foundation\n'+helper)
     adapters=(ROOT/'scripts/ios15/tests/ProtocolAdapterDependencies.swift').read_text()
+    adapters += (ROOT/'scripts/ios15/fixtures/NetworkRoutingDependencies.swift').read_text()
     # The actual private production classes are copied verbatim. Stubs only
     # supply unrelated logging/auth/body-patching dependencies, never lifecycle.
     adapters += '\n'.join(block for name,block in protocols)

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Import 25 allowlisted assembly sources from pinned AOJIT recorder run16.
+"""Import the 25 allowlisted AOJIT sources from a pinned recorder run.
 
-The archive and all 28 manifest headers are verified. Only 25 catalog images
-are installed; excluded modules and preassembled .o files are never linked.
-Existing images are replaced only when their SHA matches the locked prior
-run7 input. No guest code is executed.
+The archive and all 28 manifest headers are verified. Only the 25 images
+selected by the app catalog are installed; excluded modules and preassembled
+.o files are never linked. Existing images are replaced only when their SHA
+matches the admitted prior input. No guest code is executed.
 """
 import argparse
 import hashlib
@@ -48,17 +48,22 @@ def regular_file(entry):
     return kind in (0, stat.S_IFREG) and not entry.is_dir()
 
 
-def import_run16(archive, aot):
+def import_run28(archive, aot):
     lock = json.loads((aot / 'images.lock.json').read_text())
     bundle = lock['recorder_bundle']
     rows = lock['images']
     manifest = bundle['manifest_images']
-    if lock['ish_commit'] != '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f' or lock['abi'] != '1f3bb5a0':
-        raise ValueError('unexpected pinned iSH commit or ABI')
+    if lock['ish_commit'] != '8a61cd5d3a6e226d6a56cfd556123b8658225f69' or lock['abi'] != 'bd14aa62':
+        raise ValueError('unexpected run28 iSH commit or ABI')
     if len(rows) != 25 or len({r['module'] for r in rows}) != 25:
         raise ValueError('lock must contain exactly 25 unique catalog modules')
+    if bundle['run_id'] != 49454638755 or bundle['image_artifact_id'] != 16841875442:
+        raise ValueError('unexpected run28 artifact identity')
+    if (len({r['file'] for r in rows}) != 25 or len({r['recorder_member'] for r in rows}) != 25
+            or any(not re.fullmatch(r'aot_[A-Za-z0-9_.-]+\.S', r['file']) for r in rows)):
+        raise ValueError('invalid or duplicate catalog destination or source')
     if len(manifest) != 28 or len({m['file'] for m in manifest}) != 28:
-        raise ValueError('lock must contain all 28 run16 manifest rows')
+        raise ValueError('lock must contain all 28 run28 manifest rows')
     if lock.get('inputs_available') is not False:
         raise ValueError('source images must remain external, not represented as Git-tracked')
 
@@ -77,34 +82,32 @@ def import_run16(archive, aot):
     if selected & excluded or selected | excluded != set(manifest_by_module):
         raise ValueError('selected/excluded module lists do not partition the recorder manifest')
 
-    stage = Path(tempfile.mkdtemp(prefix='.aojit-run16-', dir=aot))
+    stage = Path(tempfile.mkdtemp(prefix='.aojit-run28-', dir=aot))
     backups = []
     installed = []
     try:
-        staged_zip = stage / 'run16.zip'
+        staged_zip = stage / 'run28.zip'
         with archive.open('rb') as src, staged_zip.open('wb') as dst:
-            zip_sha, zip_size = hash_stream(src, bundle['image_zip_bytes'], dst)
+            zip_sha, _ = hash_stream(src, bundle['image_zip_bytes'], dst)
         if zip_sha != bundle['image_zip_sha256']:
-            raise ValueError('run16 archive SHA-256 mismatch')
+            raise ValueError('run28 archive SHA-256 mismatch')
 
         staged_sources = {}
         with zipfile.ZipFile(staged_zip) as archive_zip:
             entries = archive_zip.infolist()
             member_map = {x.filename: x for x in entries}
             if len(member_map) != len(entries) or set(member_map) != set(expected_members):
-                raise ValueError('archive members differ from pinned run16 member set')
+                raise ValueError('archive members differ from pinned run28 member set')
             for name, entry in member_map.items():
                 if not regular_file(entry) or entry.file_size != expected_members[name]:
                     raise ValueError(f'{name}: unexpected ZIP type or size')
 
-            # Verify every source header, including excluded modules. Per-image
-            # SHA is required only for the 25 admitted modules; the pinned full
-            # archive SHA protects all remaining bytes and the manifest pins
-            # their header metadata.
+            # Check all 28 headers, but admit only the 25 catalog digests.
             for record in manifest:
                 name = record['file']
                 if not re.fullmatch(r'aot_[A-Za-z0-9_.-]+\.S', name):
                     raise ValueError(f'{name}: invalid assembly filename')
+                row = next((r for r in rows if r['recorder_member'] == name), None)
                 staged = stage / name
                 with archive_zip.open(member_map[name]) as src, staged.open('xb') as dst:
                     digest, size = hash_stream(src, record['size'], dst)
@@ -114,12 +117,12 @@ def import_run16(archive, aot):
                         raise ValueError(f'{name}: manifest/header mismatch for {key}')
                 if actual['abi'] != lock['abi'] or not actual['symbol'] or (actual['translations'] or 0) <= 0:
                     raise ValueError(f'{name}: unsupported ABI or empty translation table')
-                row = next((r for r in rows if r['recorder_member'] == name), None)
                 if row is None:
                     if record['module'] not in excluded or record.get('sha256') is not None:
                         raise ValueError(f'{name}: unexpected unselected recorder module')
+                    staged.unlink()
                     continue
-                if row['module'] != record['module'] or row['file'] in staged_sources:
+                if row['module'] != record['module'] or name in staged_sources:
                     raise ValueError(f'{name}: canonical module mapping is inconsistent')
                 if row['sha256'] != record.get('sha256') or not row['sha256']:
                     raise ValueError(f'{name}: selected image SHA absent from lock manifest')
@@ -133,8 +136,8 @@ def import_run16(archive, aot):
             if set(staged_sources) != {r['recorder_member'] for r in rows}:
                 raise ValueError('not all 25 selected source files were verified')
 
-        # Validate every destination before changing any. Existing run7 images
-        # are replaced only if they match their exact superseded SHA.
+        # Validate every destination before changing any. Existing inputs may be
+        # replaced only when they match the exact superseded SHA in the lock.
         pending = []
         for row in rows:
             target = aot / row['file']
@@ -159,7 +162,7 @@ def import_run16(archive, aot):
                 backups.append((backup, target))
             os.replace(source, target)
             installed.append(target)
-        print(f'PASS: pinned run16 archive and 28 manifest rows verified; {len(pending)} of 25 catalog images installed.')
+        print(f'PASS: pinned run28 archive and 28 manifest rows verified; {len(pending)} of 25 catalog images installed.')
         print('PASS: 3 excluded modules and 28 preassembled .o files were not installed.')
     except BaseException:
         for target in reversed(installed):
@@ -183,7 +186,7 @@ def main():
     parser.add_argument('archive', type=Path)
     args = parser.parse_args()
     try:
-        import_run16(args.archive, Path(__file__).resolve().parents[1])
+        import_run28(args.archive, Path(__file__).resolve().parents[1])
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(2, f'ERROR: {exc}\n')
 

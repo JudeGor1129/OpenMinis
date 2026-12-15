@@ -194,7 +194,7 @@ final class AnthropicProvider: LLMProvider {
         return host == "api.anthropic.com" || host.hasSuffix(".anthropic.com")
     }
 
-    init(apiKey: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil) {
+    init(apiKey: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
         self.model = model
         self.isClaudeCode = false
         self.betaHeaders = nil
@@ -206,13 +206,13 @@ final class AnthropicProvider: LLMProvider {
             apiKey: apiKey,
             basePath: resolvedBase,
             betaHeaders: nil,
-            httpClient: EagerStreamingHTTPClient(customUserAgent: customUserAgent)
+            httpClient: EagerStreamingHTTPClient(customUserAgent: customUserAgent, networkTag: networkTag)
         )
     }
 
     /// Manual token constructor: sends both `x-api-key` and `Authorization: Bearer` headers
     /// for maximum compatibility with third-party proxies and Coding Plan endpoints.
-    init(manualToken: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil) {
+    init(manualToken: String, model: LLMModel = .claudeHaiku45, basePath: String? = nil, appendV1Suffix: Bool = true, customUserAgent: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
         self.model = model
         self.isClaudeCode = false
         self.betaHeaders = nil
@@ -224,7 +224,7 @@ final class AnthropicProvider: LLMProvider {
             apiKey: manualToken,
             basePath: resolvedBase,
             betaHeaders: nil,
-            httpClient: DualAuthHTTPClient(customUserAgent: customUserAgent)
+            httpClient: DualAuthHTTPClient(customUserAgent: customUserAgent, networkTag: networkTag)
         )
     }
 
@@ -232,7 +232,8 @@ final class AnthropicProvider: LLMProvider {
         oauthTokenProvider: @escaping @Sendable () async throws -> String,
         model: LLMModel = .claudeHaiku45,
         basePath: String? = nil,
-        appendV1Suffix: Bool = true
+        appendV1Suffix: Bool = true,
+        networkTag: String = NetworkSessionFactory.ambientTag
     ) {
         let headers = ["oauth-2025-04-20"]
         self.model = model
@@ -246,7 +247,7 @@ final class AnthropicProvider: LLMProvider {
             apiKey: "oauth-placeholder",
             basePath: resolvedBase,
             betaHeaders: headers,
-            httpClient: OAuthHTTPClient(tokenProvider: oauthTokenProvider)
+            httpClient: OAuthHTTPClient(tokenProvider: oauthTokenProvider, networkTag: networkTag)
         )
     }
 

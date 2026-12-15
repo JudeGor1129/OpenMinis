@@ -33,6 +33,10 @@ enum SettingsDeepLinkTarget: Equatable {
     /// edit form (where the Authorize button lives).
     case mcpIntegrations
     case mcpServerDetail(serverId: String)
+    case network
+    case tailscale
+    case proxies
+    case proxyDetail(proxyId: String)
 }
 
 @MainActor

@@ -1,4 +1,9 @@
-# AOJIT run16 selected-source recovery
+# AOJIT run16 selected-source recovery (historical)
+
+**Not a build input for iSH 8a61cd5.** Use the original run28 recorder ZIP
+as described in README.md. The old recovery importer rejects the new lock.
+The original lock is preserved in `scripts/ios15/fixtures/aojit-run16.images.lock.json`
+only for offline recovery tests. The notes below refer to the old revision.
 
 This is a dependency-only recovery, not a Minis App release or a replacement
 claim for the original recorder ZIP.

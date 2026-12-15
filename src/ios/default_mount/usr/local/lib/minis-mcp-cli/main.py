@@ -224,6 +224,10 @@ def maybe_start_daemon():
 def send_to_daemon(request, timeout=CONN_TIMEOUT):
     """Send one newline-delimited JSON request over 127.0.0.1, return the parsed
     reply dict."""
+    # A long-lived daemon must not keep the environment from its first client.
+    # Send only this route value over local IPC, never log it (it contains auth).
+    request = dict(request)
+    request["_mcp_proxy"] = os.environ.get("MINIS_MCP_PROXY", "")
     port = _read_daemon_port()
     if port is None:
         return {"ok": False, "error": "daemon not running", "code": "NO_DAEMON"}

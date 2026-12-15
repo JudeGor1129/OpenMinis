@@ -505,6 +505,9 @@
 		E5VMB0004 /* AIChatViewModel+RequestBudget.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMB0014 /* AIChatViewModel+RequestBudget.swift */; };
 		E5VMB0005 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMB0015 /* ChatModels.swift */; };
 		E5VMB0006 /* ChatLifecycleSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMB0016 /* ChatLifecycleSupport.swift */; };
+		A0100A000000000000000001 /* AlwaysOnController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0100A000000000000000011 /* AlwaysOnController.swift */; };
+		A0100A000000000000000002 /* UserActivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0100A000000000000000012 /* UserActivityMonitor.swift */; };
+		A0100A000000000000000003 /* AlwaysOnOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0100A000000000000000013 /* AlwaysOnOverlay.swift */; };
 		E5VMB0007 /* ChatURLBrokerage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMB0017 /* ChatURLBrokerage.swift */; };
 		E5VMC0001 /* AIChatViewModel+ISHCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0011 /* AIChatViewModel+ISHCommand.swift */; };
 		E5VMC0002 /* AIChatViewModel+FileTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMC0012 /* AIChatViewModel+FileTools.swift */; };
@@ -641,6 +644,31 @@
 		C0B42E1B2C4C5705E38FD766 /* WorkBuddyCreditStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74A81B3D4B14D5C7B3C172F9 /* WorkBuddyCreditStore.swift */; };
 		850A8AB000490A7D97E23BCA /* WorkBuddyLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E578553924B0E0076E93E4 /* WorkBuddyLoginSheet.swift */; };
 		88523BF1365B2D3524C6D49E /* WorkBuddyCreditsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */; };
+		D11600000000000000000003 /* DebugRPCTailscale.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000003 /* DebugRPCTailscale.swift */; };
+		D11600000000000000000009 /* NetworkAlertCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000009 /* NetworkAlertCenter.swift */; };
+		D1160000000000000000000A /* NetworkConfigFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000A /* NetworkConfigFields.swift */; };
+		D1160000000000000000000B /* NetworkDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000B /* NetworkDiagnostics.swift */; };
+		D1160000000000000000000C /* NetworkHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000C /* NetworkHub.swift */; };
+		D1160000000000000000000D /* NetworkSessionFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000D /* NetworkSessionFactory.swift */; };
+		D1160000000000000000000E /* NetworkSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000E /* NetworkSettings.swift */; };
+		D1160000000000000000000F /* NetworkSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1161000000000000000000F /* NetworkSettingsView.swift */; };
+		D11600000000000000000010 /* NetworkShellEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000010 /* NetworkShellEnvironment.swift */; };
+		D11600000000000000000011 /* NetworkStatusBadges.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000011 /* NetworkStatusBadges.swift */; };
+		D11600000000000000000012 /* ShellTransparentNet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000012 /* ShellTransparentNet.swift */; };
+		D11600000000000000000014 /* TailscaleNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000014 /* TailscaleNode.swift */; };
+		D11600000000000000000015 /* NetworkMountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000015 /* NetworkMountStore.swift */; };
+		D11600000000000000000016 /* NetworkMountEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000016 /* NetworkMountEditorView.swift */; };
+		D11600000000000000000017 /* ProtectedDataSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11610000000000000000017 /* ProtectedDataSupport.swift */; };
+		4B157E0F1B53626DC412F954 /* HandoffCanonicalJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = E73B1C4866DAAB2C156AECD3 /* HandoffCanonicalJSON.swift */; };
+		0CC79122382974D2973C292D /* HandoffManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EB2CAE65B1278C56C182E92 /* HandoffManifest.swift */; };
+		0120851A3BE44351FBED90A3 /* HandoffOfflineCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33AF97C16A6639F05F2AC1BE /* HandoffOfflineCrypto.swift */; };
+		5291F84A048630FC736FDE77 /* HandoffReleaseArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB4A58980D3E9872CBF4840 /* HandoffReleaseArchive.swift */; };
+		18416E6E30A56C2CD32306D7 /* HandoffReleaseExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F786B505480C30D77359AFD4 /* HandoffReleaseExporter.swift */; };
+		1F1EBC95069E2ABB6641B719 /* HandoffReleasePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCE97826D56BC3825073A1CC /* HandoffReleasePolicy.swift */; };
+		7483E477650FB7C54C402501 /* HandoffReleaseReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F48D59790C1954EE0BA29029 /* HandoffReleaseReceiver.swift */; };
+		CFB4DA69DB3851860C7047C6 /* HandoffReleaseStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCC0F8B9B94318B6F3E61FAE /* HandoffReleaseStore.swift */; };
+		83DBFA64E34B9E4F5210272A /* HandoffReleaseReceiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4394EA9EEAD432A5BA3BE4 /* HandoffReleaseReceiveView.swift */; };
+		9E2AB1D42C3D7B1AD9B0B789 /* HandoffReleaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250B3F07A674598A9733ABDC /* HandoffReleaseView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1309,6 +1337,9 @@
 		E5VMB0014 /* AIChatViewModel+RequestBudget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+RequestBudget.swift"; sourceTree = "<group>"; };
 		E5VMB0015 /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		E5VMB0016 /* ChatLifecycleSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLifecycleSupport.swift; sourceTree = "<group>"; };
+		A0100A000000000000000011 /* AlwaysOnController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlwaysOnController.swift; sourceTree = "<group>"; };
+		A0100A000000000000000012 /* UserActivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserActivityMonitor.swift; sourceTree = "<group>"; };
+		A0100A000000000000000013 /* AlwaysOnOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlwaysOnOverlay.swift; sourceTree = "<group>"; };
 		E5VMB0017 /* ChatURLBrokerage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatURLBrokerage.swift; sourceTree = "<group>"; };
 		E5VMC0011 /* AIChatViewModel+ISHCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+ISHCommand.swift"; sourceTree = "<group>"; };
 		E5VMC0012 /* AIChatViewModel+FileTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+FileTools.swift"; sourceTree = "<group>"; };
@@ -1448,6 +1479,31 @@
 		74A81B3D4B14D5C7B3C172F9 /* WorkBuddyCreditStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyCreditStore.swift; path = "Providers/WorkBuddy/WorkBuddyCreditStore.swift"; sourceTree = SOURCE_ROOT; };
 		66E578553924B0E0076E93E4 /* WorkBuddyLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyLoginSheet.swift; path = "Views/Providers/WorkBuddyLoginSheet.swift"; sourceTree = SOURCE_ROOT; };
 		8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkBuddyCreditsSection.swift; path = "Views/Providers/WorkBuddyCreditsSection.swift"; sourceTree = SOURCE_ROOT; };
+		D11610000000000000000003 /* DebugRPCTailscale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugRPCTailscale.swift; sourceTree = "<group>"; };
+		D11610000000000000000009 /* NetworkAlertCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkAlertCenter.swift; sourceTree = "<group>"; };
+		D1161000000000000000000A /* NetworkConfigFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkConfigFields.swift; sourceTree = "<group>"; };
+		D1161000000000000000000B /* NetworkDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnostics.swift; sourceTree = "<group>"; };
+		D1161000000000000000000C /* NetworkHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkHub.swift; sourceTree = "<group>"; };
+		D1161000000000000000000D /* NetworkSessionFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkSessionFactory.swift; sourceTree = "<group>"; };
+		D1161000000000000000000E /* NetworkSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkSettings.swift; sourceTree = "<group>"; };
+		D1161000000000000000000F /* NetworkSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkSettingsView.swift; sourceTree = "<group>"; };
+		D11610000000000000000010 /* NetworkShellEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkShellEnvironment.swift; sourceTree = "<group>"; };
+		D11610000000000000000011 /* NetworkStatusBadges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkStatusBadges.swift; sourceTree = "<group>"; };
+		D11610000000000000000012 /* ShellTransparentNet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellTransparentNet.swift; sourceTree = "<group>"; };
+		D11610000000000000000014 /* TailscaleNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TailscaleNode.swift; sourceTree = "<group>"; };
+		D11610000000000000000015 /* NetworkMountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMountStore.swift; sourceTree = "<group>"; };
+		D11610000000000000000016 /* NetworkMountEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMountEditorView.swift; sourceTree = "<group>"; };
+		D11610000000000000000017 /* ProtectedDataSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedDataSupport.swift; sourceTree = "<group>"; };
+		E73B1C4866DAAB2C156AECD3 /* HandoffCanonicalJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffCanonicalJSON.swift; sourceTree = "<group>"; };
+		0EB2CAE65B1278C56C182E92 /* HandoffManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffManifest.swift; sourceTree = "<group>"; };
+		33AF97C16A6639F05F2AC1BE /* HandoffOfflineCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffOfflineCrypto.swift; sourceTree = "<group>"; };
+		7EB4A58980D3E9872CBF4840 /* HandoffReleaseArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseArchive.swift; sourceTree = "<group>"; };
+		F786B505480C30D77359AFD4 /* HandoffReleaseExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseExporter.swift; sourceTree = "<group>"; };
+		CCE97826D56BC3825073A1CC /* HandoffReleasePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleasePolicy.swift; sourceTree = "<group>"; };
+		F48D59790C1954EE0BA29029 /* HandoffReleaseReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseReceiver.swift; sourceTree = "<group>"; };
+		BCC0F8B9B94318B6F3E61FAE /* HandoffReleaseStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseStore.swift; sourceTree = "<group>"; };
+		5B4394EA9EEAD432A5BA3BE4 /* HandoffReleaseReceiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseReceiveView.swift; sourceTree = "<group>"; };
+		250B3F07A674598A9733ABDC /* HandoffReleaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1835,6 +1891,8 @@
 		E53000030 /* Agent */ = {
 			isa = PBXGroup;
 			children = (
+				1FBBB18C2AC4428CF7F729C1 /* Handoff */,
+				D11620000000000000000001 /* Network */,
 				F1A00014 /* Background */,
 				B30000000000000000000001 /* Build */,
 				BKP000010 /* Backup */,
@@ -2020,6 +2078,7 @@
 		E5D000030 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				AA7A9A3EA8C9DA2CADE61C48 /* Handoff */,
 				E51000012 /* ContentView.swift */,
 				A15000000000000000000004 /* LegacyContentView.swift */,
 				E5SRS0011 /* SessionRefreshScheduler.swift */,
@@ -2051,6 +2110,7 @@
 		E5E000031 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				D11610000000000000000017 /* ProtectedDataSupport.swift */,
 				E5G000014 /* AgentActivityAttributes.swift */,
 				E5AT00011 /* AudioTogglePlaybackIntent.swift */,
 				B04DED202612050000000004 /* ToolSnapshotTextStorage.swift */,
@@ -2365,6 +2425,8 @@
 				E5VMB0014 /* AIChatViewModel+RequestBudget.swift */,
 				E5VMB0015 /* ChatModels.swift */,
 				E5VMB0016 /* ChatLifecycleSupport.swift */,
+				A0100A000000000000000011 /* AlwaysOnController.swift */,
+				A0100A000000000000000012 /* UserActivityMonitor.swift */,
 				E5VMB0017 /* ChatURLBrokerage.swift */,
 				E5VMC0011 /* AIChatViewModel+ISHCommand.swift */,
 				E5VMC0012 /* AIChatViewModel+FileTools.swift */,
@@ -2532,6 +2594,7 @@
 			isa = PBXGroup;
 			children = (
 				E53000012 /* AIChatView.swift */,
+				A0100A000000000000000013 /* AlwaysOnOverlay.swift */,
 				E5BC0000000000000000C102 /* BuildConsoleView.swift */,
 				E5F200011 /* MarkdownPrepRegex.swift */,
 				E5F200012 /* MinisMediaViews.swift */,
@@ -2569,6 +2632,8 @@
 		F1V00011 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				D11610000000000000000015 /* NetworkMountStore.swift */,
+				D11610000000000000000016 /* NetworkMountEditorView.swift */,
 				AA0838A12F3B941A00049557 /* AboutView.swift */,
 				E5S000014 /* CloudSyncSettingsView.swift */,
 				E5G000013 /* EnhancedBackgroundSettingsView.swift */,
@@ -2728,6 +2793,49 @@
 				8368785F69F5F55E8AC23239 /* WorkBuddyCreditsSection.swift */,
 			);
 			name = WorkBuddy;
+			sourceTree = "<group>";
+		};
+		D11620000000000000000001 /* Network */ = {
+			isa = PBXGroup;
+			children = (
+				D11610000000000000000003 /* DebugRPCTailscale.swift */,
+				D11610000000000000000009 /* NetworkAlertCenter.swift */,
+				D1161000000000000000000A /* NetworkConfigFields.swift */,
+				D1161000000000000000000B /* NetworkDiagnostics.swift */,
+				D1161000000000000000000C /* NetworkHub.swift */,
+				D1161000000000000000000D /* NetworkSessionFactory.swift */,
+				D1161000000000000000000E /* NetworkSettings.swift */,
+				D1161000000000000000000F /* NetworkSettingsView.swift */,
+				D11610000000000000000010 /* NetworkShellEnvironment.swift */,
+				D11610000000000000000011 /* NetworkStatusBadges.swift */,
+				D11610000000000000000012 /* ShellTransparentNet.swift */,
+				D11610000000000000000014 /* TailscaleNode.swift */,
+			);
+			path = Network;
+			sourceTree = "<group>";
+		};
+		1FBBB18C2AC4428CF7F729C1 /* Handoff */ = {
+			isa = PBXGroup;
+			children = (
+				E73B1C4866DAAB2C156AECD3 /* HandoffCanonicalJSON.swift */,
+				0EB2CAE65B1278C56C182E92 /* HandoffManifest.swift */,
+				33AF97C16A6639F05F2AC1BE /* HandoffOfflineCrypto.swift */,
+				7EB4A58980D3E9872CBF4840 /* HandoffReleaseArchive.swift */,
+				F786B505480C30D77359AFD4 /* HandoffReleaseExporter.swift */,
+				CCE97826D56BC3825073A1CC /* HandoffReleasePolicy.swift */,
+				F48D59790C1954EE0BA29029 /* HandoffReleaseReceiver.swift */,
+				BCC0F8B9B94318B6F3E61FAE /* HandoffReleaseStore.swift */,
+			);
+			path = Handoff;
+			sourceTree = "<group>";
+		};
+		AA7A9A3EA8C9DA2CADE61C48 /* Handoff */ = {
+			isa = PBXGroup;
+			children = (
+				5B4394EA9EEAD432A5BA3BE4 /* HandoffReleaseReceiveView.swift */,
+				250B3F07A674598A9733ABDC /* HandoffReleaseView.swift */,
+			);
+			path = Handoff;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -3099,6 +3207,31 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4B157E0F1B53626DC412F954 /* HandoffCanonicalJSON.swift in Sources */,
+				0CC79122382974D2973C292D /* HandoffManifest.swift in Sources */,
+				0120851A3BE44351FBED90A3 /* HandoffOfflineCrypto.swift in Sources */,
+				5291F84A048630FC736FDE77 /* HandoffReleaseArchive.swift in Sources */,
+				18416E6E30A56C2CD32306D7 /* HandoffReleaseExporter.swift in Sources */,
+				1F1EBC95069E2ABB6641B719 /* HandoffReleasePolicy.swift in Sources */,
+				7483E477650FB7C54C402501 /* HandoffReleaseReceiver.swift in Sources */,
+				CFB4DA69DB3851860C7047C6 /* HandoffReleaseStore.swift in Sources */,
+				83DBFA64E34B9E4F5210272A /* HandoffReleaseReceiveView.swift in Sources */,
+				9E2AB1D42C3D7B1AD9B0B789 /* HandoffReleaseView.swift in Sources */,
+				D11600000000000000000003 /* DebugRPCTailscale.swift in Sources */,
+				D11600000000000000000009 /* NetworkAlertCenter.swift in Sources */,
+				D1160000000000000000000A /* NetworkConfigFields.swift in Sources */,
+				D1160000000000000000000B /* NetworkDiagnostics.swift in Sources */,
+				D1160000000000000000000C /* NetworkHub.swift in Sources */,
+				D1160000000000000000000D /* NetworkSessionFactory.swift in Sources */,
+				D1160000000000000000000E /* NetworkSettings.swift in Sources */,
+				D1160000000000000000000F /* NetworkSettingsView.swift in Sources */,
+				D11600000000000000000010 /* NetworkShellEnvironment.swift in Sources */,
+				D11600000000000000000011 /* NetworkStatusBadges.swift in Sources */,
+				D11600000000000000000012 /* ShellTransparentNet.swift in Sources */,
+				D11600000000000000000014 /* TailscaleNode.swift in Sources */,
+				D11600000000000000000015 /* NetworkMountStore.swift in Sources */,
+				D11600000000000000000016 /* NetworkMountEditorView.swift in Sources */,
+				D11600000000000000000017 /* ProtectedDataSupport.swift in Sources */,
 				AC0000202 /* ProviderCustomizationGenerated.swift in Sources */,
 				E54000AC1 /* DebugSkillGenerated.swift in Sources */,
 				E5FP00100 /* AppGroupChangeWatcher.swift in Sources */,
@@ -3261,6 +3394,8 @@
 				E5VMB0004 /* AIChatViewModel+RequestBudget.swift in Sources */,
 				E5VMB0005 /* ChatModels.swift in Sources */,
 				E5VMB0006 /* ChatLifecycleSupport.swift in Sources */,
+				A0100A000000000000000001 /* AlwaysOnController.swift in Sources */,
+				A0100A000000000000000002 /* UserActivityMonitor.swift in Sources */,
 				E5VMB0007 /* ChatURLBrokerage.swift in Sources */,
 				E5VMC0001 /* AIChatViewModel+ISHCommand.swift in Sources */,
 				E5VMC0002 /* AIChatViewModel+FileTools.swift in Sources */,
@@ -3285,6 +3420,7 @@
 				E5SM0003 /* AIChatViewModel+StructuredMemory.swift in Sources */,
 				E5LD00001 /* ToolLoopDetector.swift in Sources */,
 				E53000002 /* AIChatView.swift in Sources */,
+				A0100A000000000000000003 /* AlwaysOnOverlay.swift in Sources */,
 				E5BC0000000000000000C101 /* BuildConsoleView.swift in Sources */,
 				E5CAL0001 /* CookieAuditLogger.swift in Sources */,
 				E5F200001 /* MarkdownPrepRegex.swift in Sources */,

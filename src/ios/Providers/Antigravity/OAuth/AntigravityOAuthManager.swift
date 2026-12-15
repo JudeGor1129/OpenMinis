@@ -159,6 +159,12 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenRouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenRouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Antigravity: no OAuth token found for instance \(instanceId)")
         }
@@ -213,6 +219,12 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
     }
 
     func discoverProjectIfNeeded(instanceId: String) async {
+        await NetworkSessionFactory.withProvider(instanceId) {
+            await discoverProjectIfNeededRouted(instanceId: instanceId)
+        }
+    }
+
+    private func discoverProjectIfNeededRouted(instanceId: String) async {
         guard projectID(instanceId: instanceId) == nil else { return }
         guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self) else { return }
         logger.info("Auto-discovering project (instance: \(instanceId))...")
@@ -288,7 +300,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(self.tokenURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -334,7 +346,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         var request = URLRequest(url: URL(string: userInfoURL)!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await NetworkSessionFactory.plain().data(for: request)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         return json?["email"] as? String
     }
@@ -379,7 +391,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         let body: [String: Any] = ["metadata": setupClientMetadata]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? ""
@@ -413,7 +425,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: onboardBody)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -448,7 +460,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
             var request = URLRequest(url: URL(string: urlString)!)
             applySetupHeaders(&request, token: token)
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
             let http = response as? HTTPURLResponse
             guard (200..<300).contains(http?.statusCode ?? -1) else { continue }
 

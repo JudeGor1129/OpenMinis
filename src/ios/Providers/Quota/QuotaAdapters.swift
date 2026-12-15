@@ -124,17 +124,17 @@ extension QuotaHTTPTransport {
 /// balance response must never land in the shared URLCache.
 final class QuotaURLSessionTransport: QuotaHTTPTransport, @unchecked Sendable {
     static let shared = QuotaURLSessionTransport()
-    private let session: URLSession
-
-    init() {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 20
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.urlCache = nil
-        cfg.httpCookieStorage = nil
-        cfg.httpShouldSetCookies = false
-        session = URLSession(configuration: cfg)
+    private var session: URLSession {
+        NetworkSessionFactory.session("provider-quota", tag: NetworkSessionFactory.ambientTag, make: {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 10
+            cfg.timeoutIntervalForResource = 20
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            cfg.urlCache = nil
+            cfg.httpCookieStorage = nil
+            cfg.httpShouldSetCookies = false
+            return cfg
+        })
     }
 
     func get(_ url: URL, bearer: String, headers: [String: String]) async throws -> QuotaHTTPResponse {

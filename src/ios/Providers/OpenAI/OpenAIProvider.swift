@@ -36,15 +36,13 @@ private func resolvedAPIBase(_ base: String, appendV1: Bool) -> String {
 /// they benefit from connection reuse and never sit idle holding a stream
 /// open. The SSE streaming path deliberately does NOT use this session — see
 /// `makeStreamingSession()`.
-private let streamingSession: URLSession = {
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 600  // 10 minutes
-    let session = URLSession(configuration: config)
-    // Evict this session's pooled (possibly stale) connections on network
-    // transitions — see LLMSessionRegistry / Android #740.
-    LLMSessionRegistry.shared.register(session)
-    return session
-}()
+private func sharedSession(tag: String) -> URLSession {
+    NetworkSessionFactory.session("openai-shared", tag: tag, make: {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 600
+        return config
+    }, onCreate: { LLMSessionRegistry.shared.register($0) })
+}
 
 /// [T-ios-stream-connection-reuse] A FRESH session for one SSE stream, torn
 /// down when that stream ends.
@@ -75,12 +73,12 @@ private let streamingSession: URLSession = {
 /// Deliberately NOT registered with `LLMSessionRegistry`: that registry exists
 /// to evict long-lived pooled connections on network-interface changes, and a
 /// session that lives for exactly one stream has nothing to evict.
-private func makeStreamingSession() -> URLSession {
+private func makeStreamingSession(tag: String) -> URLSession {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = 600  // 10 minutes — matches the shared session
     // One stream per session, so there is no second connection to pool.
     config.httpMaximumConnectionsPerHost = 1
-    return URLSession(configuration: config)
+    return NetworkSessionFactory.makeSession(tag: tag, config: config)
 }
 
 /// LLMProvider implementation for OpenAI models.
@@ -163,7 +161,7 @@ final class OpenAIProvider: LLMProvider {
     }
 
     private func makeChatStreamSession() -> URLSession {
-        authorizedRequestHeaders == nil ? makeStreamingSession() : WorkBuddyAPI.makeSession(timeout: 600)
+        authorizedRequestHeaders == nil ? makeStreamingSession(tag: networkTag) : WorkBuddyAPI.makeSession(timeout: 600, tag: networkTag)
     }
 
     // Set only by the international WorkBuddy factory. Other OAuth providers
@@ -282,6 +280,12 @@ final class OpenAIProvider: LLMProvider {
     /// outside the instance factory (title-gen references, tests) — those simply resolve
     /// against the built-in registry, which is the pre-Phase-2 behaviour.
     var providerInstanceId: String?
+
+    /// Resolve at request time; factories carry the stable instance id even in detached tasks.
+    private var networkTag: String {
+        providerInstanceId.map { NetworkSessionFactory.tag(forProvider: $0) }
+            ?? NetworkSessionFactory.ambientTag
+    }
 
     /// Scoped to compatible Chat Completions; Codex and Responses never read the setting.
     var compatibleResponseIdleSeconds: Int? {
@@ -676,7 +680,7 @@ final class OpenAIProvider: LLMProvider {
             stream: false
         )
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
@@ -1832,7 +1836,7 @@ final class OpenAIProvider: LLMProvider {
         }
         #endif
 
-        let (data, response) = try await streamingSession.data(for: request)
+        let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
         let http = response as? HTTPURLResponse
         return RawPassthroughResult(
             data: data,
@@ -1948,7 +1952,7 @@ final class OpenAIProvider: LLMProvider {
             // even when the coordinator/CLI budget was 300s. The longer
             // request timeout on streamingSession lets the generation
             // finish.
-            let (data, response) = try await streamingSession.data(for: request)
+            let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
             #if DEBUG
@@ -2016,7 +2020,7 @@ final class OpenAIProvider: LLMProvider {
                 // generated image URL can be a large asset and the 60s
                 // default on URLSession.shared can truncate the download.
                 do {
-                    let (imageData, urlResponse) = try await streamingSession.data(from: url)
+                    let (imageData, urlResponse) = try await sharedSession(tag: networkTag).data(from: url)
                     let contentType = (urlResponse as? HTTPURLResponse)?
                         .value(forHTTPHeaderField: "Content-Type")
                     let mime = hintMime ?? contentType ?? Self.detectImageMime(imageData)
@@ -2144,7 +2148,7 @@ final class OpenAIProvider: LLMProvider {
         // [T-image-gen-timeout] streamingSession (10-min request timeout)
         // — /images/edits is as slow as /images/generations; the 60s
         // default on URLSession.shared aborts long edits with -1001.
-        let (data, response) = try await streamingSession.data(for: request)
+        let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         #if DEBUG

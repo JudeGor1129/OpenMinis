@@ -2912,6 +2912,12 @@ final class ProviderConfigStore: ObservableObject {
 
     /// Fetch the model list from a provider's API for the given instance.
     static func fetchModelsForInstance(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> [LLMModel] {
+        try await NetworkSessionFactory.withProvider(instance.id) {
+            try await fetchModelsForInstanceRouted(instance, forceRefresh: forceRefresh)
+        }
+    }
+
+    private static func fetchModelsForInstanceRouted(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> [LLMModel] {
         let customBase = instance.effectiveCustomBaseURL
         let appendV1 = instance.appendV1Suffix
         // Custom UA only for custom-base OpenAI/Anthropic-compat instances (proxy/relay);

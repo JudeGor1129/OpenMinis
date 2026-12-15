@@ -38,9 +38,9 @@ final class ProtocolLoadLifetime {
     var isOpen: Bool { withState { phase == .open } }
 
     func upload(with request: URLRequest, body: Data, delegate: URLSessionDelegate,
-                beforeResume: () -> Void = {}) {
+                networkTag: String = "default", beforeResume: () -> Void = {}) {
         start {
-            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            let session = NetworkSessionFactory.makeSession(tag: networkTag, config: .default, delegate: delegate, delegateQueue: nil)
             let task = session.uploadTask(with: request, from: body)
             beforeResume()
             return Resources(
@@ -219,7 +219,7 @@ final class OAuthHTTPClient: HTTPClient {
     private let underlying: URLSessionHTTPClientAdapter
     private let registryId: String
 
-    init(tokenProvider: @escaping @Sendable () async throws -> String) {
+    init(tokenProvider: @escaping @Sendable () async throws -> String, networkTag: String = NetworkSessionFactory.ambientTag) {
         let box = TokenBox()
         box.set(tokenProvider)
         let rid = UUID().uuidString
@@ -230,7 +230,7 @@ final class OAuthHTTPClient: HTTPClient {
         config.timeoutIntervalForRequest = 600  // 10 min — SSE streams can be idle during large tool generation
         config.protocolClasses = [OAuthURLProtocol.self]
         config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
-            ["X-Minis-OAuth-UUID": rid]) { _, new in new }
+            ["X-Minis-OAuth-UUID": rid, NetworkSessionFactory.tagHeader: networkTag]) { _, new in new }
         let session = URLSession(configuration: config)
         self.underlying = URLSessionHTTPClientAdapter(urlSession: session)
     }
@@ -761,6 +761,8 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
     override func startLoading() {
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        let networkTag = mutable.value(forHTTPHeaderField: NetworkSessionFactory.tagHeader) ?? "default"
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)
         URLProtocol.setProperty(true, forKey: "OAuthHandled", in: mutable)
 
         logger.info("[URLProtocol] Intercepted: \(mutable.httpMethod ?? "?") \(mutable.url?.absoluteString ?? "?")")
@@ -967,7 +969,7 @@ private final class OAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
             // Recheck admission before creating the upload. An early stop
             // creates nothing; work already admitted drains before cleanup.
-            self.lifetime.upload(with: mutable as URLRequest, body: capturedBody, delegate: self) {
+            self.lifetime.upload(with: mutable as URLRequest, body: capturedBody, delegate: self, networkTag: networkTag) {
                 #if DEBUG
                 AgentRequestTrace.shared.step("urlprotocol.sendUploadTask", detail: "bodyBytes=\(capturedBody.count)")
                 #endif
@@ -1751,6 +1753,8 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
 
     override func startLoading() {
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        let networkTag = mutable.value(forHTTPHeaderField: NetworkSessionFactory.tagHeader) ?? "default"
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)
         URLProtocol.setProperty(true, forKey: "EagerHandled", in: mutable)
         RequestBodyPatcher.materializeBodyStream(mutable)
         RequestBodyPatcher.normalizeKeyOrder(in: mutable)
@@ -1786,7 +1790,7 @@ private final class EagerStreamingURLProtocol: URLProtocol, URLSessionDataDelega
         // Use uploadTask to guarantee the body is sent — dataTask can lose httpBody
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self)
+        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self, networkTag: networkTag)
     }
 
     override func stopLoading() { lifetime.stop() }
@@ -1860,10 +1864,11 @@ final class EagerStreamingHTTPClient: HTTPClient {
     /// - Parameter customUserAgent: when non-nil, overrides the default URLSession
     ///   `User-Agent` on every request through `httpAdditionalHeaders` (proxies that
     ///   gate on client UA). The SDK never sets User-Agent itself, so this takes effect.
-    init(customUserAgent: String? = nil) {
+    init(customUserAgent: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 600  // 10 min — SSE streams can be idle during large tool generation
         config.protocolClasses = [EagerStreamingURLProtocol.self]
+        config.httpAdditionalHeaders = [NetworkSessionFactory.tagHeader: networkTag]
         if let ua = customUserAgent {
             config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
                 ["User-Agent": ua]) { _, new in new }
@@ -1887,10 +1892,11 @@ final class DualAuthHTTPClient: HTTPClient {
     private let underlying: URLSessionHTTPClientAdapter
 
     /// - Parameter customUserAgent: see `EagerStreamingHTTPClient.init`.
-    init(customUserAgent: String? = nil) {
+    init(customUserAgent: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 600
         config.protocolClasses = [DualAuthURLProtocol.self]
+        config.httpAdditionalHeaders = [NetworkSessionFactory.tagHeader: networkTag]
         if let ua = customUserAgent {
             config.httpAdditionalHeaders = (config.httpAdditionalHeaders ?? [:]).merging(
                 ["User-Agent": ua]) { _, new in new }
@@ -1929,6 +1935,8 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
     override func startLoading() {
         let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+        let networkTag = mutable.value(forHTTPHeaderField: NetworkSessionFactory.tagHeader) ?? "default"
+        mutable.setValue(nil, forHTTPHeaderField: NetworkSessionFactory.tagHeader)
         URLProtocol.setProperty(true, forKey: "DualAuthHandled", in: mutable)
 
         // Send both x-api-key AND Authorization: Bearer for maximum proxy compatibility.
@@ -1970,7 +1978,7 @@ private final class DualAuthURLProtocol: URLProtocol, URLSessionDataDelegate {
 
         let bodyData = mutable.httpBody ?? Data()
         mutable.httpBody = nil
-        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self)
+        lifetime.upload(with: mutable as URLRequest, body: bodyData, delegate: self, networkTag: networkTag)
     }
 
     override func stopLoading() { lifetime.stop() }

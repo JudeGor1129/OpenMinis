@@ -56,7 +56,10 @@ for arg in "$@"; do
 done
 ARCHS="arm64"
 IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-15.0}"
-ISH_PIN="0fd17a135e78b7a0cf08a4f5831217bbb76ed22f"
+ISH_PIN="8a61cd5d3a6e226d6a56cfd556123b8658225f69"
+# Overlay changes must invalidate Meson and published library identities too.
+ISH_OVERLAY_REV="runtime-procfs-v2-code10"
+ISH_CACHE_SUFFIX="-${ISH_PIN:0:12}-$ISH_OVERLAY_REV"
 ISH_BUILD_JOBS="${ISH_BUILD_JOBS:-2}"
 [[ "$ISH_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid ISH_BUILD_JOBS' >&2; exit 1; }
 # Unset means production AOJIT; even an explicitly empty value is invalid.
@@ -163,8 +166,15 @@ init_submodules() {
 clean_build() {
     log_info "Cleaning build artifacts..."
 
-    rm -rf "$ISH_DIR/build-ios"
-    rm -rf "$ISH_DIR/build-ios-sim"
+    # Only the legacy and current exact-pin build directories, both SDKs/modes.
+    # Do not glob other source revisions or remove quarantined user artifacts.
+    local stem mode
+    for stem in build-ios build-ios-sim; do
+        for mode in "" "-runtime-jit"; do
+            rm -rf "$ISH_DIR/$stem$mode"
+            rm -rf "$ISH_DIR/$stem$ISH_CACHE_SUFFIX$mode"
+        done
+    done
     rm -rf "$OUTPUT_LIBS"
     rm -rf "$OUTPUT_INCLUDE"
     rm -rf "$OUTPUT_RESOURCES"
@@ -175,11 +185,15 @@ clean_build() {
 # ============================================================================
 # Select Platform / Output Mode
 # ============================================================================
-# Meson caches are isolated by SDK AND emitter mode. Common Xcode outputs are
-# republished on every build; quarantine the previous mode (including its other
-# SDK slice) instead of leaving stale emitting archives visible to a normal build.
+# Meson caches are isolated by source/overlay, SDK AND emitter mode. Common
+# Xcode outputs are republished; quarantine both SDK slices on source or mode
+# changes so a device-only rebuild cannot leave an old simulator ABI visible.
 prepare_output_mode() {
-    local previous_mode=0 saved slice name
+    local previous_mode=0 previous_source="" saved slice name
+    local source_id="$ISH_PIN/$ISH_OVERLAY_REV/code-version=10"
+    if [ -f "$OUTPUT_LIBS/.minis-ish-source-id" ]; then
+        previous_source="$(cat "$OUTPUT_LIBS/.minis-ish-source-id")"
+    fi
     if [ -f "$OUTPUT_LIBS/.minis-runtime-jit-mode" ]; then
         previous_mode="$(cat "$OUTPUT_LIBS/.minis-runtime-jit-mode")"
         case "$previous_mode" in
@@ -187,7 +201,7 @@ prepare_output_mode() {
             *) log_error "Invalid iSH output mode marker; refusing stale libraries" ;;
         esac
     fi
-    if [ -d "$OUTPUT_LIBS" ] && [ "$previous_mode" != "$MINIS_EXPERIMENTAL_RUNTIME_JIT" ]; then
+    if [ -d "$OUTPUT_LIBS" ] && { [ "$previous_mode" != "$MINIS_EXPERIMENTAL_RUNTIME_JIT" ] || [ "$previous_source" != "$source_id" ]; }; then
         saved="$(mktemp -d "$SCRIPT_DIR/.ish-libs-mode-${previous_mode}.XXXXXX")"
         # deps/libs may also contain unrelated native libraries: preserve them
         # in place. Quarantine only the four iSH archives and their identities.
@@ -203,24 +217,25 @@ prepare_output_mode() {
     fi
     mkdir -p "$OUTPUT_LIBS"
     printf '%s\n' "$MINIS_EXPERIMENTAL_RUNTIME_JIT" > "$OUTPUT_LIBS/.minis-runtime-jit-mode"
+    printf '%s\n' "$source_id" > "$OUTPUT_LIBS/.minis-ish-source-id"
 }
 
 select_platform() {
     PLATFORM="$1"
     case "$PLATFORM" in
         iphoneos)
-            BUILD_DIR="$ISH_DIR/build-ios$RUNTIME_JIT_SUFFIX"
+            BUILD_DIR="$ISH_DIR/build-ios$ISH_CACHE_SUFFIX$RUNTIME_JIT_SUFFIX"
             PLATFORM_LIBS="$OUTPUT_LIBS"
             MIN_VERSION_FLAG="-miphoneos-version-min=$IOS_DEPLOYMENT_TARGET"
             ;;
         iphonesimulator)
-            BUILD_DIR="$ISH_DIR/build-ios-sim$RUNTIME_JIT_SUFFIX"
+            BUILD_DIR="$ISH_DIR/build-ios-sim$ISH_CACHE_SUFFIX$RUNTIME_JIT_SUFFIX"
             PLATFORM_LIBS="$OUTPUT_LIBS/iphonesimulator"
             MIN_VERSION_FLAG="-mios-simulator-version-min=$IOS_DEPLOYMENT_TARGET"
             ;;
         *) log_error "Unknown platform: $PLATFORM" ;;
     esac
-    ISH_BUILD_ID="$ISH_PIN/$PLATFORM/$ARCHS/$IOS_DEPLOYMENT_TARGET/$BUILD_TYPE/runtime-jit=$MINIS_EXPERIMENTAL_RUNTIME_JIT"
+    ISH_BUILD_ID="$ISH_PIN/$ISH_OVERLAY_REV/code-version=10/$PLATFORM/$ARCHS/$IOS_DEPLOYMENT_TARGET/$BUILD_TYPE/runtime-jit=$MINIS_EXPERIMENTAL_RUNTIME_JIT"
     CROSS_FILE="$BUILD_DIR/ios-cross.txt"
 }
 
@@ -274,7 +289,8 @@ build_ish() {
     # Validate ALL old/new target bytes before any stage writes.
     python3 "$SCRIPT_DIR/ish-patches/apply-runtime-jit.py" "$ISH_DIR" --preflight
     if ! grep -Fq '#include "minis_runtime_jit.inc"' "$ISH_DIR/asbestos/guest-arm64/jit.c"; then
-        # First application preserves the original staged getcpu/procfs contract.
+        # Native getcpu is hardened in place; native procfs exit/netfs support is retained.
+        # First application preserves the staged getcpu/procfs contract.
         # Re-entry with jit.c already patched is validated by the composer below.
         python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage getcpu
         python3 "$SCRIPT_DIR/ish-patches/apply-procfs.py" "$ISH_DIR" --stage procfs

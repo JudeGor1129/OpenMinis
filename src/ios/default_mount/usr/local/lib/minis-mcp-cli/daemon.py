@@ -34,7 +34,7 @@ import time
 import sys
 sys.path.insert(0, "/usr/local/lib/minis-mcp-cli")
 
-from transport.http import HTTPTransport, MCPError, expand_env  # noqa: E402
+from transport.http import HTTPTransport, MCPError, expand_env, mcp_proxy_context  # noqa: E402
 from utils import config  # noqa: E402
 from utils import deps  # noqa: E402
 
@@ -404,6 +404,18 @@ class DaemonServer:
             log.info("pool active again, exit grace cancelled")
 
     def handle_request(self, data):
+        # One immutable route snapshot for this IPC request and its retries.
+        # None supports older clients; an explicit empty string clears stale routing.
+        proxy = data.get("_mcp_proxy")
+        if proxy is not None and (not isinstance(proxy, str) or len(proxy) > 8192):
+            return {"ok": False, "error": "invalid MCP route context", "code": "PARSE_ERROR"}
+        token = mcp_proxy_context.set(proxy)
+        try:
+            return self._handle_request(data)
+        finally:
+            mcp_proxy_context.reset(token)
+
+    def _handle_request(self, data):
         cmd = data.get("cmd", "")
         server = data.get("server", "")
         try:

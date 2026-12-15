@@ -215,6 +215,9 @@ final class KeepScreenAwakeController {
     private var foregroundObserver: NSObjectProtocol?
     private var lockHeld = false
     private var appInBackground = false
+    /// Additional screen-awake lease owned by Always On. Kept in the same
+    /// arbiter so this controller never fights another subsystem's idle timer.
+    private var alwaysOnLeaseHeld = false
 
     private init() {}
 
@@ -271,6 +274,14 @@ final class KeepScreenAwakeController {
         refresh(reason: "start")
     }
 
+    /// Apply the Always On controller's lease through this controller, the
+    /// single owner of UIApplication.isIdleTimerDisabled.
+    func setAlwaysOnLease(_ held: Bool) {
+        guard alwaysOnLeaseHeld != held else { return }
+        alwaysOnLeaseHeld = held
+        refresh(reason: "always-on")
+    }
+
     private func onScenePhaseChanged(background: Bool) {
         appInBackground = background
         refresh(reason: background ? "background" : "foreground")
@@ -287,7 +298,7 @@ final class KeepScreenAwakeController {
         //   - nothing is running
         //   - app went to background (system will sleep us anyway; we just
         //     want to not hold a stale lock)
-        let shouldHoldLock = enabled && hasRunningTask && !appInBackground
+        let shouldHoldLock = !appInBackground && ((enabled && hasRunningTask) || alwaysOnLeaseHeld)
 
         guard shouldHoldLock != lockHeld else {
             logger.debug("[KeepScreen] noop reason=\(reason) sessions=\(sessionCount) enabled=\(enabled) bg=\(self.appInBackground) held=\(self.lockHeld)")

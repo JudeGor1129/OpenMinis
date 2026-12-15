@@ -5,6 +5,12 @@ import Foundation
 enum WorkBuddyModelsAPI {
     @MainActor
     static func fetchModels(instanceId: String) async throws -> [LLMModel] {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await fetchModelsRouted(instanceId: instanceId)
+        }
+    }
+
+    private static func fetchModelsRouted(instanceId: String) async throws -> [LLMModel] {
         let manager = WorkBuddyOAuthManager.shared
         guard let binding = manager.binding(instanceId: instanceId) else { throw WorkBuddyError.signInRequired }
         let headers = try await manager.authorizedHeaders(for: binding)
@@ -18,6 +24,12 @@ enum WorkBuddyModelsAPI {
 
     @MainActor
     static func fetchGlobalModels(instanceId: String) async throws -> [LLMModel] {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await fetchGlobalModelsRouted(instanceId: instanceId)
+        }
+    }
+
+    private static func fetchGlobalModelsRouted(instanceId: String) async throws -> [LLMModel] {
         let manager = WorkBuddyGlobalOAuthManager.shared
         guard let binding = manager.binding(instanceId: instanceId),
               let instance = ProviderConfigStore.shared.instance(for: instanceId),

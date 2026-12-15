@@ -108,26 +108,26 @@ out:
 '''
 
 BASE_SHA = {
-    'kernel/task.h': '124a1deaef54843c6911a39af879abe0bb7beaf37a14b37e1dfc2d6d15dd0584',
-    'kernel/task.c': 'e90c95674cc801012e38bfee8b58d5b4ee7eb36620acf5012a116ef69b61ecaf',
+    'kernel/task.h': 'f9bf2da08952540687f06db1f29ef0a77ba678a45b351c74095cccac313af976',
+    'kernel/task.c': '30e4fa196e0194c841c53269217bc45eac18c1e38012462e638f1e812f8fbdee',
     'kernel/mm.h': 'edf3407efabbad28347e0875331593b3c83e9868053f50fe73c9f4c2bd9856ce',
-    'kernel/mmap.c': '2fd62fcb9e00c6a35dc2094ac3e61444688465b431e3b50646d00641490788e9',
-    'kernel/init.c': '45cd218702f40f3013fc7c5cae27aa659fd801dcee233062af059cc2562d2cd8',
-    'kernel/fork.c': '846b22f0950f0770f2f12db74accf80be5062503641097327de094e808be201c',
-    'kernel/exec.c': '01223d4d79725eff976062bfe112eab7cae68a6ffb29930fedb1170d66c87b13',
+    'kernel/mmap.c': 'bf95b39d142ec450dc45506fbf70bf31feb933941c2e4e0dbde3b07377c82edf',
+    'kernel/init.c': '83017228117ac9af4241af46fdce34ad7c6f643fa7f11f569d969ff6c34fd170',
+    'kernel/fork.c': 'b11d031b605aeb89d65118f1b305429b057c8f5b3f35a87373b769adfafc0cf9',
+    'kernel/exec.c': '2f1bb44f7f742b9798dd06619f650bd9ecd55abc403c682a9d7f03c4a5a81c97',
     'kernel/getset.c': '5b8d77f4c9ecd8b272e2d10501eeaeeefd7b10d56758a1ee2c44f4fd4c34ed33',
     'kernel/misc.c': '690d1f675a6cea1bdf64d28d22abc5c2064a379cebb5133875f1523044e6974b',
     'kernel/native_offload.c': 'e115c7655df47087c783980de0e31f6c8a68f1792a542d343b48481c236c0045',
     'fs/path.c': 'c5b3cc86bf2d5ab4c0c7c8154a162d8f72e3cacf1f76fe258201362fdb9b12cd',
     'fs/proc.h': '425a6e1c0320ee9f66555fac2d20e7f423679b26ecaa3b372c5aaedd00df5d5a',
     'fs/proc/pid.c': 'b2c85dfd0b699180aa5dc9f76bfc12a6b9b3c57f7e747ce216f2d352b4d6e71c',
-    'fs/proc/root.c': 'ffcdb20d44982fe3fc6dc0186fad20b91ce796a51abfd5cd9a094e42c96316c5',
+    'fs/proc/root.c': '8bfa94c90b7b887328315ea25d66d3d4642b1573829037526783a30d3d454146',
     'fs/proc/entry.c': '458e0d70dadbbb341ed80a013611f2f2900ac67f17e1a398a8bd4c442dc5f4e9',
 }
 
 REPLACEMENTS = {
-    'kernel/task.h': [('    lock_t waiting_cond_lock;\n};', '    lock_t waiting_cond_lock;\n\n    // Append-only: preserve all existing task/CPU/AOJIT field offsets.\n    uint64_t start_ticks; // immutable birth, survives exec\n    bool proc_ready; // pids_lock: hide incomplete clone/init\n    bool proc_native_exec; // general_lock: no guest env for native exec\n};')],
-    'kernel/task.c': [('    pid->task = task;\n', STARTTIME + '    pid->task = task;\n'), ('    current = vtask;\n    update_thread_name();', '    current = vtask;\n    lock(&pids_lock);\n    current->proc_ready = true;\n    unlock(&pids_lock);\n    update_thread_name();')],
+    'kernel/task.h': [('    _Atomic uint64_t netfs_call;\n};', '    _Atomic uint64_t netfs_call;\n\n    // Append-only: preserve all existing task/CPU/AOJIT field offsets.\n    uint64_t start_ticks; // immutable birth, survives exec\n    bool proc_ready; // pids_lock: hide incomplete clone/init\n    bool proc_native_exec; // general_lock: no guest env for native exec\n};')],
+    'kernel/task.c': [('    pid->task = task;\n', STARTTIME + '    pid->task = task;\n'), ('    current = vtask;\n', '    current = vtask;\n    lock(&pids_lock);\n    current->proc_ready = true;\n    unlock(&pids_lock);\n')],
     'kernel/mm.h': [('    addr_t exe_entry;\n};', '    addr_t exe_entry;\n    bool proc_environ_ready; // general_lock: successful exec only\n};')],
     'kernel/mmap.c': [('    mm->exefile = NULL;', '    mm->exefile = NULL;\n    mm->proc_environ_ready = false;\n    mm->env_start = mm->env_end = 0;')],
     'kernel/init.c': [('    current = old_current;\n\n    return task;', '    current = old_current;\n    lock(&pids_lock);\n    task->proc_ready = true;\n    unlock(&pids_lock);\n\n    return task;')],

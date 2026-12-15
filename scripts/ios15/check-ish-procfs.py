@@ -285,7 +285,8 @@ class CompiledTests(unittest.TestCase):
         build = (ROOT / 'deps/build_ish.sh').read_text()
         self.assertLess(build.index('--stage getcpu'), build.index('--stage procfs'))
         self.assertIn('apply-procfs.py" "$ISH_DIR" --check', build)
-        self.assertEqual(OVERLAY.PIN, '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f')
+        self.assertEqual(OVERLAY.PIN, '8a61cd5d3a6e226d6a56cfd556123b8658225f69')
+        self.assertIn('ISH_PIN=\"' + OVERLAY.PIN + '\"', build)
         self.assertIn('-Djit=true', build)
         self.assertIn('-Djit_emit=false', build)
         self.assertEqual(json.loads((ROOT / 'deps/aot/images.lock.json').read_text())['ish_commit'], OVERLAY.PIN)
@@ -294,14 +295,43 @@ class CompiledTests(unittest.TestCase):
 @unittest.skipUnless(SOURCE, 'pass --ish-source for real pinned production-source tests')
 class RealSourceTests(unittest.TestCase):
     def original(self, name):
+        self.assertEqual(OVERLAY.GETCPU.git(SOURCE,'rev-parse','HEAD').decode().strip(), OVERLAY.PIN)
         data = OVERLAY.GETCPU.git(SOURCE, 'show', 'HEAD:' + name)
-        self.assertEqual(OVERLAY.GETCPU.sha(data), OVERLAY.BASE_SHA[name])
+        digest = OVERLAY.BASE_SHA[name] if name in OVERLAY.BASE_SHA else OVERLAY.GETCPU.CHANGES[name][0]
+        self.assertEqual(OVERLAY.GETCPU.sha(data), digest)
         return data
 
     def test_exact_overlay_and_reentry(self):
-        self.assertEqual(OVERLAY.apply(SOURCE, check=True)['changed_files'], 0)
-        self.assertEqual(OVERLAY.apply(SOURCE, stage='getcpu')['changed_files'], 0)
-        self.assertEqual(OVERLAY.apply(SOURCE, stage='procfs')['changed_files'], 0)
+        # The full runtime composer permits only exact procfs/JIT bytes together;
+        # standalone procfs never relaxes its unrelated-dirty-source policy.
+        spec=importlib.util.spec_from_file_location('combined_runtime', ROOT/'deps/ish-patches/apply-runtime-jit.py')
+        combined=importlib.util.module_from_spec(spec); spec.loader.exec_module(combined)
+        if b'#include \"minis_runtime_jit.inc\"' in (SOURCE/combined.JIT).read_bytes():
+            self.assertEqual(combined.apply(SOURCE,check=True)['changed_files'],0)
+        else:
+            self.assertEqual(OVERLAY.apply(SOURCE,check=True)['changed_files'],0)
+        with tempfile.TemporaryDirectory(prefix='minis-procfs-reentry-') as tmp:
+            root=Path(tmp)/'ish'
+            subprocess.run(['git','clone','-q','--shared','--no-checkout',str(SOURCE),str(root)],check=True)
+            subprocess.run(['git','-C',str(root),'checkout','-q','--detach',OVERLAY.PIN],check=True)
+            self.assertEqual(OVERLAY.apply(root,stage='getcpu')['changed_files'],1)
+            self.assertEqual(OVERLAY.apply(root,stage='procfs')['changed_files'],15)
+            self.assertEqual(OVERLAY.apply(root,check=True)['changed_files'],0)
+            self.assertEqual(OVERLAY.apply(root,stage='getcpu')['changed_files'],0)
+            self.assertEqual(OVERLAY.apply(root,stage='procfs')['changed_files'],0)
+
+    def test_native_getcpu_hardened_without_duplicate_registration(self):
+        native=self.original('kernel/resource.c').decode()
+        digest,old,new=OVERLAY.GETCPU.CHANGES['kernel/resource.c']
+        self.assertEqual(native.count('int_t sys_getcpu('),1)
+        self.assertEqual(native.count(old),1)
+        hardened=native.replace(old,new,1)
+        self.assertEqual(hardened.count('int_t sys_getcpu('),1)
+        self.assertIn('cpu_addr > (addr_t) -1 - sizeof(cpu)',hardened)
+        for name in ('kernel/resource.h','kernel/arch/arm64/calls.c'):
+            digest,old,new=OVERLAY.GETCPU.CHANGES[name]
+            self.assertEqual(old,new)
+            self.assertEqual(self.original(name).decode().count(old),1)
 
     def test_real_path_cache_and_original_counterexample(self):
         original = self.original('fs/path.c')
@@ -454,7 +484,7 @@ int main(void) {
             (temp / 'kernel').mkdir()
             for name in ('kernel/task.h', 'kernel/mm.h'):
                 (temp / name).write_bytes(self.original(name))
-            fields = {'task': ['cpu', 'mm', 'mem', 'pid', 'uid', 'general_lock', 'waiting_cond_lock'], 'mm': ['mem', 'seq', 'argv_start', 'env_start', 'auxv_start', 'exefile', 'exe_entry']}
+            fields = {'task': ['cpu', 'mm', 'mem', 'pid', 'uid', 'general_lock', 'waiting_cond_lock', 'exit_started', 'netfs_call'], 'mm': ['mem', 'seq', 'argv_start', 'env_start', 'auxv_start', 'exefile', 'exe_entry']}
             lines = ['#include <stdio.h>', '#include <stddef.h>', '#include "kernel/task.h"', 'int main(void) {']
             for struct, members in fields.items():
                 lines += [f'printf("%zu\\n", offsetof(struct {struct}, {member}));' for member in members]
@@ -473,7 +503,7 @@ int main(void) {
                 subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-DGUEST_ARM64=1', *['-I' + str(p) for p in includes], '-include', str(SOURCE / 'tools/staticdefine.h'), '-S', str(SOURCE / 'asbestos/offsets.c'), '-o', str(output)], check=True)
                 assemblies.append(output.read_bytes())
             self.assertEqual(assemblies[0], assemblies[1])
-            print('PASS: 14 pre-existing task/mm offsets and generated AOJIT CPU offsets unchanged')
+            print('PASS: 16 pre-existing task/mm offsets (including exit_started/netfs_call) and generated AOJIT CPU offsets unchanged')
 
     def test_real_translation_units(self):
         with tempfile.TemporaryDirectory(prefix='minis-procfs-objects-') as directory:

@@ -94,7 +94,7 @@ require('WorkBuddyTokenStorage' not in backup and 'WorkBuddySessionStore' not in
 require('completionHandler(nil)' in auth and 'httpCookieStorage = nil' in auth and 'urlCredentialStorage = nil' in auth, 'the shared WorkBuddy transport rejects redirects and cookies')
 require('let binding = WorkBuddyOAuthManager.shared.binding' in factory and 'chatHeaders(for: binding)' in factory and 'WorkBuddyAPI.isChatURL(url)' in factory, 'chat uses the bound account and fixed URL')
 require(chat.count('try await applyAuthorizedRequestHeaders(to: &request)') == 2 and chat.count('let session = makeChatStreamSession()') == 2, 'only the two real chat builders attach WorkBuddy credentials')
-require('request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]' in chat and 'WorkBuddyAPI.makeSession(timeout: 600)' in chat, 'chat isolates custom headers and redirect behavior')
+require('request.allHTTPHeaderFields = ["Content-Type": "application/json", "Accept": "text/event-stream"]' in chat and 'WorkBuddyAPI.makeSession(timeout: 600, tag: networkTag)' in chat, 'chat isolates custom headers and redirect behavior')
 require(chat.count('in perRequestHeaders?(') == 3, 'existing Copilot per-request hooks remain')
 require('instance.providerType == .workBuddy' in store and 'let models = try await WorkBuddyModelsAPI.fetchModels' in store, 'account catalog does not fall back to stale guesses')
 require('manager.isCurrent(binding)' in models and 'beforeSend:' in models, 'model response checked against the originating account')
@@ -109,7 +109,7 @@ def claim_errors(text, api):
     claim = re.search(r'WorkBuddyAPI\.reply\(\.claim, headers: fresh, beforeSend: \{\s*try requirePermission\(\)', text)
     if not claim or not before(text, 'let fresh = try await auth.authorizedHeaders(for: bound)', claim.group()):
         errors.append('the final permission check must follow async auth')
-    if not before(api, 'try beforeSend?()', 'await metadataSession.data(for: request)'):
+    if not before(api, 'try beforeSend?()', 'await (routedSession ?? metadataSession).data(for: request)'):
         errors.append('permission check must precede HTTP dispatch')
     if not before(text, 'while let prior = flights[binding.uid]', 'await prior.task.value') or re.search(r'if intent == \.refresh && prior\.binding == binding \{ return \}', text) is None:
         errors.append('claims must wait for a read instead of being dropped')
@@ -933,6 +933,7 @@ requestContext: WorkBuddyGlobalChatRequestContext? = nil
             try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
         }
     }
+    provider.providerInstanceId = instance.id
     return provider
 }
 '''

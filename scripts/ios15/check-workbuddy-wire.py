@@ -42,7 +42,8 @@ let package = Package(
 
 
 def fixture_inputs():
-    inputs = [IOS / path for path in SOURCES] + [DEPENDENCIES, TESTS]
+    inputs = [IOS / path for path in SOURCES] + [DEPENDENCIES,
+        ROOT / 'scripts/ios15/fixtures/NetworkRoutingDependencies.swift', TESTS]
     missing = [str(path.relative_to(ROOT)) for path in inputs if not path.is_file()]
     if missing:
         raise ValueError('missing fixture inputs: ' + ', '.join(missing))

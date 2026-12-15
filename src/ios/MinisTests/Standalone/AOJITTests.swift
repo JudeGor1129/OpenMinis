@@ -250,9 +250,10 @@ check("AES-GCM's and OpenBLAS's limits are stated",
       view.contains("Bulk AES-GCM encryption gains little.") && view.contains("Linear algebra runs in OpenBLAS, which has no image."))
 check("README and build use the locked recorder source and ABI",
       readme.contains("**One image per module, family matching for other versions.**")
-      && imageLock.contains("\"ish_commit\": \"0fd17a135e78b7a0cf08a4f5831217bbb76ed22f\"")
-      && imageLock.contains("\"abi\": \"1f3bb5a0\"")
-      && buildIsh.contains("ISH_PIN=\"0fd17a135e78b7a0cf08a4f5831217bbb76ed22f\"")
+      && imageLock.contains("\"ish_commit\": \"8a61cd5d3a6e226d6a56cfd556123b8658225f69\"")
+      && imageLock.contains("\"abi\": \"bd14aa62\"")
+      && imageLock.contains("\"run_id\": 49454638755")
+      && buildIsh.contains("ISH_PIN=\"8a61cd5d3a6e226d6a56cfd556123b8658225f69\"")
       && readme.contains("The runtime-JIT overlay only changes region allocation")
       && readme.contains("Not carried any more (family matching serves them)"))
 check("README: maintenance now = full speed back, not silent breakage",
@@ -279,11 +280,11 @@ for i in images {
     try? h.close()
     let bidBytes = stride(from: 0, to: 40, by: 2).map { i.bid.dropFirst($0).prefix(2) }.map { String(Int($0, radix: 16)!) }
     let sym = tail.range(of: #"_ish_aot_module_\w+"#, options: .regularExpression).map { String(tail[$0]) }
-    // [T-aojit-compact] Compact-table layout. ABI 1f3bb5a0 = 524006816
-    // (JIT_CODE_VERSION 8, recorder/build pin 0fd17a13); was 97963b7f = 2543205247.
-    check("\(i.file): header names \(i.module), its build-id, family \(i.family) and abi 1f3bb5a0",
+    // [T-aojit-compact] Compact-table layout. ABI bd14aa62 = 3172248162
+    // (JIT_CODE_VERSION 10, run28 recorder/build pin 8a61cd5d); was 1f3bb5a0.
+    check("\(i.file): header names \(i.module), its build-id, family \(i.family) and abi bd14aa62",
           tail.contains(".asciz \"\(i.module)\"") && tail.contains(".byte " + bidBytes.joined(separator: ", "))
-          && tail.contains("Lfamily:\n    .asciz \"\(i.family)\"") && tail.contains(", 524006816\n"))
+          && tail.contains("Lfamily:\n    .asciz \"\(i.family)\"") && tail.contains(", 3172248162\n"))
     check("\(i.file): symbol unique across images", sym != nil && symbols.insert(sym!).inserted)
 }
 let stale = ((try? FileManager.default.contentsOfDirectory(atPath: aotDir.path)) ?? []).filter { $0.hasSuffix(".S") && !images.map(\.file).contains($0) }

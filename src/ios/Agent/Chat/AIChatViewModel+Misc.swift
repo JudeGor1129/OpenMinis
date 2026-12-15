@@ -44,6 +44,7 @@ extension AIChatViewModel {
                     MinisFsRouter.shared.installHook()
                 }
                 RootfsManager.shared.applyDefaultMountOverlay()
+                NetworkMountActivator.activateAll()
                 Task { @MainActor in MirrorSpeedTestViewModel.shared.autoDetectOnceIfNeeded() }
                 kernelStatus = .booted
                 let totalElapsed = (CFAbsoluteTimeGetCurrent() - bootStart) * 1000

@@ -164,6 +164,14 @@ enum DeepLinkRouter {
         case "mcp-servers", "mcp_servers", "mcp":
             coord.requestSettings((arg?.isEmpty == false) ? .mcpServerDetail(serverId: arg!) : .mcpIntegrations)
 
+        case "network":
+            coord.requestSettings(.network)
+        case "tailscale":
+            coord.requestSettings(.tailscale)
+        case "proxies":
+            if let id = arg, !id.isEmpty { coord.requestSettings(.proxyDetail(proxyId: id)) }
+            else { coord.requestSettings(.proxies) }
+
         case "memory":
             coord.requestSettings(.memory)
 

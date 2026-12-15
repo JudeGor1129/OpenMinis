@@ -23,7 +23,7 @@ def run_tests():
     global COUNT
     with tempfile.TemporaryDirectory(prefix='aojit-fetch-test-') as folder:
         aot = Path(folder)
-        shutil.copy2(ROOT / 'deps/aot/images.lock.json', aot / 'images.lock.json')
+        shutil.copy2(ROOT / 'scripts/ios15/fixtures/aojit-run16.images.lock.json', aot / 'images.lock.json')
         recovery = json.loads((ROOT / 'deps/aot/recovery.lock.json').read_text())
         data = b'independent archive test bytes'
         recovery['archive_bytes'] = len(data)

@@ -181,7 +181,10 @@ struct MinisApp: App {
         AgentLiveActivityManager.shared.cleanupStaleActivities(source: "MinisApp.init")
         // Start screen-awake controller — it will observe running tasks
         // + the user's opt-in flag and toggle the idle timer accordingly.
-        Task { @MainActor in KeepScreenAwakeController.shared.start() }
+        Task { @MainActor in
+            KeepScreenAwakeController.shared.start()
+            AlwaysOnController.shared.start()
+        }
         // [T-zombie-child-sweep] Retire sub agent sessions whose parent
         // conversation was truncated away — see sweepZombieChildSessions for
         // why a month-old floor is what makes this safe against sync ordering.
@@ -312,6 +315,12 @@ struct MinisApp: App {
                                 }
                             }
                     }
+                }
+                .sheet(item: Binding(
+                    get: { sessionLockStore.appIsLocked ? nil : openRouter.pendingHandoff },
+                    set: { openRouter.pendingHandoff = $0 }
+                )) { pending in
+                    HandoffReleaseReceiveView(packageURL: pending.url)
                 }
                 .environmentObject(shareCoordinator)
                 .preferredColorScheme(

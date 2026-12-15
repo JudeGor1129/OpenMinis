@@ -21,12 +21,16 @@ class VoiceProvider: VoiceInputCapable, VoiceOutputCapable {
 
     /// Dedicated session: TTS responses can be large and slow, so use a
     /// generous request timeout instead of URLSession.shared's default.
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 120
-        return URLSession(configuration: config)
-    }()
+    var networkTag: String { NetworkSessionFactory.tag(forProvider: providerId) }
+
+    private var session: URLSession {
+        NetworkSessionFactory.session("provider-voice", tag: networkTag, make: {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 120
+            config.timeoutIntervalForResource = 120
+            return config
+        })
+    }
 
     init(providerId: String, baseURL: String, apiKey: String? = nil) {
         self.providerId = providerId
@@ -187,7 +191,7 @@ class VoiceProvider: VoiceInputCapable, VoiceOutputCapable {
     }
 
     func executeRequest(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await Self.session.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw VoiceProviderError.parseError("Non-HTTP response")
         }

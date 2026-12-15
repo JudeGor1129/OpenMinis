@@ -76,6 +76,40 @@ def _parse_response(resp):
         raise MCPError("PARSE_ERROR", "invalid JSON response: %s" % exc)
 
 
+# Settings > Network supplies a separate MCP route, never the shell route.
+# Each daemon IPC call carries the caller's current endpoint; ContextVar keeps
+# concurrent clients independent and prevents a daemon retaining an old password.
+from contextvars import ContextVar
+MCP_PROXY_ENV = "MINIS_MCP_PROXY"
+mcp_proxy_context = ContextVar("mcp_proxy", default=None)
+
+
+def proxy_kwargs(url, env=None):
+    """httpx routing options; unset preserves the pre-routing behavior."""
+    environment = os.environ if env is None else env
+    current = mcp_proxy_context.get() if env is None else None
+    proxy = (environment.get(MCP_PROXY_ENV, "") if current is None else current).strip()
+    if not proxy:
+        return {}
+    from urllib.parse import urlsplit
+    import ipaddress
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+        loopback = host == "localhost"
+        try:
+            loopback = loopback or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            pass
+    except ValueError:
+        loopback = False
+    if loopback:
+        return {"trust_env": False}
+    version = tuple(int(p) for p in re.findall(r"\d+", getattr(httpx, "__version__", "0"))[:2]) if httpx else (0,)
+    # httpx renamed proxies= in 0.26, then removed it in 0.28.
+    key = "proxy" if version >= (0, 26) else "proxies"
+    return {key: proxy, "trust_env": False}
+
+
 # --- OAuth token bridge ------------------------------------------------------
 #
 # [T-mcp-static-oauth] Servers whose config carries an `oauth` object are
@@ -240,7 +274,8 @@ class HTTPTransport:
         if tokens.get("resource"):
             form["resource"] = tokens["resource"]
         try:
-            resp = httpx.post(token_endpoint, data=form, timeout=30)
+            resp = httpx.post(token_endpoint, data=form, timeout=30,
+                              **proxy_kwargs(token_endpoint))
         except httpx.HTTPError:
             return None
         if resp.status_code >= 400:
@@ -297,7 +332,8 @@ class HTTPTransport:
             headers["Mcp-Session-Id"] = self._session_id
         try:
             resp = httpx.post(
-                self.url, json=body, headers=headers, timeout=TIMEOUT_SECONDS
+                self.url, json=body, headers=headers, timeout=TIMEOUT_SECONDS,
+                **proxy_kwargs(self.url)
             )
         except httpx.TimeoutException:
             raise MCPError("TIMEOUT", "request timed out after %ds" % TIMEOUT_SECONDS)

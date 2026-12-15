@@ -11,15 +11,13 @@ private let thinkingLogger = AppLogger(category: "Thinking")
 /// URLSession.shared uses a 60-second timeoutIntervalForRequest which can kill
 /// long-running streams (e.g. large file_write generation). This session gives
 /// the server 10 minutes of idle time before timing out.
-private let geminiStreamingSession: URLSession = {
-    let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 600  // 10 minutes
-    let session = URLSession(configuration: config)
-    // Evict this session's pooled (possibly stale) connections on network
-    // transitions — see LLMSessionRegistry / Android #740.
-    LLMSessionRegistry.shared.register(session)
-    return session
-}()
+private func geminiSession(tag: String) -> URLSession {
+    NetworkSessionFactory.session("gemini-streaming", tag: tag, make: {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 600
+        return config
+    }, onCreate: { LLMSessionRegistry.shared.register($0) })
+}
 
 /// LLMProvider implementation for Google Gemini models.
 /// Calls the Gemini REST API directly via URLSession (no SDK dependency).
@@ -27,6 +25,7 @@ private let geminiStreamingSession: URLSession = {
 final class GeminiProvider: LLMProvider {
     let name = "Google"
     var model: LLMModel
+    let networkTag: String
 
     private static let defaultBasePath = "https://generativelanguage.googleapis.com/v1beta"
     private let basePath: String
@@ -56,13 +55,15 @@ final class GeminiProvider: LLMProvider {
         case oauth(() async throws -> String)
     }
 
-    init(apiKey: String, model: LLMModel = .gemini25Flash, customBasePath: String? = nil) {
+    init(apiKey: String, model: LLMModel = .gemini25Flash, customBasePath: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
+        self.networkTag = networkTag
         self.model = model
         self.authMode = .apiKey(apiKey)
         self.basePath = customBasePath ?? Self.defaultBasePath
     }
 
-    init(oauthTokenProvider: @escaping () async throws -> String, model: LLMModel = .gemini25Flash, customBasePath: String? = nil) {
+    init(oauthTokenProvider: @escaping () async throws -> String, model: LLMModel = .gemini25Flash, customBasePath: String? = nil, networkTag: String = NetworkSessionFactory.ambientTag) {
+        self.networkTag = networkTag
         self.model = model
         self.authMode = .oauth(oauthTokenProvider)
         self.basePath = customBasePath ?? Self.defaultBasePath
@@ -86,7 +87,7 @@ final class GeminiProvider: LLMProvider {
         // Use the 600s session — image-generation models (e.g.
         // gemini-3.1-flash-image-preview) routinely take 1–5 min, well past
         // URLSession.shared's 60s timeoutIntervalForRequest.
-        let (data, response) = try await geminiStreamingSession.data(for: request)
+        let (data, response) = try await geminiSession(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -116,7 +117,7 @@ final class GeminiProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await geminiStreamingSession.bytes(for: request)
+        let (bytes, response) = try await geminiSession(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
@@ -201,7 +202,7 @@ final class GeminiProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await geminiStreamingSession.bytes(for: request)
+        let (bytes, response) = try await geminiSession(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
@@ -271,7 +272,7 @@ final class GeminiProvider: LLMProvider {
         #endif
 
         // Use the 600s session — same image-generation timeout rationale as sendMessage.
-        let (data, response) = try await geminiStreamingSession.data(for: request)
+        let (data, response) = try await geminiSession(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]

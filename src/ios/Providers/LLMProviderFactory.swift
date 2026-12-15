@@ -116,6 +116,7 @@ enum LLMProviderFactory {
             guard let binding else { throw WorkBuddyError.signInRequired }
             return try await WorkBuddyOAuthManager.shared.chatHeaders(for: binding)
         }
+        provider.providerInstanceId = instance.id
         return provider
     }
 
@@ -139,6 +140,7 @@ enum LLMProviderFactory {
                 try await WorkBuddyGlobalOAuthManager.shared.chatHeaders(for: binding)
             }
         }
+        provider.providerInstanceId = instance.id
         return provider
     }
 
@@ -205,7 +207,7 @@ enum LLMProviderFactory {
     static func isReservedOverrideHeader(_ name: String) -> Bool {
         let reserved: Set<String> = [
             "authorization", "api-key", "x-api-key", "anthropic-version",
-            "content-type", "content-length", "host",
+            "content-type", "content-length", "host", "x-minis-net-tag",
         ]
         return reserved.contains(name.lowercased())
     }
@@ -249,17 +251,18 @@ enum LLMProviderFactory {
             // SDK (which sets no UA itself) doesn't fall back to URLSession's
             // build-number default. OAuth branches below keep nil so the
             // claude-cli UA set in OAuthURLProtocol is preserved.
-            return AnthropicProvider(apiKey: key, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua ?? MinisUserAgent.default)
+            return AnthropicProvider(apiKey: key, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua ?? MinisUserAgent.default, networkTag: NetworkSessionFactory.tag(forProvider: instance.id))
         case .oauth:
             if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
-                return AnthropicProvider(manualToken: manualToken, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)
+                return AnthropicProvider(manualToken: manualToken, model: model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua, networkTag: NetworkSessionFactory.tag(forProvider: instance.id))
             }
             let iid = instance.id
             return AnthropicProvider(
                 oauthTokenProvider: { try await ClaudeOAuthManager.shared.validAccessToken(instanceId: iid) },
                 model: model,
                 basePath: customBase,
-                appendV1Suffix: appendV1
+                appendV1Suffix: appendV1,
+                networkTag: NetworkSessionFactory.tag(forProvider: instance.id)
             )
         }
     }
@@ -269,10 +272,10 @@ enum LLMProviderFactory {
         switch instance.credentialType {
         case .apiKey:
             let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) ?? ""
-            return GeminiProvider(apiKey: key, model: model, customBasePath: customBase)
+            return GeminiProvider(apiKey: key, model: model, customBasePath: customBase, networkTag: NetworkSessionFactory.tag(forProvider: instance.id))
         case .oauth:
             if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
-                return GeminiProvider(apiKey: manualToken, model: model, customBasePath: customBase)
+                return GeminiProvider(apiKey: manualToken, model: model, customBasePath: customBase, networkTag: NetworkSessionFactory.tag(forProvider: instance.id))
             }
             let iid = instance.id
             if GeminiOAuthManager.shared.gcpProjectID(instanceId: iid) == nil {
@@ -281,7 +284,8 @@ enum LLMProviderFactory {
             let provider = GeminiProvider(
                 oauthTokenProvider: { try await GeminiOAuthManager.shared.validAccessToken(instanceId: iid) },
                 model: model,
-                customBasePath: customBase
+                customBasePath: customBase,
+                networkTag: NetworkSessionFactory.tag(forProvider: instance.id)
             )
             provider.gcpProjectID = GeminiOAuthManager.shared.gcpProjectID(instanceId: iid)
             return provider
@@ -493,7 +497,8 @@ enum LLMProviderFactory {
         }
         let provider = AntigravityProvider(
             oauthTokenProvider: { try await AntigravityOAuthManager.shared.validAccessToken(instanceId: iid) },
-            model: model
+            model: model,
+            networkTag: NetworkSessionFactory.tag(forProvider: instance.id)
         )
         provider.projectID = AntigravityOAuthManager.shared.projectID(instanceId: iid)
         if let baseURL = AntigravityOAuthManager.shared.resolvedBaseURL(instanceId: iid) {

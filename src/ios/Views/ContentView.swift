@@ -7915,6 +7915,8 @@ struct AppearanceSettingsView: View {
     /// When true, holds `UIApplication.isIdleTimerDisabled` while any session
     /// is running a task. See `KeepScreenAwakeController`.
     @AppStorage("keepScreenAwakeDuringTasks") private var keepScreenAwakeDuringTasks: Bool = false
+    /// Idle delay before the black Always On screen saver covers a running chat.
+    @AppStorage(AlwaysOnController.idleSecondsKey) private var alwaysOnIdleSeconds: Int = 0
     /// [T-keyboard-auto-pop default flip] When true, the input field becomes
     /// the first responder ~1.5 s after the model finishes a reply (the
     /// historical behavior). ON by default — most users want the composer
@@ -8003,6 +8005,20 @@ struct AppearanceSettingsView: View {
                 Text("Keep Screen Awake")
             } footer: {
                 Text("Prevent the screen from sleeping while any session is running a task. May increase battery drain.")
+            }
+
+            Section {
+                Picker(AppLocalized("Screen Saver"), selection: $alwaysOnIdleSeconds) {
+                    Text(AppLocalized("Off")).tag(0)
+                    Text(AppLocalized("30 seconds")).tag(30)
+                    Text(AppLocalized("1 minute")).tag(60)
+                    Text(AppLocalized("2 minutes")).tag(120)
+                    Text(AppLocalized("5 minutes")).tag(300)
+                }
+            } header: {
+                Text(AppLocalized("Always On Screen Saver"))
+            } footer: {
+                Text(AppLocalized("When Keep Screen Awake is enabled and a task is running, cover the app after this much inactivity. Tap the black screen to return. The screen saver is off by default."))
             }
 
             Section {
@@ -8236,6 +8252,10 @@ private enum SettingsDestination: Hashable {
     // [T-mcp-oauth-deeplink]
     case mcpIntegrations
     case mcpServerDetail(serverId: String)
+    case network
+    case tailscale
+    case proxies
+    case proxyDetail(proxyId: String)
 }
 
 @available(iOS 16.0, *)
@@ -8475,6 +8495,25 @@ private struct SettingsSheet: View {
                     }
                 }
 
+                // Embedded per-client routing. No VPN or system-wide route is installed.
+                Section("Network") {
+                    NavigationLink {
+                        NetworkSettingsView(page: .routing)
+                    } label: {
+                        Label("Network Routing", systemImage: "network")
+                    }
+                    NavigationLink {
+                        NetworkSettingsView(page: .proxies)
+                    } label: {
+                        Label("Proxies", systemImage: "arrow.triangle.branch")
+                    }
+                    NavigationLink {
+                        NetworkSettingsView(page: .tailscale)
+                    } label: {
+                        Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                }
+
                 Section("Permissions") {
                     NavigationLink {
                         OffloadPermissionSettingsView()
@@ -8635,6 +8674,10 @@ private struct SettingsSheet: View {
                     MCPIntegrationsView()
                 case .mcpServerDetail(let serverId):
                     MCPIntegrationsView(initialEditServerId: serverId)
+                case .network: NetworkSettingsView(page: .routing)
+                case .tailscale: NetworkSettingsView(page: .tailscale)
+                case .proxies: NetworkSettingsView(page: .proxies)
+                case .proxyDetail(let id): NetworkSettingsView(page: .proxies, initialEditProxyId: id)
                 }
             }
             .onAppear {
@@ -8732,6 +8775,10 @@ private struct SettingsSheet: View {
             navPath.append(SettingsDestination.mcpIntegrations)
         case .mcpServerDetail(let id):
             navPath.append(SettingsDestination.mcpServerDetail(serverId: id))
+        case .network: navPath.append(SettingsDestination.network)
+        case .tailscale: navPath.append(SettingsDestination.tailscale)
+        case .proxies: navPath.append(SettingsDestination.proxies)
+        case .proxyDetail(let id): navPath.append(SettingsDestination.proxyDetail(proxyId: id))
         }
         deepLink.pendingSettingsTarget = nil
     }

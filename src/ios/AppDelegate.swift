@@ -62,6 +62,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // the wrong (new) session. The .onAppear registration in MinisApp
         // remains as an idempotent backstop.
         ShortcutNotificationDelegate.shared.register()
+        // Per-client networking remains inert until the user opts in.
+        // Wait for class-C state instead of overwriting locked settings.
+        ProtectedDataGate.whenAvailable("network startup") {
+            NetworkHub.shared.bootstrap()
+            _ = NetworkStatusMonitor.shared
+        }
 
         // Refresh the dynamic shortcut list every cold launch. The
         // items themselves are stable, but their localized titles

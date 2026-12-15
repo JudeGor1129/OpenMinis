@@ -24,6 +24,7 @@ extension ConfigRegistry {
         registerSession(into: r)
         registerSoul(into: r)
         registerMemory(into: r)
+        registerNetworkRouting(into: r)
     }
 
     // MARK: Memory — global default toggle for the persistent memory feature
@@ -1171,6 +1172,15 @@ extension ConfigRegistry {
             description: "Prevents auto-lock while the agent is busy.",
             userDefaultsKey: "keepScreenAwakeDuringTasks",
             defaultValue: false
+        ))
+        r.register(AppStorageIntField(
+            path: "chat.alwaysOnIdleSeconds",
+            displayName: "Always On screen saver idle delay",
+            description: "Idle delay before the black Always On screen saver appears while a task is running. 0 disables the screen saver; supported UI values are 30, 60, 120, and 300 seconds.",
+            userDefaultsKey: "alwaysOnIdleSeconds",
+            defaultValue: 0,
+            min: 0,
+            max: 300
         ))
         // [T-tools-switches-cli] The two optional-tool switches, same keys the
         // Settings toggles write (AgentToolSwitch.browser / .agents). Exposed so

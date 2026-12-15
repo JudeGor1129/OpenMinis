@@ -9,6 +9,7 @@ private let logger = AppLogger(category: "AntigravityProvider")
 final class AntigravityProvider: LLMProvider {
     let name = "Antigravity"
     var model: LLMModel
+    let networkTag: String
 
     private let authTokenProvider: () async throws -> String
     var projectID: String?
@@ -19,7 +20,8 @@ final class AntigravityProvider: LLMProvider {
     /// Cloud Code base URL resolved during project discovery.
     var activeBaseURL: String = AntigravityOAuthManager.cloudCodeBaseURLs[0]
 
-    init(oauthTokenProvider: @escaping () async throws -> String, model: LLMModel) {
+    init(oauthTokenProvider: @escaping () async throws -> String, model: LLMModel, networkTag: String = NetworkSessionFactory.ambientTag) {
+        self.networkTag = networkTag
         self.model = model
         self.authTokenProvider = oauthTokenProvider
     }
@@ -40,7 +42,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -69,7 +71,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await NetworkSessionFactory.plain(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
@@ -144,7 +146,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await NetworkSessionFactory.plain(tag: networkTag).bytes(for: request)
         try await checkStreamHTTPResponse(response, bytes: bytes)
 
         return AsyncThrowingStream { continuation in
@@ -207,7 +209,7 @@ final class AntigravityProvider: LLMProvider {
         logFullRequest(request)
         #endif
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
         try checkHTTPResponse(response, data: data)
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]

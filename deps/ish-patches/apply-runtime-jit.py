@@ -15,23 +15,37 @@ spec.loader.exec_module(PROC)
 GET = PROC.GETCPU
 PIN = PROC.PIN
 JIT = 'asbestos/guest-arm64/jit.c'
-JIT_SHA = '0637794290639ca64715347f8a1309cf23ee7e66ba35484c44fa4ea181bae1e8'
+JIT_SHA = 'be2c737e4ecdc9e1e1548af30a93a63296d88972c930bacad50e0430c6fea4e5'
+# Gate ABI and implementation are unchanged by this upstream upgrade. Refuse a
+# locally edited helper before writing any source, not just mismatched copies.
+ASSET_SHA = {
+    'minis_runtime_jit.h': 'd0743965f665a0339a4f8c34d76dce00d27f50fe1c9dc5385ebad06afea422e6',
+    'minis_runtime_jit.inc': '3c2a1371a13e2ae68e4b507eb39844257002111cb465e175954cb461d0bd30f0',
+}
 ALLOCATOR = '''static uint8_t *region_alloc(size_t bytes) {
-    if (!region || bytes > SIZE_MAX - 15)
+    if (!region)
         return NULL;
+    if (bytes > SIZE_MAX - 15) {
+        atomic_store_explicit(&region_full, true, memory_order_relaxed);
+        return NULL;
+    }
     size_t rounded = (bytes + 15) & ~(size_t) 15;
     size_t off = atomic_load_explicit(&region_used, memory_order_relaxed);
     do {
-        if (off > REGION_SIZE || rounded > REGION_SIZE - off)
+        if (off > REGION_SIZE || rounded > REGION_SIZE - off) {
+            atomic_store_explicit(&region_full, true, memory_order_relaxed);
             return NULL;
+        }
     } while (!atomic_compare_exchange_weak_explicit(&region_used, &off, off + rounded,
                                                    memory_order_relaxed, memory_order_relaxed));
     return region + off;
 }'''
 OLD_ALLOCATOR = '''static uint8_t *region_alloc(size_t bytes) {
     size_t off = atomic_fetch_add(&region_used, (bytes + 15) & ~(size_t) 15);
-    if (off + bytes > REGION_SIZE)
+    if (off + bytes > REGION_SIZE) {
+        region_full = true;
         return NULL;
+    }
     return region + off;
 }'''
 OLD_INIT = '''    if (env_off("ISH_JIT"))
@@ -58,6 +72,8 @@ def derive_jit(base):
     if GET.sha(base) != JIT_SHA:
         raise ValueError('JIT base SHA mismatch')
     text = base.decode()
+    if text.count('#define JIT_CODE_VERSION 10') != 1:
+        raise ValueError('JIT code version must remain upstream 10')
     for old, new in [
         ('static _Atomic size_t region_used;', 'static _Atomic size_t region_used;\n#include "minis_runtime_jit.inc"'),
         (OLD_ALLOCATOR, ALLOCATOR), (OLD_INIT, NEW_INIT),

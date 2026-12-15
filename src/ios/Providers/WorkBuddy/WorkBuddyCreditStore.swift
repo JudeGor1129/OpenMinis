@@ -138,6 +138,12 @@ final class WorkBuddyCreditStore: ObservableObject {
     }
 
     private func enqueue(_ instanceId: String, _ intent: Intent) async {
+        await NetworkSessionFactory.withProvider(instanceId) {
+            await enqueueRouted(instanceId, intent)
+        }
+    }
+
+    private func enqueueRouted(_ instanceId: String, _ intent: Intent) async {
         guard let binding = auth.binding(instanceId: instanceId) else { return }
         let claimEpoch = claimGeneration[instanceId] ?? 0
         let autoEpoch = autoGeneration[instanceId] ?? 0

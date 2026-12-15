@@ -215,6 +215,8 @@ struct AIChatView: View {
     @State private var sessionExportURL: URL?
     @State private var sessionExportError: String?
     @State private var manualScreenAwake = false
+    @State private var alwaysOnDraftKey = "draft:\(UUID().uuidString)"
+    @State private var screenSaverNowForChat = false
 
     /// The actual ViewModel — always derived from the @StateObject to avoid
     /// the @ObservedObject re-init-on-body-recompute problem.
@@ -563,15 +565,40 @@ struct AIChatView: View {
         }
     }
 
+    private var activeAlwaysOnKey: String {
+        vm.sessionId ?? draftId ?? sessionId ?? alwaysOnDraftKey
+    }
+
+    private func syncAlwaysOnMenuState() {
+        let controller = AlwaysOnController.shared
+        manualScreenAwake = controller.effective(for: activeAlwaysOnKey)
+        screenSaverNowForChat = controller.visibleScreenSaverNow
+    }
+
+    private func toggleKeepScreenAwakeForChat() {
+        let controller = AlwaysOnController.shared
+        let enabled = !controller.effective(for: activeAlwaysOnKey)
+        controller.setSessionOverride(enabled, for: activeAlwaysOnKey)
+        manualScreenAwake = controller.effective(for: activeAlwaysOnKey)
+        screenSaverNowForChat = controller.visibleScreenSaverNow
+    }
+
+    private func toggleScreenSaverForChat() {
+        let controller = AlwaysOnController.shared
+        let enabled = !controller.isScreenSaverEnabled(for: activeAlwaysOnKey)
+        controller.setScreenSaverNow(enabled, for: activeAlwaysOnKey)
+        screenSaverNowForChat = enabled
+        manualScreenAwake = controller.effective(for: activeAlwaysOnKey)
+    }
+
     private var sessionActionsMenu: some View {
         MinisSessionActionsMenu(
             keepAwake: manualScreenAwake,
+            screenSaverNow: screenSaverNowForChat,
             onShare: { showsChatShare = true },
             onSearch: beginSessionSearch,
-            onToggleAwake: {
-                manualScreenAwake.toggle()
-                UIApplication.shared.isIdleTimerDisabled = manualScreenAwake
-            }
+            onToggleAwake: toggleKeepScreenAwakeForChat,
+            onToggleScreenSaver: toggleScreenSaverForChat
         )
     }
 
@@ -1419,7 +1446,11 @@ struct AIChatView: View {
         // "user is looking at it" signal that ensureSessionReturningId (also
         // reachable from RPC/share/intents) can no longer provide.
         .onChange(of: vm.sessionId) { newId in
-            if let newId { AIChatViewModel.activeSessionId = newId }
+            if let newId {
+                AIChatViewModel.activeSessionId = newId
+                AlwaysOnController.shared.chatKeyChanged(from: draftId ?? alwaysOnDraftKey, to: newId)
+                syncAlwaysOnMenuState()
+            }
         }
         .onAppear {
             cached.setLegacyViewVisible(true)
@@ -1445,6 +1476,8 @@ struct AIChatView: View {
             vm.draftId = draftId
             vm.remoteDeviceId = remoteDeviceId
             vm.initialGroupId = initialGroupId
+            AlwaysOnController.shared.chatAppeared(key: vm.sessionId ?? draftId ?? sessionId ?? alwaysOnDraftKey)
+            syncAlwaysOnMenuState()
             // Snapshot total session count once so the New-Chat onboarding
             // grid only appears for first-time users (no prior sessions).
             // [T-ios-session-coldload-listsessions-block] Use the bare
@@ -1584,6 +1617,7 @@ struct AIChatView: View {
             injectPendingShareIfNeeded()
         }
         .onDisappear {
+            AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? draftId ?? sessionId ?? alwaysOnDraftKey)
             cached.setLegacyViewVisible(false)
             chatSearch.deactivate()
             isChatViewVisible = false
@@ -2112,10 +2146,10 @@ struct AIChatView: View {
         ChatTrailingMenuButton(
             onShareSession: { showsChatShare = true },
             onSearchSession: beginSessionSearch,
-            onToggleSessionAwake: {
-                manualScreenAwake.toggle()
-                UIApplication.shared.isIdleTimerDisabled = manualScreenAwake
-            },
+            onToggleSessionAwake: toggleKeepScreenAwakeForChat,
+            onToggleScreenSaver: toggleScreenSaverForChat,
+            screenSaverNow: screenSaverNowForChat,
+            sessionKey: activeAlwaysOnKey,
             screenAwake: manualScreenAwake,
             messagesEmpty: vm.messages.isEmpty,
             hasSession: vm.sessionId != nil,
@@ -2314,6 +2348,7 @@ struct AIChatView: View {
         ChatToolbarKey(
             navTitle: navTitleKey,
             screenAwake: manualScreenAwake,
+            screenSaverNow: screenSaverNowForChat,
             messagesEmpty: vm.messages.isEmpty,
             hasSession: vm.sessionId != nil,
             isForcePulling: isForcePulling,
@@ -5856,6 +5891,7 @@ private struct NavTitleKey: Equatable {
 private struct ChatToolbarKey: Equatable {
     let navTitle: NavTitleKey
     let screenAwake: Bool
+    let screenSaverNow: Bool
     let messagesEmpty: Bool
     let hasSession: Bool
     let isForcePulling: Bool
@@ -6110,6 +6146,9 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
     let onShareSession: () -> Void
     let onSearchSession: () -> Void
     let onToggleSessionAwake: () -> Void
+    let onToggleScreenSaver: () -> Void
+    let screenSaverNow: Bool
+    let sessionKey: String
     let screenAwake: Bool
     let messagesEmpty: Bool
     let hasSession: Bool
@@ -6232,7 +6271,8 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
         var items = [
             MinisToolbarMenuItem(title: AppLocalized("Share Conversation"), icon: "square.and.arrow.up", action: onShareSession),
             MinisToolbarMenuItem(title: AppLocalized("Search in Conversation"), icon: "magnifyingglass", action: onSearchSession),
-            MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: screenAwake, action: onToggleSessionAwake),
+            MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: AlwaysOnController.shared.effective(for: sessionKey), action: onToggleSessionAwake),
+            MinisToolbarMenuItem(title: AppLocalized("Use Screen Saver"), icon: "moon", checked: AlwaysOnController.shared.isScreenSaverEnabled(for: sessionKey), action: onToggleScreenSaver),
             MinisToolbarMenuItem(title: AppLocalized("New Chat"), icon: "square.and.pencil", action: onNewChat),
             MinisToolbarMenuItem(title: AppLocalized("Compact Messages"), icon: "arrow.down.right.and.arrow.up.left",
                                  attributes: messagesEmpty ? [.disabled] : [], action: onCompact),
@@ -7355,9 +7395,11 @@ private struct MinisSessionSearchSheet: View {
 
 private struct MinisSessionActionsMenu: View {
     let keepAwake: Bool
+    let screenSaverNow: Bool
     let onShare: () -> Void
     let onSearch: () -> Void
     let onToggleAwake: () -> Void
+    let onToggleScreenSaver: () -> Void
 
     var body: some View {
         Menu {
@@ -7369,6 +7411,9 @@ private struct MinisSessionActionsMenu: View {
             }
             Button(action: onToggleAwake) {
                 Label("Keep Screen Awake", systemImage: keepAwake ? "checkmark.circle.fill" : "sun.max")
+            }
+            Button(action: onToggleScreenSaver) {
+                Label("Use Screen Saver", systemImage: screenSaverNow ? "checkmark.circle.fill" : "moon")
             }
         } label: { Image(systemName: "ellipsis.circle") }
     }

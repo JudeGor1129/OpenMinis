@@ -88,7 +88,7 @@ extension AIChatViewModel {
         let store = ProviderConfigStore.shared
         guard let instance = store.instance(for: entry.providerInstanceId) else {
             logger.error("No ProviderInstance found for entry \(entry.id)")
-            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model))
+            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)))
         }
         // [T-model-custom-params] / [T-opencode-dedicated-channel] One seam for
         // every OpenAI-family branch below: the dedicated OpenCode channel,
@@ -142,7 +142,7 @@ extension AIChatViewModel {
                 provider: LLMProviderFactory.makeCopilotProvider(instance: instance, model: entry.model))
         case .unsupported:
             logger.error("\(instance.providerType) has no agent provider; returning placeholder")
-            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model))
+            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)))
         }
     }
 
@@ -176,17 +176,18 @@ extension AIChatViewModel {
                 guard let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) else {
                     throw LLMProviderError.noCredentials
                 }
-                return AnthropicProvider(apiKey: key, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)
+                return AnthropicProvider(apiKey: key, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId))
             case .oauth:
                 if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
-                    return AnthropicProvider(manualToken: manualToken, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua)
+                    return AnthropicProvider(manualToken: manualToken, model: entry.model, basePath: customBase, appendV1Suffix: appendV1, customUserAgent: ua, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId))
                 }
                 let iid = instance.id
                 return AnthropicProvider(
                     oauthTokenProvider: { try await ClaudeOAuthManager.shared.validAccessToken(instanceId: iid) },
                     model: entry.model,
                     basePath: customBase,
-                    appendV1Suffix: appendV1
+                    appendV1Suffix: appendV1,
+                    networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)
                 )
             }
         case .gemini:
@@ -195,16 +196,17 @@ extension AIChatViewModel {
                 guard let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) else {
                     throw LLMProviderError.noCredentials
                 }
-                return GeminiProvider(apiKey: key, model: entry.model, customBasePath: customBase)
+                return GeminiProvider(apiKey: key, model: entry.model, customBasePath: customBase, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId))
             case .oauth:
                 if let manualToken = ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") {
-                    return GeminiProvider(apiKey: manualToken, model: entry.model, customBasePath: customBase)
+                    return GeminiProvider(apiKey: manualToken, model: entry.model, customBasePath: customBase, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId))
                 }
                 let iid = instance.id
                 let provider = GeminiProvider(
                     oauthTokenProvider: { try await GeminiOAuthManager.shared.validAccessToken(instanceId: iid) },
                     model: entry.model,
-                    customBasePath: customBase
+                    customBasePath: customBase,
+                    networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)
                 )
                 provider.gcpProjectID = GeminiOAuthManager.shared.gcpProjectID(instanceId: iid)
                 return provider
@@ -239,7 +241,8 @@ extension AIChatViewModel {
             let iid = instance.id
             let provider = AntigravityProvider(
                 oauthTokenProvider: { try await AntigravityOAuthManager.shared.validAccessToken(instanceId: iid) },
-                model: entry.model
+                model: entry.model,
+                networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)
             )
             provider.projectID = AntigravityOAuthManager.shared.projectID(instanceId: iid)
             if let baseURL = AntigravityOAuthManager.shared.resolvedBaseURL(instanceId: iid) {

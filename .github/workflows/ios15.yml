@@ -16,6 +16,8 @@ on:
       - 'toolchain-build/scripts/verify-toolchain-manifest.py'
       - 'deps/build_rclone_ios.sh'
       - 'deps/build_ish.sh'
+      - 'deps/aot/**'
+      - 'deps/build_aot.sh'
       - 'deps/ish-patches/**'
       - 'deps/prepare_alpine_rootfs.sh'
       - '.github/workflows/ios15.yml'
@@ -27,6 +29,7 @@ on:
         default: false
       ish_commit:
         description: 'Exact 40-character OpenMinis/ish-arm64 commit required for a full build'
+        default: '8a61cd5d3a6e226d6a56cfd556123b8658225f69'
         type: string
         required: false
       experimental_runtime_jit:
@@ -75,6 +78,7 @@ jobs:
           plutil -lint src/ios/Minis.xcodeproj/project.pbxproj
           python3 scripts/ios15/check-workbuddy.py 2>&1 | tee ci-logs/workbuddy-source-contract.txt
           python3 scripts/ios15/check-workbuddy-checkin-ui.py 2>&1 | tee ci-logs/workbuddy-checkin-ui.txt
+          python3 scripts/ios15/check-markdown-tables.py --require-swift 2>&1 | tee ci-logs/markdown-tables.txt
           python3 scripts/ios15/check-workbuddy-swift.py --require-swift 2>&1 | tee ci-logs/workbuddy-swift-fixtures.txt
           python3 scripts/ios15/check-protocol-lifetime.py --require-swift --thread-sanitizer --require-tracked 2>&1 | tee ci-logs/protocol-lifetime.txt
           python3 scripts/ios15/check-ish-getcpu.py 2>&1 | tee ci-logs/ish-getcpu-contract.txt
@@ -146,8 +150,8 @@ jobs:
     # Allow the unchanged checks, dependency build and packaging to finish.
     timeout-minutes: 180
     env:
-      # Match #418, deps/build_ish.sh, the getcpu overlay, and the AOJIT image lock.
-      ISH_COMMIT: ${{ github.event_name == 'push' && '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f' || inputs.ish_commit }}
+      # Exact OpenMinis 1.16 iSH pin; run28 supplies matching AOJIT images for code version 10.
+      ISH_COMMIT: ${{ github.event_name == 'push' && '8a61cd5d3a6e226d6a56cfd556123b8658225f69' || inputs.ish_commit }}
       AOJIT_OFF: ${{ github.event_name == 'workflow_dispatch' && inputs.aojit_off || false }}
       MINIS_EXPERIMENTAL_RUNTIME_JIT: ${{ github.event_name == 'workflow_dispatch' && inputs.experimental_runtime_jit && '1' || '0' }}
       IOS_DEPLOYMENT_TARGET: '15.0'
@@ -155,16 +159,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch and verify locked AOJIT selected-source recovery
+      - name: Fetch and verify pinned AOJIT run28 sources
         if: ${{ env.AOJIT_OFF != 'true' && env.AOJIT_OFF != '1' }}
         shell: bash
+        env:
+          AOJIT_ARTIFACT_TOKEN: ${{ secrets.AOJIT_ARTIFACT_TOKEN }}
         run: |
           set -euo pipefail
-          # Explicit recovery format: original lock and importer remain unchanged.
-          zip="$RUNNER_TEMP/aojit-run16-selected25-recovery-20261212.zip"
+          python3 -B scripts/ios15/check-aojit-116-compat.py
+          zip="$RUNNER_TEMP/aojit-images-ish-8a61cd5-run28.zip"
           trap 'rm -f "$zip"' EXIT
-          python3 scripts/ios15/fetch-aojit-recorder.py --recovery --output "$zip"
-          PYTHONDONTWRITEBYTECODE=1 python3 deps/aot/tools/import_recovery.py "$zip"
+          python3 -B scripts/ios15/fetch-aojit-recorder.py --output "$zip"
+          unset AOJIT_ARTIFACT_TOKEN
+          python3 -B deps/aot/tools/import_recorder.py "$zip"
+          python3 -B deps/aot/tools/verify_inputs.py deps
       - name: Select Xcode for full app diagnostics
         shell: bash
         run: |

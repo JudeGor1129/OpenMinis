@@ -35,7 +35,7 @@ def main(output):
         meta = json.load(response)
     source = meta.get('workflow_run') or {}
     if (meta.get('id') != artifact or meta.get('expired') is not False
-            or meta.get('name') != 'aojit-images-1.15-run16'
+            or meta.get('name') != 'aojit-images-ish-8a61cd5-run28'
             or meta.get('size_in_bytes') != size or meta.get('digest') != 'sha256:' + sha
             or source.get('id') != bundle['run_id'] or source.get('head_sha') != bundle['commit']):
         raise ValueError('recorder artifact metadata mismatches the lock or artifact expired')

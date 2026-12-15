@@ -163,6 +163,12 @@ final class XAIOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenRouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenRouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: XAITokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "xAI: no OAuth token found for instance \(instanceId)")
         }
@@ -228,7 +234,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
 
     private func fetchDiscovery() async throws -> Discovery {
         let url = URL(string: discoveryURL)!
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await NetworkSessionFactory.plain().data(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(status) else {
             throw LLMError.providerError(message: "xAI discovery failed: HTTP \(status)")
@@ -332,7 +338,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(endpoint)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
         logger.info("\(context) Response status: \(statusCode)")

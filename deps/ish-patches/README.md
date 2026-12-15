@@ -1,44 +1,50 @@
-# iSH ARM64 getcpu overlay (Minis #418 baseline)
+# iSH runtime/procfs overlay — 8a61cd5
 
-This overlay preserves iSH commit `0fd17a135e78b7a0cf08a4f5831217bbb76ed22f`, the existing AOJIT ABI/images, app UI, rootfs, JDK and all other syscall implementations. It updates only `kernel/resource.c`, `kernel/resource.h` and ARM64 syscall table entry 168 during dependency compilation.
+## Source and ABI boundary
 
-## Contract
+- Required upstream: `8a61cd5d3a6e226d6a56cfd556123b8658225f69` (`OpenMinis/ish-arm64`).
+- `JIT_CODE_VERSION` remains upstream **10**. Old version-8 images / ABI `1f3bb5a0` are not compatible and must not be relabelled.
+- This overlay does not change `struct cpu_state`, TLB, `jit_block`, gadgets, emitter encoding or the ABI hash algorithm. New procfs task fields append **after** upstream `netfs_call`; upstream `exit_started` and all existing offsets remain intact.
+- AOJIT recording, image lock and workflow pin integration are separate release gates. Old-image lock failures must remain visible until genuine new images are recorded and verified.
 
-- Reports stable **virtual CPU 0 / NUMA node 0**. This is an emulated execution location, not the current Darwin hardware CPU. Existing processor count and affinity behavior is unchanged; no new affinity or NUMA capabilities are claimed.
-- CPU and node outputs are independently optional, each writing exactly one guest 32-bit unsigned integer. Both writes are attempted; any failed output returns guest `-EFAULT`.
-- NULL outputs succeed. The obsolete cache argument is ignored, even when invalid.
-- Each output rejects address-range wrap before calling the pinned `user_write` helper. The existing helper's wrapping end-address addition otherwise permits a false success near `UINT64_MAX`.
-- No `LD_PRELOAD`, JVM binary patch, fake version check, environment override, new iOS privilege or rootfs reset is used.
+## Runtime JIT
 
-## Fail-closed provenance
+The emitter is compile-time opt-in. Normal builds retain `jit=true` and `jit_emit=false`; launch request and permission default to zero. The existing App-side read-only OS permission gate and the C configure/freeze gate must both permit mapping. Missing request, denied permission, build-disabled and environment-disabled cases never call the executable-region mapper. AOJIT/gadget fallback, launch-only configuration, side-effect-free status and generation/reserved-byte counters are retained.
 
-`apply-getcpu.py` requires the exact Git HEAD and the original whole-file SHA-256 of all three source files. It accepts only original bytes or the exact derived overlay bytes, rejects other tracked or staged changes, validates all targets before writing, writes atomically per file, and reads every result back. Partial application is recoverable; repeated builds verify rather than duplicate the insertion. `--check` never modifies files.
+The v10 initializer keeps upstream PIC helper-stub creation. The bounded CAS allocator prevents arithmetic wrap and capacity-counter overflow, and preserves upstream `region_full` reporting. Four exact JIT rewrites only: support include, allocator, pre-map gate, status publication. A reverse-reconstruction test proves the rest of `jit.c` is byte-for-byte upstream.
 
-The build script invokes application and verification before Meson. The workflow push source pin, build-script pin, overlay pin and AOJIT image lock must agree. A different manual-dispatch pin is intentionally rejected, not silently accepted.
+## Native support reconciliation and privacy
 
-## Tests and remaining acceptance
+Upstream already has one `sys_getcpu` and syscall 168. The overlay hardens that existing body: optional independent 32-bit CPU/node writes, stable virtual CPU/node zero, ignored obsolete cache pointer, wrap rejection and `-EFAULT`. The declaration and syscall table are locked **identity** recipes: verified, never inserted or duplicated.
 
-Run `python3 scripts/ios15/check-ish-getcpu.py` from the repository. Tests compile the production handler with Clang `-Wall -Wextra -Werror` and UBSan trap instrumentation, including 34 ABI/boundary cases and the real helper's wrap behavior; they also exercise provenance rejection and recovery in temporary Git fixtures. UBSan is not disabled when a shared runtime is missing.
+Upstream procfs task-exit protections and `/proc/fs/netfs` support are retained. Its PID status/environment identity additions are still needed:
 
-Local Linux AArch64 compilation of the real patched `resource.c` and ARM64 syscall table is useful but is **not** an iOS app build or a running iSH-kernel test. Before claiming Ghidra works, build the full iOS15 app, install it only with user authorization, then verify real syscall 168 (including error paths), libc `sched_getcpu()`, JDK25 `java -version` / `javac`, and a real Ghidra headless import/analysis. Check both AOJIT-on and gadget-only paths, and retain the #418 UI regression checks. A running old Minis process cannot gain this host-kernel change from copying files into its rootfs.
+- `/proc/self` resolves TGID, and dynamic procfs paths bypass shared normalization cache including aliases, relative paths, symlinks and bind mounts.
+- Nonzero monotonic `USER_HZ=100` birth values distinguish reused PIDs; open entries bind to a generation; clone publication checks that same generation.
+- `status` reports target credentials/thread count. `environ` revalidates generation, dumpability, credentials and memory on every read, returns only a successful guest exec's bounded initial environment, and rejects native-offload inherited environments.
+- Set-id exec/credential changes revoke dumpability; failed/no-op setters preserve admission semantics. No consumer ownership checks are weakened.
 
-Primary source references: the exact pinned iSH repository and Linux v6.12 `kernel/sys.c` `getcpu` implementation (optional unsigned outputs, independent writes, ignored third argument). CPU identity policy is specific to iSH's emulated host environment.
+## Provenance and application
 
-## Pinned procfs identity overlay
+All 19 upstream target files have exact whole-file SHA-256 locks. Two support files must match exact shipped bytes. Only original or exactly derived bytes are accepted. Wrong HEAD, staged changes, unrelated tracked changes, ambiguous anchors, target/ancestor symlinks, changed source/support bytes and missing assets in `--check` fail closed. Every target is validated before any write; atomic per-file replacement and read-back permit interrupted-application recovery.
 
-The dependency build now uses `apply-procfs.py --stage getcpu`, `--stage procfs`, then `--check`, against the same pinned repository and AOJIT image lock. The combined wrapper derives the unchanged getcpu bytes and validates *all* target bases and working-tree bytes before applying a stage. The standalone getcpu wrapper retains its original dirty-tree policy. Neither wrapper installs an app, modifies a live rootfs, or fabricates process identity for a consumer.
-
-- `/proc/self` follows the calling task's TGID. Paths that traverse procfs bypass the shared path cache, including aliases, relative/symlink traversals and bind mounts; normal paths still cache.
-- `/proc/PID/stat` uses a nonzero monotonic `USER_HZ=100` birth value, unchanged by exec and distinguished across reuse of that PID. Open entries keep their original PID generation. Successful clone publication is verified under the PID lock before returning to the parent; it cannot mark a replacement process ready.
-- `status` shows the target's credentials and thread count. `environ` reads the successful guest exec's real initial environment; each read rechecks target generation, dumpability, credentials and memory. Native offloads do not expose an inherited guest environment as their own. No application check is weakened.
-
-From a separate, clean checkout of the exact iSH pin, apply the three dependency-build stages in order, then run from Minis:
+Production CLI requires a real Git checkout at the exact pin, not a fabricated archive HEAD. `--preflight` and `--check` never write. Build flow runs composed preflight, getcpu/procfs stages when needed, composed apply and composed check before Meson. Standalone wrappers intentionally reject another overlay's unrelated tracked changes.
 
 ```sh
+python3 deps/ish-patches/apply-runtime-jit.py /path/to/exact/ish --preflight
+python3 deps/ish-patches/apply-runtime-jit.py /path/to/exact/ish
+python3 deps/ish-patches/apply-runtime-jit.py /path/to/exact/ish --check
+python3 scripts/ios15/check-runtime-jit-core.py --ish-source /path/to/exact/ish
+python3 scripts/ios15/check-runtime-jit-build.py
+python3 scripts/ios15/check-runtime-jit-app.py --ish-source /path/to/exact/ish
 python3 scripts/ios15/check-ish-getcpu.py
-python3 scripts/ios15/check-ish-procfs.py --ish-source /path/to/applied/ish
+python3 scripts/ios15/check-ish-procfs.py --ish-source /path/to/exact/ish
 ```
 
-The host suite needs Clang and SQLite development headers; add `--source-include /path/to/sqlite/include` if SQLite headers aren't on the default include path. It compiles pinned ARM64-guest translation units on the host, compares AOJIT offsets, compiles the actual procfs handlers with bounded fixture data and tests the original path-cache counterexample. This is not an iOS build or live kernel test.
+`deps/build_ish.sh` pins this source and isolates Meson directories by pin, overlay revision (`runtime-procfs-v2-code10`), SDK and emitter mode. Published library identities contain the pin/revision/code version. A changed or absent source marker quarantines both SDKs' iSH archives, without deleting unrelated libraries, even when emitter mode is unchanged.
 
-Only after installing and launching a build that includes the patched iSH, with the device owner's authorization, run `python3 scripts/ios15/check-ish-procfs.py --runtime` **inside that guest** with Clang and genuine procps available. This verifies the isolated synthetic child and repeated real `ps` scans without printing environment bytes. Then check REA's original process ownership/run-token checks and Ghidra `doctor` end to end. A JVM or headless smoke alone is not REA connectivity; a prior running app cannot gain the kernel fix through an Alpine update.
+## Validation scope
+
+Tests execute real Python patchers and real Bash functions (compiler/build commands mocked), compile C gate/allocator/permission fixtures with GCC/Clang, and compile actual patched procfs translation units on the host. Exact upstream tests cover 21 drift targets and unchanged task/mm/generated CPU offsets. App preservation permits only explicitly hashed reviewed overlay changes; all other inherited test/privilege comparisons remain active.
+
+These checks are not an iOS app build, real executable mapping, runtime-JIT execution, live procfs acceptance, REA/Ghidra end-to-end validation or successful AOJIT rerecording. After authorized installation of a new build, `check-ish-procfs.py --runtime` can probe the actual new guest; an already-running old App cannot acquire kernel changes through rootfs file copies.

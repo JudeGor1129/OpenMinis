@@ -79,6 +79,8 @@ import Combine
     var body: some View { NavigationView { content } }
 }
 '''
+stubs += (ROOT/'scripts/ios15/fixtures/NetworkRoutingDependencies.swift').read_text()
+
 # The real XCTest runner auto-discovers every test, including presenter tests.
 methods = re.findall(r'^\s+func (test\w+)\(', (IOS/'MinisTests/WorkBuddyTests.swift').read_text(), re.M)
 core = [str(IOS/'Providers/WorkBuddy'/(x+'.swift')) for x in

@@ -147,6 +147,12 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
+        try await NetworkSessionFactory.withProvider(instanceId) {
+            try await validAccessTokenRouted(instanceId: instanceId)
+        }
+    }
+
+    private func validAccessTokenRouted(instanceId: String) async throws -> String {
         guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) else {
             throw LLMError.invalidAPIKey(detail: "Gemini: no OAuth token found for instance \(instanceId)")
         }
@@ -202,6 +208,12 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
 
     /// Discover GCP project if authenticated but missing project ID.
     func discoverProjectIfNeeded(instanceId: String) async {
+        await NetworkSessionFactory.withProvider(instanceId) {
+            await discoverProjectIfNeededRouted(instanceId: instanceId)
+        }
+    }
+
+    private func discoverProjectIfNeededRouted(instanceId: String) async {
         guard gcpProjectID(instanceId: instanceId) == nil else { return }
         guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) else { return }
         logger.info("Auto-discovering GCP project (instance: \(instanceId))...")
@@ -308,7 +320,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
 
         logger.info("\(context) POST \(self.tokenURL)")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
@@ -355,7 +367,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         var request = URLRequest(url: URL(string: userInfoURL)!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await NetworkSessionFactory.plain().data(for: request)
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         return json?["email"] as? String
     }
@@ -399,7 +411,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? ""
@@ -447,7 +459,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: onboardBody)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 
@@ -498,7 +510,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(cliUserAgent, forHTTPHeaderField: "User-Agent")
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
             let http = response as? HTTPURLResponse
             guard (200..<300).contains(http?.statusCode ?? -1) else { continue }
 
@@ -534,7 +546,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         var request = URLRequest(url: URL(string: urlString)!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSessionFactory.plain().data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
 

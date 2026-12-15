@@ -293,10 +293,14 @@ enum WorkBuddyGlobalAPI {
                       beforeSend: (() throws -> Void)? = nil) async throws -> Reply {
         let request = try makeRequest(route, accessToken: accessToken,
                                       refreshToken: refreshToken, extraHeaders: extraHeaders)
+        let config = session.configuration
+        let routedSession: URLSession? = NetworkSessionFactory.apply(config, tag: NetworkSessionFactory.ambientTag) == nil
+            ? nil : URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        defer { routedSession?.finishTasksAndInvalidate() }
         try Task.checkCancellation()
         try beforeSend?()
         do {
-            let (body, response) = try await session.data(for: request)
+            let (body, response) = try await (routedSession ?? session).data(for: request)
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw WorkBuddyGlobalError.invalidResponse }
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
@@ -672,6 +676,12 @@ final class WorkBuddyGlobalOAuthManager: ObservableObject {
     }
 
     func authorizedHeaders(for binding: Binding) async throws -> [String: String] {
+        try await NetworkSessionFactory.withProvider(binding.instanceID) {
+            try await authorizedHeadersRouted(for: binding)
+        }
+    }
+
+    func authorizedHeadersRouted(for binding: Binding) async throws -> [String: String] {
         try Task.checkCancellation()
         guard isCurrent(binding), let current = stored(binding.instanceID) else { throw WorkBuddyGlobalError.signInRequired }
         let expiring = current.grant.expiresAt.map { $0.timeIntervalSinceNow < 120 } ?? false

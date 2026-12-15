@@ -82,6 +82,10 @@ enum BackupCategory: String, Codable, CaseIterable, Sendable {
 /// `manifest.json` — ALWAYS plaintext, even in an encrypted package (§2.1), so
 /// the user can see what a package holds before being asked for a passphrase.
 struct BackupManifest: Codable {
+    /// Ordinary restore must reject a Handoff even when selected manually in
+    /// Settings. Only the authenticated, explicit Handoff receiver opts in.
+    static let handoffDecodingKey = CodingUserInfoKey(rawValue: "minis.handoff.explicit-decoder")!
+
     var format: String = BackupFormat.current
     var createdAt: Date
     /// Data cut-off for this package (review S7 / snapshot task): nothing
@@ -103,6 +107,8 @@ struct BackupManifest: Codable {
     /// the passphrase is known (§5.3).
     var integrity: [String: String]
     var manifestMac: String?
+    /// Handoff-specific scope metadata; absent from ordinary backups.
+    var handoff: HandoffManifestBlock?
 
     /// [review S2] snake_case on the wire, matching the design doc's §2.1
     /// contract — that document is what the Android implementation will be
@@ -123,6 +129,7 @@ struct BackupManifest: Codable {
         case encryption
         case integrity
         case manifestMac = "manifest_mac"
+        case handoff
     }
 
     /// [review S1] Hand-written so the tolerance §2.2 rule 2 promises is real.
@@ -147,12 +154,17 @@ struct BackupManifest: Codable {
         encryption = try c.decodeIfPresent(Encryption.self, forKey: .encryption)
         integrity = try c.decodeIfPresent([String: String].self, forKey: .integrity) ?? [:]
         manifestMac = try c.decodeIfPresent(String.self, forKey: .manifestMac)
+        if c.contains(.handoff), decoder.userInfo[Self.handoffDecodingKey] as? Bool != true {
+            throw DecodingError.dataCorruptedError(forKey: .handoff, in: c,
+                debugDescription: "Open this package using Secure Handoff, not whole-backup restore.")
+        }
+        handoff = try c.decodeIfPresent(HandoffManifestBlock.self, forKey: .handoff)
     }
 
     init(createdAt: Date, app: AppInfo, deviceName: String, backupId: String,
          categories: [String: CategoryStat], limits: Limits,
          encryption: Encryption?, integrity: [String: String], manifestMac: String?,
-         snapshotAt: Date? = nil) {
+         snapshotAt: Date? = nil, handoff: HandoffManifestBlock? = nil) {
         self.createdAt = createdAt
         self.snapshotAt = snapshotAt
         self.app = app
@@ -163,6 +175,7 @@ struct BackupManifest: Codable {
         self.encryption = encryption
         self.integrity = integrity
         self.manifestMac = manifestMac
+        self.handoff = handoff
     }
 
     struct AppInfo: Codable {
@@ -277,15 +290,21 @@ struct BackupManifest: Codable {
             var p: Int?
             var iterations: Int?
             var salt: String
+            /// Handoff ECIES fields. Ordinary backup KDFs leave these absent.
+            var eph: String?
+            var rcpt: String?
+            var wrapped: String?
 
             enum CodingKeys: String, CodingKey {
-                case alg, t, p, iterations, salt
+                case alg, t, p, iterations, salt, eph, rcpt, wrapped
                 case mKib = "m_kib"
             }
 
-            init(alg: String, mKib: Int?, t: Int?, p: Int?, iterations: Int?, salt: String) {
+            init(alg: String, mKib: Int?, t: Int?, p: Int?, iterations: Int?, salt: String,
+                 eph: String? = nil, rcpt: String? = nil, wrapped: String? = nil) {
                 self.alg = alg; self.mKib = mKib; self.t = t
                 self.p = p; self.iterations = iterations; self.salt = salt
+                self.eph = eph; self.rcpt = rcpt; self.wrapped = wrapped
             }
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -298,6 +317,9 @@ struct BackupManifest: Codable {
                 t = try c.decodeIfPresent(Int.self, forKey: .t)
                 p = try c.decodeIfPresent(Int.self, forKey: .p)
                 iterations = try c.decodeIfPresent(Int.self, forKey: .iterations)
+                eph = try c.decodeIfPresent(String.self, forKey: .eph)
+                rcpt = try c.decodeIfPresent(String.self, forKey: .rcpt)
+                wrapped = try c.decodeIfPresent(String.self, forKey: .wrapped)
             }
         }
     }

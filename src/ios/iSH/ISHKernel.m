@@ -2552,3 +2552,306 @@ void ish_cpu_top_start(void) {
 }
 
 @end
+
+// MARK: - [T-netfs-host-call] Network mounts
+
+
+#include "ish/fs/netfs.h"
+#import "librclone.h"
+
+// Thin adapters from iSH's netfs host-callback table to the Go netfs
+// exports. Both sides speak positive Linux errnos; nothing to translate.
+
+static int netfs_host_attach(const char *source, const char *options, uint64_t *out_handle) {
+    return MinisNetfsAttach((char *)source, (char *)options, out_handle);
+}
+
+static void netfs_host_detach(uint64_t handle) {
+    MinisNetfsDetach(handle);
+}
+
+static int netfs_host_stat(uint64_t handle, const char *path, uint64_t call, uint64_t budget_key,
+                           struct netfs_host_attr *out) {
+    uint64_t size = 0;
+    int64_t sec = 0;
+    int32_t nsec = 0, is_dir = 0;
+    int err = MinisNetfsStat(handle, (char *)path, call, budget_key, &size, &sec, &nsec, &is_dir);
+    if (err != 0)
+        return err;
+    out->size = size;
+    out->mtime_sec = sec;
+    out->mtime_nsec = nsec;
+    out->is_dir = is_dir != 0;
+    return 0;
+}
+
+static int netfs_host_readdir(uint64_t handle, const char *path, uint64_t call, uint64_t budget_key,
+                              struct netfs_host_dirent **out, size_t *out_count) {
+    minis_netfs_dirent *items = NULL;
+    size_t count = 0;
+    int err = MinisNetfsReadDir(handle, (char *)path, call, budget_key, &items, &count);
+    if (err != 0)
+        return err;
+    struct netfs_host_dirent *entries = calloc(count ? count : 1, sizeof(*entries));
+    if (entries == NULL) {
+        MinisNetfsFreeDirents(items);
+        return 12; // Linux ENOMEM (Darwin errno numbering is not the ABI).
+    }
+    for (size_t i = 0; i < count; i++) {
+        strlcpy(entries[i].name, items[i].name, sizeof(entries[i].name));
+        entries[i].attr.size = items[i].size;
+        entries[i].attr.mtime_sec = items[i].mtime_sec;
+        entries[i].attr.mtime_nsec = items[i].mtime_nsec;
+        entries[i].attr.is_dir = items[i].is_dir != 0;
+    }
+    MinisNetfsFreeDirents(items);
+    *out = entries;
+    *out_count = count;
+    return 0;
+}
+
+static void netfs_host_free_dirents(struct netfs_host_dirent *entries) {
+    free(entries);
+}
+
+static int netfs_host_read(uint64_t handle, const char *path, uint64_t offset, void *buf, size_t len,
+                           uint64_t call, uint64_t budget_key, size_t *out_n) {
+    return MinisNetfsRead(handle, (char *)path, offset, buf, len, call, budget_key, out_n);
+}
+
+static void netfs_host_cancel(uint64_t call) {
+    MinisNetfsCancel(call);
+}
+
+static int netfs_host_status(uint64_t handle, char *buf, size_t size) {
+    return MinisNetfsStatus(handle, buf, size);
+}
+
+// Go → dmesg: state-change lines only.
+static void netfs_host_log(const char *line) {
+    netfs_log_transition(line);
+    NSLog(@"[Netfs] %s", line);
+}
+
+static void netfs_install_host_callbacks_once(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // No MinisRcloneInitialize here: netfs builds its backends with
+        // RegInfo.NewFs and needs no rclone config, and RcloneBridge owns
+        // that one-time initialisation for the backup feature.
+        MinisNetfsSetLogger(netfs_host_log);
+        static const struct netfs_host_ops ops = {
+            .abi = NETFS_HOST_ABI,
+            .size = sizeof(struct netfs_host_ops),
+            .attach = netfs_host_attach,
+            .detach = netfs_host_detach,
+            .stat = netfs_host_stat,
+            .readdir = netfs_host_readdir,
+            .free_dirents = netfs_host_free_dirents,
+            .read = netfs_host_read,
+            .cancel = netfs_host_cancel,
+            .status = netfs_host_status,
+        };
+        int err = netfs_set_host_ops(&ops);
+        NSLog(@"ISHKernel: netfs host callbacks installed (err=%d)", err);
+    });
+}
+
+static BOOL minis_netfs_point_valid(NSString *point) {
+    if (![point isKindOfClass:NSString.class] || point.length == 0 ||
+        ![point isEqualToString:point.stringByStandardizingPath] ||
+        ![point.stringByDeletingLastPathComponent isEqualToString:@"/var/minis/mounts"])
+        return NO;
+    NSString *name = point.lastPathComponent;
+    if (name.length == 0 || [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        [name containsString:@"\\"])
+        return NO;
+    return [point lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < 4096;
+}
+
+@implementation ISHKernel (Netfs)
+
+- (int)netfsMountAt:(NSString *)point source:(NSString *)source mountID:(NSString *)mountID {
+    // These values cross the native mount/options parser. Never accept a path
+    // outside the dedicated single-component namespace or an injected id.
+    if (!minis_netfs_point_valid(point) || [[NSUUID alloc] initWithUUIDString:mountID] == nil ||
+        source.length == 0 || [source rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+        return -22; // Linux EINVAL
+    if (!self.isBooted) {
+        NSLog(@"ISHKernel: netfs mount %@ failed — kernel not booted", point);
+        return -19; // Linux ENODEV: kernel not booted.
+    }
+    netfs_install_host_callbacks_once();
+    // Display-only options: the timeouts the Go side applies (design §6),
+    // in NFS units (timeo is tenths of a second). No credentials here.
+    NSString *options = [NSString stringWithFormat:@"id=%@,soft,timeo=80,retrans=0,actimeo=30", mountID];
+    int err = netfs_mount(point.fileSystemRepresentation, source.UTF8String, options.UTF8String);
+    NSLog(@"ISHKernel: netfs mount %@ (%@) -> %d", point, source, err);
+    return err;
+}
+
+- (int)netfsUnmountAt:(NSString *)point {
+    if (!minis_netfs_point_valid(point)) return -22; // Linux EINVAL
+    if (!self.isBooted) {
+        return -19; // Linux ENODEV: kernel not booted.
+    }
+    int err = netfs_umount(point.fileSystemRepresentation);
+    NSLog(@"ISHKernel: netfs umount %@ -> %d", point, err);
+    return err;
+}
+
+@end
+
+// MARK: - [FEAT-261020-07] Transparent TCP forwarding (deps/ish fs/xnet.h)
+
+#include "ish/fs/xnet.h"
+
+
+// Copies an NSArray of strings into a C array that lives as long as `keep`;
+// ish_xnet_set_routes copies the strings before it returns.
+static const char **xnet_c_strings(NSArray<NSString *> *list, NSMutableArray *keep) {
+    if (list.count == 0)
+        return NULL;
+    const char **out = calloc(list.count, sizeof(char *));
+    if (out == NULL)
+        return NULL;
+    for (NSUInteger i = 0; i < list.count; i++) {
+        NSData *d = [list[i] dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableData *z = [d mutableCopy];
+        [z appendBytes:"" length:1];
+        [keep addObject:z];
+        out[i] = z.bytes;
+    }
+    return out;
+}
+
+@implementation ISHKernel (TransparentNet)
+
++ (int)xnetConfigureEntryPort:(uint16_t)port
+                     username:(NSString *)username
+                     password:(NSString *)password
+                 appendConnID:(BOOL)appendConnID {
+    return ish_xnet_configure(port, username.UTF8String, password.UTF8String, appendConnID);
+}
+
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed {
+    NSMutableArray *keep = [NSMutableArray array];
+    const char **h = xnet_c_strings(hook, keep);
+    const char **e = xnet_c_strings(exempt, keep);
+    const char **s = xnet_c_strings(selfAddrs, keep);
+    if ((hook.count && !h) || (exempt.count && !e) || (selfAddrs.count && !s)) {
+        free(h); free(e); free(s);
+        return -12; // Linux ENOMEM; never publish an incomplete snapshot.
+    }
+    // Legacy TCP-only API: no UDP prefixes or resolver interception.
+    int err = ish_xnet_set_routes(generation, h, hook.count, e, exempt.count, false,
+                                  s, selfAddrs.count, failClosed);
+    free(h);
+    free(e);
+    free(s);
+    return err;
+}
+
++ (int)xnetSetRoutesGeneration:(uint64_t)generation
+                          hook:(NSArray<NSString *> *)hook
+                        exempt:(NSArray<NSString *> *)exempt
+                       udpHook:(NSArray<NSString *> *)udpHook
+                     resolvers:(NSArray<NSString *> *)resolvers
+                  dnsIntercept:(BOOL)dnsIntercept
+                     selfAddrs:(NSArray<NSString *> *)selfAddrs
+                    failClosed:(BOOL)failClosed {
+    NSMutableArray *keep = [NSMutableArray array];
+    struct ish_xnet_routes r = {
+        .generation = generation,
+        .hook = xnet_c_strings(hook, keep), .hook_count = hook.count,
+        .exempt = xnet_c_strings(exempt, keep), .exempt_count = exempt.count,
+        .udp_hook = xnet_c_strings(udpHook, keep), .udp_hook_count = udpHook.count,
+        .resolvers = xnet_c_strings(resolvers, keep), .resolver_count = resolvers.count,
+        .self_addrs = xnet_c_strings(selfAddrs, keep), .self_count = selfAddrs.count,
+        .dns_intercept = dnsIntercept,
+        .fail_closed = failClosed,
+    };
+    BOOL allocationFailed = (hook.count && !r.hook) || (exempt.count && !r.exempt)
+        || (udpHook.count && !r.udp_hook) || (resolvers.count && !r.resolvers)
+        || (selfAddrs.count && !r.self_addrs);
+    int err = allocationFailed ? -12 /* Linux ENOMEM */ : ish_xnet_set_routes2(&r);
+    free((void *) r.hook);
+    free((void *) r.exempt);
+    free((void *) r.udp_hook);
+    free((void *) r.resolvers);
+    free((void *) r.self_addrs);
+    return err;
+}
+
++ (NSArray<NSString *> *)xnetGuestResolvers {
+    NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *path = [library stringByAppendingPathComponent:@"MinisChat/dns/resolv.conf"];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSArray<NSString *> *f = [[[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                                  componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                                  filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *part, NSDictionary *bindings) {
+                                      return part.length > 0;
+                                  }]];
+        if (f.count < 2 || ![f[0] isEqualToString:@"nameserver"])
+            continue;
+        NSString *addr = [f[1] componentsSeparatedByString:@"%"].firstObject;
+        if (addr.length > 0 && ![out containsObject:addr])
+            [out addObject:addr];
+    }
+    return out;
+}
+
++ (void)xnetSetEnabled:(BOOL)enabled {
+    ish_xnet_set_enabled(enabled);
+}
+
++ (BOOL)xnetEnabled {
+    return ish_xnet_enabled();
+}
+
++ (NSDictionary<NSString *, NSNumber *> *)xnetStats {
+    struct ish_xnet_stats st;
+    memset(&st, 0, sizeof(st));
+    ish_xnet_stats(&st);
+    return @{
+        @"enabled": @(st.enabled), @"configured": @(st.configured), @"supported": @(st.supported),
+        @"generation": @(st.generation), @"hook_prefixes": @(st.hook_prefixes),
+        @"exempt_prefixes": @(st.exempt_prefixes),
+        @"hooked": @(st.hooked), @"pass_no_match": @(st.pass_no_match), @"pass_exempt": @(st.pass_exempt),
+        @"pass_local": @(st.pass_local), @"pass_bound": @(st.pass_bound),
+        @"pass_entry_down": @(st.pass_entry_down), @"pass_unconfigured": @(st.pass_unconfigured),
+        @"refused_closed": @(st.refused_closed),
+        @"connected": @(st.connected), @"fail_refused": @(st.fail_refused),
+        @"fail_host_unreach": @(st.fail_host_unreach), @"fail_net_unreach": @(st.fail_net_unreach),
+        @"fail_timeout": @(st.fail_timeout), @"fail_denied": @(st.fail_denied),
+        @"fail_other": @(st.fail_other), @"fail_entry": @(st.fail_entry),
+        @"cancelled": @(st.cancelled), @"entry_down_events": @(st.entry_down_events),
+        @"pending": @(st.pending),
+        @"dns_intercept": @(st.dns_intercept), @"udp_hook_prefixes": @(st.udp_hook_prefixes),
+        @"resolvers": @(st.resolvers), @"pass_resolver": @(st.pass_resolver),
+        @"dns_tcp_hooked": @(st.dns_tcp_hooked), @"udp_sent": @(st.udp_sent),
+        @"udp_dns_sent": @(st.udp_dns_sent), @"udp_received": @(st.udp_received),
+        @"udp_dropped": @(st.udp_dropped), @"udp_pass_no_match": @(st.udp_pass_no_match),
+        @"udp_pass_exempt": @(st.udp_pass_exempt), @"udp_pass_local": @(st.udp_pass_local),
+        @"udp_pass_bound": @(st.udp_pass_bound), @"udp_pass_proxy_route": @(st.udp_pass_proxy_route),
+        @"udp_pass_v6only": @(st.udp_pass_v6only), @"udp_pass_entry_down": @(st.udp_pass_entry_down),
+        @"udp_refused_closed": @(st.udp_refused_closed), @"udp_too_big": @(st.udp_too_big),
+        @"udp_assoc_opened": @(st.udp_assoc_opened), @"udp_assoc_failed": @(st.udp_assoc_failed),
+        @"udp_assoc_renewed": @(st.udp_assoc_renewed), @"udp_assoc_active": @(st.udp_assoc_active),
+    };
+}
+
++ (NSString *)xnetDescribe {
+    char buf[4096];
+    ish_xnet_describe(buf, sizeof(buf));
+    return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+@end
