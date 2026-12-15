@@ -97,9 +97,22 @@ check('guard cancellable == nil else { return }' in visibility
       and 'observeModel()' in visibility and 'objectWillChange.send()' in visibility
       and 'cancellable?.cancel()' in visibility and 'cancellable = nil' in visibility,
       'legacy chat cancels its root observer and republishes on re-entry')
-check('.onAppear {\n            cached.setLegacyViewVisible(true)' in chat
-      and '.onDisappear {\n            cached.setLegacyViewVisible(false)' in chat,
-      'legacy chat observation follows the destination lifecycle')
+def check_chat_visibility(source):
+    import re
+    for event, visible in [('onAppear', 'true'), ('onDisappear', 'false')]:
+        marker = f'cached.setLegacyViewVisible({visible})'
+        handlers = [function(source[match.start():], '.' + event + ' {')
+                    for match in re.finditer(r'\.' + event + r'\s*\{', source)]
+        assert source.count(marker) == 1
+        assert sum(marker in handler for handler in handlers) == 1
+check_chat_visibility(chat)
+for marker in ('cached.setLegacyViewVisible(true)', 'cached.setLegacyViewVisible(false)'):
+    try:
+        check_chat_visibility(chat.replace(marker, '// removed visibility callback'))
+    except AssertionError:
+        continue
+    raise AssertionError('Missing lifecycle callback was accepted: ' + marker)
+check(True, 'legacy chat observation follows the destination lifecycle; both removal regressions rejected')
 for call in ('showPrivacyScreen = true','clearAllUnlocks()','noteAppBackgrounded()'):
     check(observer.index(call)<queued,'privacy precedes deferred maintenance: '+call)
 check('handleScenePhaseChange(newPhase)' in observer[queued:],'maintenance queued outside observer')

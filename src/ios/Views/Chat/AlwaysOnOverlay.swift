@@ -121,12 +121,13 @@ enum AlwaysOnDrift {
     }
 }
 
+@MainActor
 struct AlwaysOnOverlayView: View {
     let onTouch: () -> Void
 
     @ObservedObject private var controller = AlwaysOnController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var soul: SoulMetadata = SoulDiag.metadataForUI("AlwaysOnOverlay.init")
+    @State private var soul: SoulMetadata = SoulStore.cachedMetadata
     @State private var offset: CGSize = .zero
     @State private var contentSize: CGSize = .zero
 
@@ -160,7 +161,7 @@ struct AlwaysOnOverlayView: View {
         // Any touch, tap or drag, closes it at touch-down.
         .gesture(DragGesture(minimumDistance: 0).onChanged { _ in onTouch() })
         .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-            soul = SoulDiag.metadataForUI("AlwaysOnOverlay.onReceive")
+            soul = SoulStore.cachedMetadata
         }
         .statusBarHidden(true)
     }

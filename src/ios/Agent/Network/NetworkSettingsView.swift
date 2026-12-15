@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(iOS)
 import SafariServices
+import UIKit
 #else
 import AppKit
 #endif
@@ -189,7 +190,7 @@ struct NetworkSettingsView: View {
                         // Fallback only: the page could not be opened in the app.
                         if let link = login.fallbackLink {
                             Button {
-                                Pasteboard.string = link
+                                UIPasteboard.general.string = link
                             } label: {
                                 NetworkRowLabel("Copy Login Link", symbol: "doc.on.doc", color: .gray)
                             }
@@ -480,6 +481,15 @@ private extension NetworkScope {
     }
 }
 
+private struct NetworkIcon: View {
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: symbol).foregroundColor(color)
+    }
+}
+
 private struct NetworkRowLabel: View {
     let title: LocalizedStringKey
     let symbol: String
@@ -550,7 +560,7 @@ private struct AddProviderRoutesView: View {
                             if selected.contains(instance.id) {
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(Color.accentColor)
-                                    .fontWeight(.semibold)
+                                    .font(.system(size: 15, weight: .semibold))
                             }
                         }
                         .contentShape(Rectangle())
@@ -604,6 +614,7 @@ private struct ProxyEditorView: View {
     @ObservedObject private var alerts = NetworkAlertCenter.shared
     @State var proxy: ProxyServer
     @State private var password = ""
+    @State private var passwordLoadError: String?
     @State private var portText = ""
     @State private var bypassText = ""
     @State private var testing = false
@@ -662,6 +673,9 @@ private struct ProxyEditorView: View {
                     // (CredentialFieldAutoFillGuardTests): a Username field
                     // above a SecureField reads to iOS as a login to save.
                     .textContentType(.oneTimeCode)
+                if let passwordLoadError {
+                    Text(passwordLoadError).font(.footnote).foregroundColor(.red)
+                }
             }
             Section {
                 MinisMultilineInput(title: "example.com, *.lan, 10.0.0.0/8", text: $bypassText, minimumLines: 1, maximumLines: 4)
@@ -693,8 +707,7 @@ private struct ProxyEditorView: View {
             if !isNew {
                 Section {
                     Button("Delete Proxy", role: .destructive) {
-                        hub.deleteProxy(proxy.id)
-                        dismiss()
+                        if hub.deleteProxy(proxy.id) { dismiss() }
                     }
                 }
             }
@@ -706,13 +719,21 @@ private struct ProxyEditorView: View {
                 Button("Cancel") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { save() }.disabled(!valid)
+                Button("Save") { save() }.disabled(!valid || passwordLoadError != nil)
             }
         }
         .onAppear {
             portText = String(proxy.port)
             bypassText = proxy.bypass.joined(separator: ", ")
-            password = isNew ? "" : NetworkKeychain.password(for: proxy.id)
+            if !isNew {
+                do {
+                    password = try NetworkKeychain.password(for: proxy.id) ?? ""
+                    passwordLoadError = nil
+                } catch {
+                    password = ""
+                    passwordLoadError = error.localizedDescription
+                }
+            }
         }
         .onChange(of: proxy.kind) { kind in
             // Suggest the usual port when the user has not typed one.
@@ -735,8 +756,7 @@ private struct ProxyEditorView: View {
     }
 
     private func save() {
-        hub.saveProxy(edited(), password: password)
-        dismiss()
+        if hub.saveProxy(edited(), password: password) { dismiss() }
     }
 
     private func runTest() {
@@ -1194,7 +1214,7 @@ struct NetworkDiagnoseView: View {
                     .disabled(running)
                     Button {
                         if let report {
-                            Pasteboard.string = report.text
+                            UIPasteboard.general.string = report.text
                             copied = true
                         }
                     } label: { Label(copied ? "Copied" : "Copy Report", systemImage: "doc.on.doc") }

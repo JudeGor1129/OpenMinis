@@ -210,6 +210,7 @@ extension ConfigRegistry {
 // MARK: - Route helpers (also usable by provider route fields)
 
 enum NetworkConfigRoute {
+    @MainActor
     static func normalize(_ value: ConfigValue) throws -> ConfigValue {
         guard case .string(let input) = value else { throw ConfigError.typeMismatch(expected: "string") }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,6 +225,7 @@ enum NetworkConfigRoute {
         return .string(text)
     }
 
+    @MainActor
     static func validate(_ value: ConfigValue, allowFollow: Bool) throws {
         guard case .string(let raw) = value else { throw ConfigError.typeMismatch(expected: "string") }
         switch raw {
@@ -231,7 +233,7 @@ enum NetworkConfigRoute {
         case "default" where allowFollow: return
         default: break
         }
-        let proxies = NetworkSettings.load().proxies
+        let proxies = NetworkHub.shared.settings.proxies
         if raw.hasPrefix("proxy:"), proxies.contains(where: { "proxy:\($0.id)" == raw }) { return }
         throw ConfigError.invalidValue("Unknown route; use direct, tailscale, an existing proxy:<id or unique name>" + (allowFollow ? ", or default" : ""))
     }
@@ -246,8 +248,9 @@ enum NetworkConfigRoute {
         }
     }
 
+    @MainActor
     private static func proxyId(matching ref: String) -> String? {
-        let proxies = NetworkSettings.load().proxies
+        let proxies = NetworkHub.shared.settings.proxies
         if let proxy = proxies.first(where: { $0.id == ref }) { return proxy.id }
         let matches = proxies.filter { $0.displayName.caseInsensitiveCompare(ref) == .orderedSame }
         return matches.count == 1 ? matches[0].id : nil
@@ -257,8 +260,9 @@ enum NetworkConfigRoute {
 // MARK: - Tailscale helpers
 
 enum NetworkConfigTailscale {
+    @MainActor
     static func status() -> TailscaleStatus {
-        guard NetworkSettings.load().wantsNode,
+        guard NetworkHub.shared.settings.wantsNode,
               let json = try? TailscaleNode.shared.status() else { return TailscaleStatus() }
         return TailscaleStatus(json: json)
     }
@@ -292,6 +296,7 @@ enum NetworkConfigTailscale {
         return .string(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    @MainActor
     static func normalizeExitNode(_ value: ConfigValue) throws -> ConfigValue {
         guard case .string(let input) = try trimmedString(value) else { throw ConfigError.typeMismatch(expected: "string") }
         if input.isEmpty || input.lowercased() == "none" { return .string("") }
@@ -305,6 +310,7 @@ enum NetworkConfigTailscale {
         return .string(input)
     }
 
+    @MainActor
     static func validateExitNode(_ value: ConfigValue) throws {
         guard case .string(let ip) = value else { throw ConfigError.typeMismatch(expected: "string") }
         if ip.isEmpty { return }
@@ -420,7 +426,9 @@ struct ProxiesCollection: ConfigCollection {
 
     func remove(id: String) throws {
         guard proxy(id) != nil else { throw ConfigError.unknownPath("proxies.\(id)") }
-        NetworkHub.shared.deleteProxy(id)
+        guard NetworkHub.shared.deleteProxy(id) else {
+            throw ConfigError.invalidValue(NetworkHub.shared.lastError ?? "Proxy removal failed")
+        }
     }
 
     private func proxy(_ id: String) -> ProxyServer? {
@@ -433,7 +441,9 @@ struct ProxiesCollection: ConfigCollection {
         guard var candidate = proxy(id) else { throw ConfigError.unknownPath("proxies.\(id)") }
         change(&candidate)
         try Self.validateProxy(candidate)
-        NetworkHub.shared.saveProxy(candidate, password: nil)
+        guard NetworkHub.shared.saveProxy(candidate, password: nil) else {
+            throw ConfigError.invalidValue(NetworkHub.shared.lastError ?? "Proxy update failed")
+        }
     }
 
     private static func validateProxy(_ proxy: ProxyServer) throws {

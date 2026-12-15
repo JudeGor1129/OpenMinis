@@ -103,32 +103,20 @@ final class TailscaleNode: @unchecked Sendable {
 
     /// Starts the node. `authKey` nil/empty = interactive login (the status
     /// then carries `authURL`). Never logs the key.
-    func start(authKey: String?, hostname: String) throws {
+    func start(authKey: String?, hostname: String, controlURL: String) throws {
         let dir = try Self.prepareStateDirectory()
         startPathMonitor()
         do {
-            // [FEAT-261108-01] The coordination server for this start: ""
-            // (the default) = Tailscale's own, exactly as before the setting.
-            // Read on every start; a running node keeps the one it started
-            // with (NetworkHub.setControlServer restarts it on a change).
-            let control = NetworkSettings.load().controlURL
-            _ = try Self.withCStrings([control]) { try Self.call(MinisTsSetControlURL($0[0])) }
+            // NetworkHub passes one protected-settings snapshot to this worker.
+            _ = try Self.withCStrings([controlURL]) { try Self.call(MinisTsSetControlURL($0[0])) }
             // Idempotent: a running node returns at once. The Go side logs a
             // real start ("[Net][TS] started in Nms") or its failure.
             _ = try Self.withCStrings([authKey ?? "", hostname, dir.path]) { try Self.call(MinisTsStart($0[0], $0[1], $0[2])) }
-            // Tailscale accepts peers' subnet routes by default; ours is off
-            // until the user turns it on (a peer advertising the user's own
-            // LAN would otherwise pull it into the tailnet).
-            try setAcceptRoutes(Self.acceptRoutesSetting)
         } catch {
             logger.error("[Net][TS] start FAILED: \(error.localizedDescription)")
             throw error
         }
     }
-
-    /// Settings: accept subnet routes advertised by peers (default off).
-    /// Source of truth is Settings > Network (NetworkSettings).
-    static var acceptRoutesSetting: Bool { NetworkSettings.load().acceptRoutes }
 
     /// Applies the subnet-route setting to the running node.
     /// Applied only when the value changes (each apply() calls this); the Go

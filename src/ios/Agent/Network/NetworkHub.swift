@@ -723,22 +723,70 @@ final class NetworkHub: ObservableObject {
 
     // MARK: - Proxies
 
-    func saveProxy(_ proxy: ProxyServer, password: String?) {
-        if let password { NetworkKeychain.setPassword(password, for: proxy.id) }
+    @discardableResult
+    func saveProxy(_ proxy: ProxyServer, password: String?) -> Bool {
+        guard settingsAvailable, ProtectedDataGate.isAvailable else {
+            lastError = "Proxy update refused: network settings are unavailable."
+            return false
+        }
+        var previousPassword: String?
+        if let password {
+            do {
+                previousPassword = try NetworkKeychain.password(for: proxy.id)
+                try NetworkKeychain.setPassword(password, for: proxy.id)
+            } catch {
+                lastError = "Proxy password was not saved: \(error.localizedDescription)"
+                logger.error("[Net] proxy password save failed: \(error.localizedDescription)")
+                return false
+            }
+        }
         update { s in
             if let i = s.proxies.firstIndex(where: { $0.id == proxy.id }) { s.proxies[i] = proxy }
             else { s.proxies.append(proxy) }
         }
+        guard settings.proxies.contains(proxy) else {
+            if password != nil { restoreProxyPassword(previousPassword, for: proxy.id) }
+            return false
+        }
         if password != nil { apply() }   // the password is not part of settings equality
+        return true
     }
 
-    func deleteProxy(_ id: String) {
-        NetworkKeychain.remove(for: id)
+    @discardableResult
+    func deleteProxy(_ id: String) -> Bool {
+        guard settingsAvailable, ProtectedDataGate.isAvailable else {
+            lastError = "Proxy deletion refused: network settings are unavailable."
+            return false
+        }
+        guard settings.proxies.contains(where: { $0.id == id }) else { return true }
+        let previousPassword: String?
+        do {
+            previousPassword = try NetworkKeychain.password(for: id)
+            try NetworkKeychain.remove(for: id)
+        } catch {
+            lastError = "Proxy password could not be removed: \(error.localizedDescription)"
+            logger.error("[Net] proxy deletion refused because Keychain removal failed: \(error.localizedDescription)")
+            return false
+        }
         update { s in
             s.proxies.removeAll { $0.id == id }
             // Routes that named it fall back to direct (the Go core would too).
             if s.defaultRoute == "proxy:\(id)" { s.defaultRoute = "direct" }
             for (k, v) in s.scopes where v == "proxy:\(id)" { s.scopes[k] = "default" }
+        }
+        guard !settings.proxies.contains(where: { $0.id == id }) else {
+            restoreProxyPassword(previousPassword, for: id)
+            return false
+        }
+        return true
+    }
+
+    private func restoreProxyPassword(_ password: String?, for id: String) {
+        do {
+            if let password { try NetworkKeychain.setPassword(password, for: id) }
+            else { try NetworkKeychain.remove(for: id) }
+        } catch {
+            logger.error("[Net] proxy credential rollback failed for \(id.prefix(8)): \(error.localizedDescription)")
         }
     }
 

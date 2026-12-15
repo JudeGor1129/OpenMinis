@@ -116,22 +116,34 @@ final class NetworkStatusMonitor: ObservableObject {
         probedAt[proxy.id] = (proxy, Date())
         if proxyHealth[proxy.id] == nil { proxyHealth[proxy.id] = .checking }
         let hub = NetworkHub.shared
+        let proxyID = proxy.id
         Task {
-            let password = await Task.detached { NetworkKeychain.password(for: proxy.id) }.value
+            let password: String
+            do {
+                password = try await Task.detached {
+                    try NetworkKeychain.password(for: proxyID)
+                }.value ?? ""
+            } catch {
+                inFlight.remove(proxyID)
+                logger.warning("[Net][Badge] proxy \(proxyID.prefix(8)) password unavailable: \(error.localizedDescription)")
+                guard Self.proxiesInUse(hub.settings).contains(proxy) else { return }
+                proxyHealth[proxyID] = .unavailable
+                return
+            }
             let health: ProxyHealth
             do {
                 let ms = try await hub.testProxy(proxy, password: password)
                 health = .available
-                logger.info("[Net][Badge] proxy \(proxy.id.prefix(8)) answers (\(ms) ms)")
+                logger.info("[Net][Badge] proxy \(proxyID.prefix(8)) answers (\(ms) ms)")
             } catch {
                 health = .unavailable
-                logger.warning("[Net][Badge] proxy \(proxy.id.prefix(8)) probe failed: \(error.localizedDescription)")
+                logger.warning("[Net][Badge] proxy \(proxyID.prefix(8)) probe failed: \(error.localizedDescription)")
             }
-            inFlight.remove(proxy.id)
+            inFlight.remove(proxyID)
             // Dropped or edited while the probe ran: its result describes
             // settings that no longer exist.
             guard Self.proxiesInUse(hub.settings).contains(proxy) else { return }
-            proxyHealth[proxy.id] = health
+            proxyHealth[proxyID] = health
         }
     }
 }
@@ -159,12 +171,17 @@ struct NetworkStatusBadges: View {
     var body: some View {
         let pills = self.pills
         if !pills.isEmpty {
-            // The iPad sidebar column (340 pt) leaves the title only the
-            // space between the gear and the trailing buttons, too little for
-            // two named pills; there the names give way to their symbols.
-            ViewThatFits(in: .horizontal) {
-                row(pills, compact: false)
-                row(pills, compact: true)
+            // iOS 16 can compact the names to symbols; iOS 15 keeps labels
+            // reachable in a horizontal scroller rather than clipping them.
+            if #available(iOS 16.0, *) {
+                ViewThatFits(in: .horizontal) {
+                    row(pills, compact: false)
+                    row(pills, compact: true)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    row(pills, compact: false)
+                }
             }
         }
     }

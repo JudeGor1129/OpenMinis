@@ -20,8 +20,15 @@ enum DebugRPCTailscale {
     static func start(params: [String: Any]) async throws -> Any {
         let authKey = params["authKey"] as? String
         let hostname = (params["hostname"] as? String) ?? "minis-ios"
+        let (controlURL, acceptRoutes) = await MainActor.run {
+            let settings = NetworkHub.shared.settings
+            return (settings.controlURL, settings.acceptRoutes)
+        }
         do {
-            try await offMain { try TailscaleNode.shared.start(authKey: authKey, hostname: hostname) }
+            try await offMain {
+                try TailscaleNode.shared.start(authKey: authKey, hostname: hostname, controlURL: controlURL)
+                try TailscaleNode.shared.setAcceptRoutes(acceptRoutes)
+            }
         } catch { throw wrap(error) }
         return try await status()
     }
@@ -78,7 +85,7 @@ enum DebugRPCTailscale {
     /// JSON) = merge and apply; `proxyPassword` + `proxyId` = store a password.
     static func settings(params: [String: Any]) async throws -> Any {
         if let id = params["proxyId"] as? String, let pw = params["proxyPassword"] as? String {
-            NetworkKeychain.setPassword(pw, for: id)
+            try NetworkKeychain.setPassword(pw, for: id)
         }
         if let patch = params["settings"] as? [String: Any] {
             let current = await MainActor.run { NetworkHub.shared.settings }

@@ -289,7 +289,7 @@ final class KeepScreenAwakeController {
 
     /// Evaluate the desired idle-timer state and apply it when it differs
     /// from the current held state. Safe to call from any observer.
-    private func refresh(reason: String) {
+    func refresh(reason: String) {
         let enabled = UserDefaults.standard.bool(forKey: Self.userDefaultsKey)
         let sessionCount = SessionActivityTracker.shared.activeSessions.count
         let hasRunningTask = sessionCount > 0
