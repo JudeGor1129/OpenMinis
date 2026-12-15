@@ -10,6 +10,7 @@ enum WorkBuddyModelsAPI {
         }
     }
 
+    @MainActor
     private static func fetchModelsRouted(instanceId: String) async throws -> [LLMModel] {
         let manager = WorkBuddyOAuthManager.shared
         guard let binding = manager.binding(instanceId: instanceId) else { throw WorkBuddyError.signInRequired }
@@ -29,6 +30,7 @@ enum WorkBuddyModelsAPI {
         }
     }
 
+    @MainActor
     private static func fetchGlobalModelsRouted(instanceId: String) async throws -> [LLMModel] {
         let manager = WorkBuddyGlobalOAuthManager.shared
         guard let binding = manager.binding(instanceId: instanceId),

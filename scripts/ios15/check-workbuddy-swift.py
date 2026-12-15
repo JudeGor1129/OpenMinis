@@ -19,6 +19,12 @@ IOS = ROOT / 'src/ios'
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
 args = parser.parse_args()
+# Routed helpers still read actor-owned OAuth/config state after the network
+# scope wrapper is entered. They must not lose the entry point's isolation.
+models_source = (IOS/'Providers/WorkBuddy/WorkBuddyModelsAPI.swift').read_text()
+for helper in ('fetchModelsRouted', 'fetchGlobalModelsRouted'):
+    assert re.search(r'@MainActor\s+private static func ' + helper + r'\(', models_source), helper + ' lost MainActor isolation'
+print('PASS: both routed WorkBuddy catalog helpers retain MainActor isolation')
 subprocess.run([sys.executable, str(ROOT/'scripts/ios15/check-workbuddy-checkin-ui.py')], check=True)
 # The normal CI entry must execute the complete OpenAI/Global wire fixture, not
 # only the parser/presenter package below. Preserve optional-host skip semantics
