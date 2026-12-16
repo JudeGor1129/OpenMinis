@@ -346,6 +346,8 @@ let restoreAssets = ["musl-1.2.5-r8.apk", "musl-utils-1.2.5-r8.apk", "busybox-1.
 let restoreAssetsPresent = restoreAssets.allSatisfy {
     FileManager.default.fileExists(atPath: restoreDir.appendingPathComponent($0).path)
 }
+check("historical recovery APKs are all absent; partial or unverified assets are rejected",
+      restoreAssets.allSatisfy { !FileManager.default.fileExists(atPath: restoreDir.appendingPathComponent($0).path) })
 check("restore resource folder and APK tracking exception are configured",
       pbx.contains("7BE9C2CF56E63D5014D697FE") && pbx.contains("path = AOJITRestore;")
       && gitignore.contains("*.apk")
