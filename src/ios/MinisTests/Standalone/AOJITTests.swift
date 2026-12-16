@@ -485,7 +485,7 @@ check("applied before the first guest process",
 check("changing the setting applies at once", kernel.contains("[NSUserDefaults.standardUserDefaults setBool:enabled forKey:AOJITEnabledDefaultsKey];\n    [self applyAOJIT];"))
 let emitterSetupOptIn = buildIsh.contains("if [ \"$MINIS_EXPERIMENTAL_RUNTIME_JIT\" == \"1\" ]; then")
     && buildIsh.contains("-Djit_emit=true") && buildIsh.contains("-Djit_emit=false")
-let emitterReconfigureOptIn = buildIsh.components(separatedBy: "if [ \"$MINIS_EXPERIMENTAL_RUNTIME_JIT\" == \"1\" ]; then").count - 1 == 2
+let emitterReconfigureOptIn = buildIsh.components(separatedBy: "\n        if [ \"$MINIS_EXPERIMENTAL_RUNTIME_JIT\" == \"1\" ]; then").count - 1 == 2
     && buildIsh.components(separatedBy: "-Djit_emit=true").count - 1 == 2
     && buildIsh.components(separatedBy: "-Djit_emit=false").count - 1 == 2
 check("runtime JIT emitter has opt-in setup and reconfigure paths", emitterSetupOptIn && emitterReconfigureOptIn)
