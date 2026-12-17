@@ -31,7 +31,7 @@ check('stateUpdate is queued behind durable fence', 'self.queueStatePersistence(
 check('CK event state tied to engine identity', 'activeEngineIdentity == eventEngineIdentity' in T and 'activeEngineIdentity == engineIdentity' in T)
 check('CK reject rebuilds from persisted checkpoint', 'rejectEngineInboundApplication(engineIdentity:' in T and 'recreating CKSyncEngine from last safe checkpoint' in T)
 check('state bytes land before memory checkpoint changes', T.index('try data.write(to: stateURL, options: .atomic)') < T.index('self.stateSerialization = state'))
-check('poll chunks report rejection before cursor commit', 'onRejected: {' in T and 'if !earlierChunkRejected { commitFetchedState() }' in T)
+check('poll chunks report rejection before cursor commit', 'let rejected: (@MainActor () -> Void)?' in T and 'earlierChunkRejected = true' in T and 'if !earlierChunkRejected { commitFetchedState() }' in T)
 check('rejected history type is unanchored and count-bounded', 'configTypeAnchorRequiredCountKey(type)' in T and 'fetchedThisRun >= requiredCount' in T)
 check('empty poll without observer cannot commit', 'checkpoint withheld — SyncCore observer is unavailable' in T)
 fail=[name for name,ok in checks if not ok]

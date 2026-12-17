@@ -1025,9 +1025,12 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
                 let isLast = end >= portables.count
                 let slice = Array(portables[i..<end])
                 let sliceTypes: Set<String> = Set(slice.map { $0.id.type })
-                let applied: (@MainActor () -> Void)? = isLast ? {
-                    if !earlierChunkRejected { commitFetchedState() }
-                } : nil
+                let applied: (@MainActor () -> Void)?
+                if isLast {
+                    applied = { if !earlierChunkRejected { commitFetchedState() } }
+                } else {
+                    applied = nil
+                }
                 let rejected: (@MainActor () -> Void)? = {
                     earlierChunkRejected = true
                     // A previously anchored config type with a non-durable

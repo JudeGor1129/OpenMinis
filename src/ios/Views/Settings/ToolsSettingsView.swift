@@ -381,7 +381,12 @@ struct MinisScheduleForm: View {
         .navigationTitle(AppLocalized("Schedule task"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+                    .disabled(sessionID == nil)
+                    .opacity(sessionID == nil ? 0 : 1)
+                    .accessibilityHidden(sessionID == nil)
+            }
         }
     }
 
