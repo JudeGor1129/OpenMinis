@@ -49,6 +49,7 @@ struct SessionModelPicker: View {
             title: "Choose Model",
             mode: .single,
             groupScope: .all,
+            showRecent: true,
             dismissOnSelect: false,
             currentEntryId: { [self] in currentEntryId },
             currentGroupId: { [self] in currentGroupId },
@@ -145,6 +146,7 @@ struct SessionModelPicker: View {
                 userInfo: ["groupId": group.id, "sessionId": sid]
             )
             if let entry = store.entry(for: resolvedEntryId) {
+                RecentModelSelectionStore.shared.record(entry.id)
                 await ChatStore.shared.updateSessionModelId(sid, modelId: entry.model.id)
             }
             dismiss()
@@ -167,6 +169,7 @@ struct SessionModelPicker: View {
                 subModelSource: existing?.subModelSource
             )
             store.setBinding(binding, for: sid)
+            RecentModelSelectionStore.shared.record(entry.id)
             if let group, let thinkLevel = group.defaultThinkingLevel {
                 var cfg = store.inferenceConfig(for: sid) ?? SessionInferenceConfig()
                 cfg.thinkingLevel = thinkLevel

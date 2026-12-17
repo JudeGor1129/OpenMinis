@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SQLite3
 
 private let logger = AppLogger(category: "ProviderConfigDB")
@@ -36,6 +37,8 @@ actor ProviderConfigDB {
 
     private let dbURL: URL
     private var db: OpaquePointer?
+    private var adapterStorageReady = false
+    private var snapshotWritesBlocked = false
 
     /// [T-icloud-agentloop-wipe] Set by the most recent `dumpProviderConfig()`
     /// when the local-only agent-loop table could not be READ. The dumped
@@ -67,6 +70,16 @@ actor ProviderConfigDB {
         Self.exec(db: handle, "PRAGMA synchronous = NORMAL")
 
         try Self.runMigrations(db: handle)
+
+        // This local-only extension must also run on already-current DBs.
+        // Failure disables adapter operations, not all existing providers;
+        // no empty/default binding is returned on a failed read.
+        do {
+            try ProviderAdapterBindingStorage.ensureSchema(db: handle)
+            adapterStorageReady = true
+        } catch {
+            logger.error("[adapter] local storage unavailable; existing data preserved")
+        }
 
         logger.info("[v3] ProviderConfigDB opened at \(resolvedURL.path)")
     }
@@ -239,6 +252,9 @@ actor ProviderConfigDB {
             // independent of user_version.
         }
 
+        Self.ensureInstanceCustomUAColumn(db: db)
+        Self.ensureGroupTombstoneColumns(db: db)
+
         exec(db: db, "PRAGMA user_version = \(schemaVersion)")
         exec(db: db, "COMMIT")
         logger.info("[v3] schema migration complete")
@@ -331,6 +347,13 @@ actor ProviderConfigDB {
         return s
     }
 
+    private static func encodeMemberTimestampsChecked(_ map: [String: Date]) throws -> String {
+        let values = map.mapValues { $0.timeIntervalSince1970 }
+        let data = try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        guard let text = String(data: data, encoding: .utf8) else { throw SnapshotCommitError.incompleteRead }
+        return text
+    }
+
     @discardableResult
     private static func exec(db: OpaquePointer, _ sql: String) -> Int32 {
         var err: UnsafeMutablePointer<CChar>?
@@ -364,7 +387,15 @@ actor ProviderConfigDB {
     /// rather than typed structs lets the read-only API stay decoupled
     /// from the model layer for now — S3 wires the mapping.
     func loadAllInstanceRows() -> [[String: Any]] {
-        guard let db else { return [] }
+        do { return try loadAllInstanceRowsChecked() }
+        catch {
+            logger.error("[v3] provider row read failed; destructive snapshots require complete reads")
+            return []
+        }
+    }
+
+    private func loadAllInstanceRowsChecked() throws -> [[String: Any]] {
+        guard let db else { throw SnapshotCommitError.unavailable }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = """
@@ -376,9 +407,11 @@ actor ProviderConfigDB {
             FROM provider_instances
             ORDER BY sort_order ASC, created_at ASC
         """
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK else { throw SnapshotCommitError.sqlite(prepared) }
         var rows: [[String: Any]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
             rows.append([
                 "id": Self.text(stmt, 0),
                 "label": Self.text(stmt, 1),
@@ -399,12 +432,22 @@ actor ProviderConfigDB {
                 "custom_user_agent": Self.optText(stmt, 16) as Any,
                 "azure_mode": sqlite3_column_int(stmt, 17) != 0,
             ])
+            step = sqlite3_step(stmt)
         }
+        guard step == SQLITE_DONE else { throw SnapshotCommitError.sqlite(step) }
         return rows
     }
 
     func loadAllEntryRows() -> [[String: Any]] {
-        guard let db else { return [] }
+        do { return try loadAllEntryRowsChecked() }
+        catch {
+            logger.error("[v3] provider row read failed; destructive snapshots require complete reads")
+            return []
+        }
+    }
+
+    private func loadAllEntryRowsChecked() throws -> [[String: Any]] {
+        guard let db else { throw SnapshotCommitError.unavailable }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = """
@@ -413,9 +456,11 @@ actor ProviderConfigDB {
             FROM provider_model_entries
             ORDER BY provider_instance_id, sort_order ASC
         """
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK else { throw SnapshotCommitError.sqlite(prepared) }
         var rows: [[String: Any]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
             rows.append([
                 "id": Self.text(stmt, 0),
                 "provider_instance_id": Self.text(stmt, 1),
@@ -428,19 +473,29 @@ actor ProviderConfigDB {
                 "updated_at": sqlite3_column_double(stmt, 8),
                 "extras_json": Self.optText(stmt, 9) as Any,
             ])
+            step = sqlite3_step(stmt)
         }
+        guard step == SQLITE_DONE else { throw SnapshotCommitError.sqlite(step) }
         return rows
     }
 
     func loadAllGroupRows() -> [[String: Any]] {
-        guard let db else { return [] }
+        if let db { Self.ensureGroupTombstoneColumns(db: db) }
+        do { return try loadAllGroupRowsChecked() }
+        catch {
+            logger.error("[v3] provider row read failed; destructive snapshots require complete reads")
+            return loadAllGroupRowsCore()
+        }
+    }
+
+    private func loadAllGroupRowsChecked() throws -> [[String: Any]] {
+        guard let db else { throw SnapshotCommitError.unavailable }
         // [T-icloud-provider-sync-consistency] Self-heal: guarantee the two
         // member-tombstone columns exist before SELECTing them. A DB left by a
         // partial earlier migration (removed_members_json present,
         // added_members_json missing) would otherwise fail to prepare the SELECT
         // below — returning ZERO rows, which dumpProviderConfig + save() then
         // persisted as "no groups" and pushed to iCloud, wiping every group.
-        Self.ensureGroupTombstoneColumns(db: db)
 
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
@@ -452,14 +507,11 @@ actor ProviderConfigDB {
             FROM provider_model_groups
             ORDER BY sort_order ASC
         """
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            // Hard defensive fallback: if the full SELECT still won't prepare,
-            // read the core columns only so groups are NEVER silently dropped.
-            logger.error("[v3] loadAllGroupRows: full SELECT failed to prepare — falling back to core columns to avoid dropping groups")
-            return loadAllGroupRowsCore()
-        }
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK else { throw SnapshotCommitError.sqlite(prepared) }
         var rows: [[String: Any]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
             rows.append([
                 "id": Self.text(stmt, 0),
                 "name": Self.text(stmt, 1),
@@ -475,7 +527,9 @@ actor ProviderConfigDB {
                 "removed_members_json": Self.text(stmt, 11),
                 "added_members_json": Self.text(stmt, 12),
             ])
+            step = sqlite3_step(stmt)
         }
+        guard step == SQLITE_DONE else { throw SnapshotCommitError.sqlite(step) }
         return rows
     }
 
@@ -528,6 +582,11 @@ actor ProviderConfigDB {
         return Self.optText(stmt, 0)
     }
 
+    private enum SnapshotCommitError: Error { case unavailable, incompleteRead, sqlite(Int32) }
+    private func requireSnapshotWrite(_ succeeded: Bool) throws {
+        guard succeeded else { throw SnapshotCommitError.incompleteRead }
+    }
+
     // MARK: - Write API (used by migration + S3 mutate-path redirects)
 
     /// Bulk-replace the entire sync-domain content of the DB from a
@@ -543,198 +602,240 @@ actor ProviderConfigDB {
     ///   caller only. See the agent-loop block below — the guard must NOT be on
     ///   for a user-initiated save, because clearing every agent-loop model is a
     ///   legitimate action that also funnels through here via `save()`.
-    func bulkReplace(from config: ProviderConfig, preserveLocalOnlyStateIfEmpty: Bool = false) {
-        guard let db else { return }
+    @discardableResult
+    func bulkReplace(from config: ProviderConfig, preserveLocalOnlyStateIfEmpty: Bool = false,
+                     newAdapter: (id: String, binding: ProviderAdapterBinding)? = nil) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         let now = Date().timeIntervalSince1970
 
-        Self.exec(db: db, "BEGIN IMMEDIATE")
-        // [T-icloud-sync-tier3-row-level] Synced tables (instances, entries,
-        // groups) are no longer wiped and rewritten. The old shape —
-        // `DELETE FROM` all three, then INSERT OR REPLACE every row with
-        // `updated_at = now` — meant that ANY save re-stamped EVERY row:
-        // measured 1005/1013 entry rows sharing one timestamp, and a single
-        // provider import re-pushing 23 unchanged instances (server:
-        // conflict=8). Last-writer-wins on such a timestamp compares "who
-        // saved last", not "what changed". Now each row is compared against
-        // its stored content (secrets and extras excluded — this path never
-        // carries them) and upserted only when different, keeping its stored
-        // `updated_at` otherwise; rows absent from the snapshot are deleted
-        // explicitly. Callers see the same "snapshot wins" result; only the
-        // timestamps become honest. The four local-only tables below keep
-        // their delete-and-rewrite shape — they do not sync.
-        let storedInst = Dictionary(uniqueKeysWithValues: loadAllInstanceRows().compactMap { r in (r["id"] as? String).map { ($0, r) } })
-        let storedEntry = Dictionary(uniqueKeysWithValues: loadAllEntryRows().compactMap { r in (r["id"] as? String).map { ($0, r) } })
-        let storedGroup = Dictionary(uniqueKeysWithValues: loadAllGroupRows().compactMap { r in (r["id"] as? String).map { ($0, r) } })
-        var instChanged = 0, entryChanged = 0, groupChanged = 0
+        guard Set(config.instances.map(\.id)).count == config.instances.count,
+              Set(config.modelEntries.map(\.uuid)).count == config.modelEntries.count,
+              Set(config.modelGroups.map(\.id)).count == config.modelGroups.count,
+              Self.exec(db: db, "BEGIN IMMEDIATE") == SQLITE_OK else { return false }
+        var committed = false
+        defer {
+            if !committed && sqlite3_get_autocommit(db) == 0 {
+                if Self.exec(db: db, "ROLLBACK") != SQLITE_OK {
+                    snapshotWritesBlocked = true
+                    logger.error("[v3] snapshot rollback failed; further snapshot writes blocked")
+                }
+            }
+        }
+        do {
+            // [T-icloud-sync-tier3-row-level] Synced tables (instances, entries,
+            // groups) are no longer wiped and rewritten. The old shape —
+            // `DELETE FROM` all three, then INSERT OR REPLACE every row with
+            // `updated_at = now` — meant that ANY save re-stamped EVERY row:
+            // measured 1005/1013 entry rows sharing one timestamp, and a single
+            // provider import re-pushing 23 unchanged instances (server:
+            // conflict=8). Last-writer-wins on such a timestamp compares "who
+            // saved last", not "what changed". Now each row is compared against
+            // its stored content (secrets and extras excluded — this path never
+            // carries them) and upserted only when different, keeping its stored
+            // `updated_at` otherwise; rows absent from the snapshot are deleted
+            // explicitly. Callers see the same "snapshot wins" result; only the
+            // timestamps become honest. The four local-only tables below keep
+            // their delete-and-rewrite shape — they do not sync.
+            let storedInst = Dictionary(uniqueKeysWithValues: (try loadAllInstanceRowsChecked()).compactMap { r in (r["id"] as? String).map { ($0, r) } })
+            let storedEntry = Dictionary(uniqueKeysWithValues: (try loadAllEntryRowsChecked()).compactMap { r in (r["id"] as? String).map { ($0, r) } })
+            let storedGroup = Dictionary(uniqueKeysWithValues: (try loadAllGroupRowsChecked()).compactMap { r in (r["id"] as? String).map { ($0, r) } })
+            var instChanged = 0, entryChanged = 0, groupChanged = 0
 
-        Self.exec(db: db, "DELETE FROM provider_local_kv")
-        Self.exec(db: db, "DELETE FROM provider_session_bindings")
-        Self.exec(db: db, "DELETE FROM provider_session_inference_configs")
-        let incomingAgentLoop = config.agentLoopModelEntryIds.count + config.agentLoopGroupIds.count
-        let existingAgentLoop = preserveLocalOnlyStateIfEmpty ? agentLoopRowCount() : 0
-        let preserveAgentLoop = preserveLocalOnlyStateIfEmpty && incomingAgentLoop == 0 && existingAgentLoop > 0
-        if preserveAgentLoop {
-            logger.warning("[v3] bulkReplace PRESERVING agent-loop ids: incoming=0 existing=\(existingAgentLoop) — refusing to erase the user's selection (OpenMinis#98 defect 2)")
-        } else {
-            Self.exec(db: db, "DELETE FROM provider_agent_loop_ids")
-        }
+            try requireSnapshotWrite(Self.exec(db: db, "DELETE FROM provider_local_kv") == SQLITE_OK)
+            try requireSnapshotWrite(Self.exec(db: db, "DELETE FROM provider_session_bindings") == SQLITE_OK)
+            try requireSnapshotWrite(Self.exec(db: db, "DELETE FROM provider_session_inference_configs") == SQLITE_OK)
+            let incomingAgentLoop = config.agentLoopModelEntryIds.count + config.agentLoopGroupIds.count
+            let existingAgentLoop = preserveLocalOnlyStateIfEmpty ? (try agentLoopRowCountChecked()) : 0
+            let preserveAgentLoop = preserveLocalOnlyStateIfEmpty && incomingAgentLoop == 0 && existingAgentLoop > 0
+            if preserveAgentLoop {
+                logger.warning("[v3] bulkReplace PRESERVING agent-loop ids: incoming=0 existing=\(existingAgentLoop) — refusing to erase the user's selection (OpenMinis#98 defect 2)")
+            } else {
+                try requireSnapshotWrite(Self.exec(db: db, "DELETE FROM provider_agent_loop_ids") == SQLITE_OK)
+            }
 
-        // Instances
-        for (idx, inst) in config.instances.enumerated() {
-            let providerType = inst.unknownProviderTypeRaw ?? inst.providerType.rawValue
-            if let r = storedInst[inst.id],
-               (r["label"] as? String) == inst.label,
-               (r["provider_type"] as? String) == providerType,
-               (r["credential_type"] as? String) == inst.credentialType.rawValue,
-               (r["custom_base_url"] as? String) == inst.customBaseURL,
-               ((r["append_v1_suffix"] as? Int) ?? ((r["append_v1_suffix"] as? Bool) == true ? 1 : 0)) == (inst.appendV1Suffix ? 1 : 0),
-               (r["image_endpoint_mode"] as? String) == inst.imageEndpointMode.rawValue,
-               (r["image_endpoint_resolved"] as? String) == inst.imageEndpointResolved?.rawValue,
-               ((r["is_enabled"] as? Int) ?? ((r["is_enabled"] as? Bool) == true ? 1 : 0)) == (inst.isEnabled ? 1 : 0),
-               (r["sort_order"] as? Int) == idx,
-               (r["custom_user_agent"] as? String) == inst.customUserAgent,
-               ((r["azure_mode"] as? Int) ?? ((r["azure_mode"] as? Bool) == true ? 1 : 0)) == (inst.azureMode ? 1 : 0) {
-                continue   // identical — keep the stored row and its updated_at
+            // Instances
+            for (idx, inst) in config.instances.enumerated() {
+                let providerType = inst.unknownProviderTypeRaw ?? inst.providerType.rawValue
+                if let r = storedInst[inst.id],
+                   (r["label"] as? String) == inst.label,
+                   (r["provider_type"] as? String) == providerType,
+                   (r["credential_type"] as? String) == inst.credentialType.rawValue,
+                   (r["custom_base_url"] as? String) == inst.customBaseURL,
+                   ((r["append_v1_suffix"] as? Int) ?? ((r["append_v1_suffix"] as? Bool) == true ? 1 : 0)) == (inst.appendV1Suffix ? 1 : 0),
+                   (r["image_endpoint_mode"] as? String) == inst.imageEndpointMode.rawValue,
+                   (r["image_endpoint_resolved"] as? String) == inst.imageEndpointResolved?.rawValue,
+                   ((r["is_enabled"] as? Int) ?? ((r["is_enabled"] as? Bool) == true ? 1 : 0)) == (inst.isEnabled ? 1 : 0),
+                   (r["sort_order"] as? Int) == idx,
+                   (r["custom_user_agent"] as? String) == inst.customUserAgent,
+                   ((r["azure_mode"] as? Int) ?? ((r["azure_mode"] as? Bool) == true ? 1 : 0)) == (inst.azureMode ? 1 : 0) {
+                    continue   // identical — keep the stored row and its updated_at
+                }
+                instChanged += 1
+                try requireSnapshotWrite(upsertInstanceRow(
+                    id: inst.id,
+                    label: inst.label,
+                    providerType: providerType,
+                    credentialType: inst.credentialType.rawValue,
+                    customBaseURL: inst.customBaseURL,
+                    appendV1Suffix: inst.appendV1Suffix,
+                    imageEndpointMode: inst.imageEndpointMode.rawValue,
+                    imageEndpointResolved: inst.imageEndpointResolved?.rawValue,
+                    isEnabled: inst.isEnabled,
+                    sortOrder: idx,
+                    secretBlob: storedInst[inst.id]?["secret_blob"] as? String,
+                    secretKind: storedInst[inst.id]?["secret_kind"] as? String,
+                    secretUpdatedAt: storedInst[inst.id]?["secret_updated_at"] as? Double,
+                    createdAt: inst.createdAt.timeIntervalSince1970,
+                    updatedAt: now,
+                    extrasJson: storedInst[inst.id]?["extras_json"] as? String,
+                    customUserAgent: inst.customUserAgent,
+                    azureMode: inst.azureMode
+                ))
             }
-            instChanged += 1
-            upsertInstanceRow(
-                id: inst.id,
-                label: inst.label,
-                providerType: providerType,
-                credentialType: inst.credentialType.rawValue,
-                customBaseURL: inst.customBaseURL,
-                appendV1Suffix: inst.appendV1Suffix,
-                imageEndpointMode: inst.imageEndpointMode.rawValue,
-                imageEndpointResolved: inst.imageEndpointResolved?.rawValue,
-                isEnabled: inst.isEnabled,
-                sortOrder: idx,
-                secretBlob: storedInst[inst.id]?["secret_blob"] as? String,
-                secretKind: storedInst[inst.id]?["secret_kind"] as? String,
-                secretUpdatedAt: storedInst[inst.id]?["secret_updated_at"] as? Double,
-                createdAt: inst.createdAt.timeIntervalSince1970,
-                updatedAt: now,
-                extrasJson: storedInst[inst.id]?["extras_json"] as? String,
-                customUserAgent: inst.customUserAgent,
-                azureMode: inst.azureMode
-            )
-        }
-        let keepInst = Set(config.instances.map(\.id))
-        for id in storedInst.keys where !keepInst.contains(id) { deleteInstanceRow(id: id) }
+            // A new adapter's parent and local profile commit together. Never
+            // let an import or a UUID collision overwrite a previous binding.
+            if let newAdapter {
+                guard adapterStorageReady, storedInst[newAdapter.id] == nil,
+                      let parent = config.instances.first(where: { $0.id == newAdapter.id }),
+                      parent.providerType == .customAdapter, parent.credentialType == .apiKey,
+                      parent.effectiveCustomBaseURL == nil, !parent.azureMode else {
+                    throw ProviderAdapterBindingStorage.Failure.conflict
+                }
+                _ = try ProviderAdapterRuntime(compiled: newAdapter.binding.resolve())
+                let empty = try adapterBinding(instanceID: newAdapter.id)
+                guard empty.binding == nil else { throw ProviderAdapterBindingStorage.Failure.conflict }
+                let saved = try saveAdapterBinding(instanceID: newAdapter.id, binding: newAdapter.binding, expected: empty)
+                guard try adapterBindingIfPresent(instanceID: newAdapter.id) == saved.binding else {
+                    throw ProviderAdapterBindingStorage.Failure.corruptRecord
+                }
+            }
+            let keepInst = Set(config.instances.map(\.id))
+            for id in storedInst.keys where !keepInst.contains(id) {
+                try requireSnapshotWrite(deleteInstanceRow(id: id))
+            }
 
-        // Entries
-        for (idx, entry) in config.modelEntries.enumerated() {
-            let baseJSON = (try? Self.jsonString(entry.baseModel)) ?? "{}"
-            let overridesJSON: String? = entry.overrides.isEmpty ? nil : (try? Self.jsonString(entry.overrides))
-            let userMod = entry.userModifiedAt?.timeIntervalSince1970
-            if let r = storedEntry[entry.uuid],
-               (r["provider_instance_id"] as? String) == entry.providerInstanceId,
-               (r["base_model_json"] as? String) == baseJSON,
-               (r["overrides_json"] as? String) == overridesJSON,
-               ((r["is_custom"] as? Int) ?? ((r["is_custom"] as? Bool) == true ? 1 : 0)) == (entry.isCustom ? 1 : 0),
-               ((r["is_hidden"] as? Int) ?? ((r["is_hidden"] as? Bool) == true ? 1 : 0)) == (entry.isHidden ? 1 : 0),
-               (r["user_modified_at"] as? Double) == userMod,
-               (r["sort_order"] as? Int) == idx {
-                continue
+            // Entries
+            for (idx, entry) in config.modelEntries.enumerated() {
+                let baseJSON = try Self.jsonString(entry.baseModel)
+                let overridesJSON: String? = entry.overrides.isEmpty ? nil : (try Self.jsonString(entry.overrides))
+                let userMod = entry.userModifiedAt?.timeIntervalSince1970
+                if let r = storedEntry[entry.uuid],
+                   (r["provider_instance_id"] as? String) == entry.providerInstanceId,
+                   (r["base_model_json"] as? String) == baseJSON,
+                   (r["overrides_json"] as? String) == overridesJSON,
+                   ((r["is_custom"] as? Int) ?? ((r["is_custom"] as? Bool) == true ? 1 : 0)) == (entry.isCustom ? 1 : 0),
+                   ((r["is_hidden"] as? Int) ?? ((r["is_hidden"] as? Bool) == true ? 1 : 0)) == (entry.isHidden ? 1 : 0),
+                   (r["user_modified_at"] as? Double) == userMod,
+                   (r["sort_order"] as? Int) == idx {
+                    continue
+                }
+                entryChanged += 1
+                try requireSnapshotWrite(upsertEntryRow(
+                    id: entry.uuid,
+                    providerInstanceId: entry.providerInstanceId,
+                    baseModelJson: baseJSON,
+                    overridesJson: overridesJSON,
+                    isCustom: entry.isCustom,
+                    isHidden: entry.isHidden,
+                    userModifiedAt: userMod,
+                    sortOrder: idx,
+                    updatedAt: now,
+                    extrasJson: storedEntry[entry.uuid]?["extras_json"] as? String
+                ))
             }
-            entryChanged += 1
-            upsertEntryRow(
-                id: entry.uuid,
-                providerInstanceId: entry.providerInstanceId,
-                baseModelJson: baseJSON,
-                overridesJson: overridesJSON,
-                isCustom: entry.isCustom,
-                isHidden: entry.isHidden,
-                userModifiedAt: userMod,
-                sortOrder: idx,
-                updatedAt: now,
-                extrasJson: storedEntry[entry.uuid]?["extras_json"] as? String
-            )
-        }
-        let keepEntry = Set(config.modelEntries.map(\.uuid))
-        for id in storedEntry.keys where !keepEntry.contains(id) { deleteEntryRow(id: id) }
+            let keepEntry = Set(config.modelEntries.map(\.uuid))
+            for id in storedEntry.keys where !keepEntry.contains(id) { try requireSnapshotWrite(deleteEntryRow(id: id)) }
 
-        // Groups
-        for (idx, group) in config.modelGroups.enumerated() {
-            let memberJSON = (try? Self.jsonString(group.memberEntryIds)) ?? "[]"
-            let removedJSON = Self.encodeMemberTimestamps(group.removedMembers)
-            let addedJSON = Self.encodeMemberTimestamps(group.addedMembers)
-            if let r = storedGroup[group.id],
-               (r["name"] as? String) == group.name,
-               (r["strategy"] as? String) == group.strategy.rawValue,
-               (r["fallback_strategy"] as? String) == group.fallbackStrategy.rawValue,
-               (r["default_thinking_level"] as? String) == group.defaultThinkingLevel?.rawValue,
-               (r["context_limit_tokens"] as? Int) == group.contextLimitTokens,
-               (r["context_limit_remembered"] as? Int) == group.lastContextLimitTokens,
-               (r["member_entry_ids_json"] as? String) == memberJSON,
-               (r["sort_order"] as? Int) == idx,
-               ((r["removed_members_json"] as? String) ?? "{}") == removedJSON,
-               ((r["added_members_json"] as? String) ?? "{}") == addedJSON {
-                continue
+            // Groups
+            for (idx, group) in config.modelGroups.enumerated() {
+                let memberJSON = try Self.jsonString(group.memberEntryIds)
+                let removedJSON = try Self.encodeMemberTimestampsChecked(group.removedMembers)
+                let addedJSON = try Self.encodeMemberTimestampsChecked(group.addedMembers)
+                if let r = storedGroup[group.id],
+                   (r["name"] as? String) == group.name,
+                   (r["strategy"] as? String) == group.strategy.rawValue,
+                   (r["fallback_strategy"] as? String) == group.fallbackStrategy.rawValue,
+                   (r["default_thinking_level"] as? String) == group.defaultThinkingLevel?.rawValue,
+                   (r["context_limit_tokens"] as? Int) == group.contextLimitTokens,
+                   (r["context_limit_remembered"] as? Int) == group.lastContextLimitTokens,
+                   (r["member_entry_ids_json"] as? String) == memberJSON,
+                   (r["sort_order"] as? Int) == idx,
+                   ((r["removed_members_json"] as? String) ?? "{}") == removedJSON,
+                   ((r["added_members_json"] as? String) ?? "{}") == addedJSON {
+                    continue
+                }
+                groupChanged += 1
+                try requireSnapshotWrite(upsertGroupRow(
+                    id: group.id,
+                    name: group.name,
+                    strategy: group.strategy.rawValue,
+                    fallbackStrategy: group.fallbackStrategy.rawValue,
+                    defaultThinkingLevel: group.defaultThinkingLevel?.rawValue,
+                    contextLimitTokens: group.contextLimitTokens,
+                    contextLimitRemembered: group.lastContextLimitTokens,
+                    memberEntryIdsJson: memberJSON,
+                    sortOrder: idx,
+                    updatedAt: now,
+                    extrasJson: storedGroup[group.id]?["extras_json"] as? String,
+                    removedMembersJson: removedJSON,
+                    addedMembersJson: addedJSON
+                ))
             }
-            groupChanged += 1
-            upsertGroupRow(
-                id: group.id,
-                name: group.name,
-                strategy: group.strategy.rawValue,
-                fallbackStrategy: group.fallbackStrategy.rawValue,
-                defaultThinkingLevel: group.defaultThinkingLevel?.rawValue,
-                contextLimitTokens: group.contextLimitTokens,
-                contextLimitRemembered: group.lastContextLimitTokens,
-                memberEntryIdsJson: memberJSON,
-                sortOrder: idx,
-                updatedAt: now,
-                extrasJson: storedGroup[group.id]?["extras_json"] as? String,
-                removedMembersJson: removedJSON,
-                addedMembersJson: addedJSON
-            )
-        }
-        let keepGroup = Set(config.modelGroups.map(\.id))
-        for id in storedGroup.keys where !keepGroup.contains(id) { deleteGroupRow(id: id) }
-        logger.info("[v3] bulkReplace row-level: changed inst=\(instChanged) entry=\(entryChanged) group=\(groupChanged) of \(config.instances.count)/\(config.modelEntries.count)/\(config.modelGroups.count)")
+            let keepGroup = Set(config.modelGroups.map(\.id))
+            for id in storedGroup.keys where !keepGroup.contains(id) { try requireSnapshotWrite(deleteGroupRow(id: id)) }
+            logger.info("[v3] bulkReplace row-level: changed inst=\(instChanged) entry=\(entryChanged) group=\(groupChanged) of \(config.instances.count)/\(config.modelEntries.count)/\(config.modelGroups.count)")
 
-        // Per-device fields — never synced.
-        if let v = config.defaultPrimaryGroupId {
-            setLocalKVRow("defaultPrimaryGroupId", value: v)
-        }
-        if let v = config.defaultSubGroupId {
-            setLocalKVRow("defaultSubGroupId", value: v)
-        }
-        // Voice group selectors — per-device, like the default group ids.
-        if let v = config.voiceInputGroupId {
-            setLocalKVRow("voiceInputGroupId", value: v)
-        }
-        if let v = config.voiceOutputGroupId {
-            setLocalKVRow("voiceOutputGroupId", value: v)
-        }
-        // Vision group selector — per-device, same as the voice group ids.
-        if let v = config.visionGroupId {
-            setLocalKVRow("visionGroupId", value: v)
-        }
-        for (sid, binding) in config.sessionBindings {
-            if let json = try? Self.jsonString(binding) {
-                upsertSessionBindingRow(sessionId: sid, bindingJson: json, updatedAt: now)
+            // Per-device fields — never synced.
+            if let v = config.defaultPrimaryGroupId {
+                try requireSnapshotWrite(setLocalKVRow("defaultPrimaryGroupId", value: v))
             }
-        }
-        for (sid, cfg) in config.sessionInferenceConfigs {
-            if let json = try? Self.jsonString(cfg) {
-                upsertSessionInferenceConfigRow(sessionId: sid, configJson: json, updatedAt: now)
+            if let v = config.defaultSubGroupId {
+                try requireSnapshotWrite(setLocalKVRow("defaultSubGroupId", value: v))
             }
-        }
-        // Skipped entirely when the guard above kept the existing rows —
-        // re-inserting an empty list would be a no-op, but stepping over it
-        // keeps the "preserve" branch obviously side-effect-free.
-        if !preserveAgentLoop {
-            for (idx, eid) in config.agentLoopModelEntryIds.enumerated() {
-                insertAgentLoopIdRow(kind: "entry", targetId: eid, sortOrder: idx)
+            // Voice group selectors — per-device, like the default group ids.
+            if let v = config.voiceInputGroupId {
+                try requireSnapshotWrite(setLocalKVRow("voiceInputGroupId", value: v))
             }
-            for (idx, gid) in config.agentLoopGroupIds.enumerated() {
-                insertAgentLoopIdRow(kind: "group", targetId: gid, sortOrder: idx)
+            if let v = config.voiceOutputGroupId {
+                try requireSnapshotWrite(setLocalKVRow("voiceOutputGroupId", value: v))
             }
-        }
+            // Vision group selector — per-device, same as the voice group ids.
+            if let v = config.visionGroupId {
+                try requireSnapshotWrite(setLocalKVRow("visionGroupId", value: v))
+            }
+            for (sid, binding) in config.sessionBindings {
+                do {
+                    let json = try Self.jsonString(binding)
+                    try requireSnapshotWrite(upsertSessionBindingRow(sessionId: sid, bindingJson: json, updatedAt: now))
+                }
+            }
+            for (sid, cfg) in config.sessionInferenceConfigs {
+                do {
+                    let json = try Self.jsonString(cfg)
+                    try requireSnapshotWrite(upsertSessionInferenceConfigRow(sessionId: sid, configJson: json, updatedAt: now))
+                }
+            }
+            // Skipped entirely when the guard above kept the existing rows —
+            // re-inserting an empty list would be a no-op, but stepping over it
+            // keeps the "preserve" branch obviously side-effect-free.
+            if !preserveAgentLoop {
+                for (idx, eid) in config.agentLoopModelEntryIds.enumerated() {
+                    try requireSnapshotWrite(insertAgentLoopIdRow(kind: "entry", targetId: eid, sortOrder: idx))
+                }
+                for (idx, gid) in config.agentLoopGroupIds.enumerated() {
+                    try requireSnapshotWrite(insertAgentLoopIdRow(kind: "group", targetId: gid, sortOrder: idx))
+                }
+            }
 
-        Self.exec(db: db, "COMMIT")
-        let c = counts()
-        logger.info("[v3] bulkReplace done: instances=\(c.instances) entries=\(c.entries) groups=\(c.groups)")
+            try requireSnapshotWrite(Self.exec(db: db, "COMMIT") == SQLITE_OK)
+            committed = true
+            let c = counts()
+            logger.info("[v3] bulkReplace done: instances=\(c.instances) entries=\(c.entries) groups=\(c.groups)")
+            return true
+        } catch {
+            logger.error("[v3] provider snapshot not committed; mirror and sync must not advance")
+            return false
+        }
     }
 
     /// Build a `ProviderConfig` value from the current DB contents.
@@ -930,8 +1031,7 @@ actor ProviderConfigDB {
             return false
         }
         logger.info("[v3] migrateFromLegacyJSON: ingesting \(config.instances.count) instances / \(config.modelEntries.count) entries / \(config.modelGroups.count) groups")
-        bulkReplace(from: config)
-        return true
+        return bulkReplace(from: config)
     }
 
     // MARK: - Per-record API (used by V3 hydrator inbound merges in S5)
@@ -960,25 +1060,19 @@ actor ProviderConfigDB {
         isEnabled: Bool, sortOrder: Int,
         secretBlob: String?, secretKind: String?, secretUpdatedAt: Double?,
         createdAt: Double, updatedAt: Double, extrasJson: String?,
-        customUserAgent: String?,
-        azureMode: Bool = false
+        customUserAgent: String?, azureMode: Bool = false
     ) -> Bool {
         guard let db else { return false }
         // LWW: skip if local row has updated_at >= incoming.
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT updated_at FROM provider_instances WHERE id = ?", -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-            if sqlite3_step(stmt) == SQLITE_ROW {
-                let localTs = sqlite3_column_double(stmt, 0)
-                sqlite3_finalize(stmt)
-                if localTs >= updatedAt {
-                    return false
-                }
-            } else {
-                sqlite3_finalize(stmt)
-            }
-        }
-        upsertInstanceRow(
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT updated_at FROM provider_instances WHERE id = ?1", -1, &stmt, nil) == SQLITE_OK,
+              let stmt,
+              sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        let rc = sqlite3_step(stmt)
+        if rc == SQLITE_ROW, sqlite3_column_double(stmt, 0) >= updatedAt { return false }
+        guard rc == SQLITE_ROW || rc == SQLITE_DONE else { return false }
+        return upsertInstanceRow(
             id: id, label: label, providerType: providerType,
             credentialType: credentialType, customBaseURL: customBaseURL,
             appendV1Suffix: appendV1Suffix,
@@ -986,10 +1080,170 @@ actor ProviderConfigDB {
             isEnabled: isEnabled, sortOrder: sortOrder,
             secretBlob: secretBlob, secretKind: secretKind, secretUpdatedAt: secretUpdatedAt,
             createdAt: createdAt, updatedAt: updatedAt, extrasJson: extrasJson,
-            customUserAgent: customUserAgent,
-            azureMode: azureMode
+            customUserAgent: customUserAgent, azureMode: azureMode
         )
-        return true
+    }
+
+    enum InboundInstanceApply: Equatable { case applied, superseded, failed }
+    enum InboundInstanceDelete: Equatable { case deleted, superseded, failed }
+    enum InboundInstanceFingerprint: Equatable { case row(String), missing, failed }
+
+    /// Result-bearing version used by the durable inbound queue. Existing
+    /// callers keep the Bool API; this path distinguishes an LWW no-op from
+    /// an SQLite failure so only a durable outcome can acknowledge the journal.
+    func applyInstanceFromInbound(
+        id: String, label: String, providerType: String,
+        credentialType: String?, customBaseURL: String?, appendV1Suffix: Bool,
+        imageEndpointMode: String?, imageEndpointResolved: String?,
+        isEnabled: Bool, sortOrder: Int,
+        secretBlob: String?, secretKind: String?, secretUpdatedAt: Double?,
+        createdAt: Double, updatedAt: Double, extrasJson: String?,
+        customUserAgent: String?, azureMode: Bool = false
+    ) -> InboundInstanceApply {
+        // Re-check policy inside the SQLite actor so a scope change while this
+        // call was waiting for actor isolation cannot apply a stale tombstone.
+        guard UploadPolicy.allowsRecordType("ProviderInstanceV3"),
+              let db, !snapshotWritesBlocked else { return .failed }
+        var stmt: OpaquePointer?
+        let prepareResult = sqlite3_prepare_v2(db, "SELECT updated_at FROM provider_instances WHERE id = ?1", -1, &stmt, nil)
+        guard prepareResult == SQLITE_OK, let prepared = stmt else {
+            if let pendingStatement = stmt { sqlite3_finalize(pendingStatement) }
+            stmt = nil
+            return .failed
+        }
+        guard sqlite3_bind_text(prepared, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else {
+            sqlite3_finalize(prepared)
+            stmt = nil
+            return .failed
+        }
+        let rc = sqlite3_step(prepared)
+        let localIsNewer = rc == SQLITE_ROW && sqlite3_column_double(prepared, 0) >= updatedAt
+        sqlite3_finalize(prepared)
+        stmt = nil
+        if localIsNewer { return .superseded }
+        guard rc == SQLITE_ROW || rc == SQLITE_DONE else { return .failed }
+        let applied = upsertInstanceRow(
+            id: id, label: label, providerType: providerType,
+            credentialType: credentialType, customBaseURL: customBaseURL,
+            appendV1Suffix: appendV1Suffix,
+            imageEndpointMode: imageEndpointMode, imageEndpointResolved: imageEndpointResolved,
+            isEnabled: isEnabled, sortOrder: sortOrder,
+            secretBlob: secretBlob, secretKind: secretKind, secretUpdatedAt: secretUpdatedAt,
+            createdAt: createdAt, updatedAt: updatedAt, extrasJson: extrasJson,
+            customUserAgent: customUserAgent, azureMode: azureMode
+        )
+        return applied ? .applied : .failed
+    }
+
+    /// Read a framed hash of every instance column, including the encrypted
+    /// secret blob. The digest is local-only and never includes secret bytes in logs.
+    func inboundInstanceFingerprint(id: String) -> InboundInstanceFingerprint {
+        guard let db, !snapshotWritesBlocked else { return .failed }
+        do { return try readInboundInstanceFingerprint(db: db, id: id).map(InboundInstanceFingerprint.row) ?? .missing }
+        catch { return .failed }
+    }
+
+    /// Compare-and-delete under one SQLite savepoint. A changed row means the
+    /// pending remote tombstone was superseded; SQL/storage failures stay queued.
+    func deleteInstanceRow(id: String, expectedFingerprint: String) -> InboundInstanceDelete {
+        guard UploadPolicy.allowsRecordType("ProviderInstanceV3"),
+              let db, !snapshotWritesBlocked else { return .failed }
+        guard Self.exec(db: db, "SAVEPOINT minis_provider_inbound_delete") == SQLITE_OK else { return .failed }
+        do {
+            let current = try readInboundInstanceFingerprint(db: db, id: id)
+            if let current {
+                guard current == expectedFingerprint else {
+                    try finishInboundDelete(db: db, rollback: true)
+                    return .superseded
+                }
+                try ProviderAdapterBindingStorage.deleteInstance(db: db, instanceID: id)
+            } else {
+                guard expectedFingerprint == "missing" else {
+                    try finishInboundDelete(db: db, rollback: true)
+                    return .superseded
+                }
+                // Idempotent cleanup also removes a legacy orphaned local binding.
+                try ProviderAdapterBindingStorage.deleteInstance(db: db, instanceID: id)
+            }
+            try finishInboundDelete(db: db, rollback: false)
+            return .deleted
+        } catch {
+            do { try finishInboundDelete(db: db, rollback: true) }
+            catch { snapshotWritesBlocked = true }
+            return .failed
+        }
+    }
+
+    private func readInboundInstanceFingerprint(db: OpaquePointer, id: String) throws -> String? {
+        let sql = """
+            SELECT id, label, provider_type, credential_type, custom_base_url,
+                   append_v1_suffix, image_endpoint_mode, image_endpoint_resolved,
+                   custom_user_agent, azure_mode, is_enabled, sort_order,
+                   created_at, updated_at, secret_blob, secret_kind, secret_updated_at, extras_json
+            FROM provider_instances WHERE id = ?1
+            """
+        var stmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else { throw SnapshotCommitError.sqlite(prepared) }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else {
+            throw SnapshotCommitError.incompleteRead
+        }
+        let rc = sqlite3_step(stmt)
+        if rc == SQLITE_DONE { return nil }
+        guard rc == SQLITE_ROW else { throw SnapshotCommitError.sqlite(rc) }
+        var material = Data()
+        for column in 0..<18 {
+            let type = sqlite3_column_type(stmt, column)
+            var payload = Data()
+            let tag: UInt8
+            switch type {
+            case SQLITE_NULL:
+                tag = 0
+            case SQLITE_INTEGER:
+                tag = 1
+                var value = UInt64(bitPattern: sqlite3_column_int64(stmt, column)).bigEndian
+                withUnsafeBytes(of: &value) { payload.append(contentsOf: $0) }
+            case SQLITE_FLOAT:
+                tag = 2
+                var value = sqlite3_column_double(stmt, column).bitPattern.bigEndian
+                withUnsafeBytes(of: &value) { payload.append(contentsOf: $0) }
+            case SQLITE_TEXT:
+                tag = 3
+                let count = Int(sqlite3_column_bytes(stmt, column))
+                if count > 0 {
+                    guard let bytes = sqlite3_column_text(stmt, column) else { throw SnapshotCommitError.incompleteRead }
+                    payload = Data(bytes: UnsafeRawPointer(bytes), count: count)
+                }
+            case SQLITE_BLOB:
+                tag = 4
+                let count = Int(sqlite3_column_bytes(stmt, column))
+                if count > 0 {
+                    guard let bytes = sqlite3_column_blob(stmt, column) else { throw SnapshotCommitError.incompleteRead }
+                    payload = Data(bytes: UnsafeRawPointer(bytes), count: count)
+                }
+            default:
+                throw SnapshotCommitError.incompleteRead
+            }
+            material.append(tag)
+            var length = UInt64(payload.count).bigEndian
+            withUnsafeBytes(of: &length) { material.append(contentsOf: $0) }
+            material.append(payload)
+        }
+        return SHA256.hash(data: material).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func finishInboundDelete(db: OpaquePointer, rollback: Bool) throws {
+        if rollback {
+            guard Self.exec(db: db, "ROLLBACK TO SAVEPOINT minis_provider_inbound_delete") == SQLITE_OK else {
+                snapshotWritesBlocked = true
+                throw SnapshotCommitError.incompleteRead
+            }
+        }
+        guard Self.exec(db: db, "RELEASE SAVEPOINT minis_provider_inbound_delete") == SQLITE_OK else {
+            snapshotWritesBlocked = true
+            throw SnapshotCommitError.incompleteRead
+        }
     }
 
     func upsertEntryFromInbound(
@@ -1046,14 +1300,13 @@ actor ProviderConfigDB {
             effUserModifiedAt = localUM
         }
 
-        upsertEntryRow(
+        return upsertEntryRow(
             id: id, providerInstanceId: providerInstanceId,
             baseModelJson: baseModelJson, overridesJson: effOverridesJson,
             isCustom: isCustom, isHidden: effIsHidden,
             userModifiedAt: effUserModifiedAt,
             sortOrder: sortOrder, updatedAt: updatedAt, extrasJson: extrasJson
         )
-        return true
     }
 
     /// [T-icloud-provider-sync-consistency] Inbound merge for a group record.
@@ -1209,7 +1462,7 @@ actor ProviderConfigDB {
         }
 
         let finalMemberJSON = (try? Self.jsonString(finalMembers)) ?? "[]"
-        upsertGroupRow(
+        return upsertGroupRow(
             id: id, name: useName, strategy: useStrategy, fallbackStrategy: useFallback,
             defaultThinkingLevel: useThinking,
             contextLimitTokens: useCtx,
@@ -1219,41 +1472,76 @@ actor ProviderConfigDB {
             removedMembersJson: Self.encodeMemberTimestamps(finalRemoved),
             addedMembersJson: Self.encodeMemberTimestamps(finalAdded)
         )
-        return true
     }
 
     /// Delete a row by id. Used by V3 deletionApplier paths. Cascading FK
     /// on provider_model_entries.provider_instance_id removes dependent
     /// entries when an instance is deleted.
-    func deleteInstanceRow(id: String) {
-        guard let db else { return }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "DELETE FROM provider_instances WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
+    @discardableResult
+    func deleteInstanceRow(id: String) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
+        let ownsTransaction = sqlite3_get_autocommit(db) != 0
+        do {
+            try ProviderAdapterBindingStorage.deleteInstance(db: db, instanceID: id)
+            return true
+        } catch {
+            if ownsTransaction && sqlite3_get_autocommit(db) == 0,
+               Self.exec(db: db, "ROLLBACK") != SQLITE_OK {
+                snapshotWritesBlocked = true
+            }
+            logger.error("[adapter] instance deletion failed; no partial cleanup accepted")
+            return false
+        }
     }
 
-    func deleteEntryRow(id: String) {
-        guard let db else { return }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "DELETE FROM provider_model_entries WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
+    /// Non-mutating runtime lookup. Unlike editor observation, an absent
+    /// binding stays absent and does not allocate an empty record.
+    func adapterBindingIfPresent(instanceID: String) throws -> ProviderAdapterBinding? {
+        guard let db, adapterStorageReady, !snapshotWritesBlocked else { throw ProviderAdapterBindingStorage.Failure.unavailable }
+        return try ProviderAdapterBindingStorage.readIfPresent(db: db, instanceID: instanceID)
     }
 
-    func deleteGroupRow(id: String) {
-        guard let db else { return }
+    /// Every editor observation, including an empty slot, has a persisted version token.
+    /// A record is returned only after a successful commit; UI must await it.
+    func adapterBinding(instanceID: String) throws -> ProviderAdapterBindingStorage.Record {
+        guard let db, adapterStorageReady, !snapshotWritesBlocked else { throw ProviderAdapterBindingStorage.Failure.unavailable }
+        return try ProviderAdapterBindingStorage.load(db: db, instanceID: instanceID)
+    }
+
+    func saveAdapterBinding(instanceID: String, binding: ProviderAdapterBinding,
+                            expected: ProviderAdapterBindingStorage.Record) throws -> ProviderAdapterBindingStorage.Record {
+        guard let db, adapterStorageReady, !snapshotWritesBlocked else { throw ProviderAdapterBindingStorage.Failure.unavailable }
+        return try ProviderAdapterBindingStorage.save(db: db, instanceID: instanceID, binding: binding, expected: expected)
+    }
+
+    func clearAdapterBinding(expected: ProviderAdapterBindingStorage.Record) throws -> ProviderAdapterBindingStorage.Record {
+        guard let db, adapterStorageReady, !snapshotWritesBlocked else { throw ProviderAdapterBindingStorage.Failure.unavailable }
+        return try ProviderAdapterBindingStorage.clear(db: db, expected: expected)
+    }
+
+    @discardableResult
+    func deleteEntryRow(id: String) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "DELETE FROM provider_model_groups WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, "DELETE FROM provider_model_entries WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE
+    }
+
+    @discardableResult
+    func deleteGroupRow(id: String) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "DELETE FROM provider_model_groups WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE
     }
 
     // MARK: - Per-table upsert helpers (private; used by bulkReplace + S3 mutates)
 
+    @discardableResult
     private func upsertInstanceRow(
         id: String, label: String, providerType: String,
         credentialType: String?, customBaseURL: String?, appendV1Suffix: Bool,
@@ -1263,47 +1551,66 @@ actor ProviderConfigDB {
         createdAt: Double, updatedAt: Double, extrasJson: String?,
         customUserAgent: String?,
         azureMode: Bool = false
-    ) {
-        guard let db else { return }
+    ) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         let sql = """
-            INSERT OR REPLACE INTO provider_instances
+            INSERT INTO provider_instances
             (id, label, provider_type, credential_type, custom_base_url,
              append_v1_suffix, image_endpoint_mode, image_endpoint_resolved,
              is_enabled, sort_order, secret_blob, secret_kind, secret_updated_at,
              created_at, updated_at, extras_json, custom_user_agent, azure_mode)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+            label = excluded.label,
+            provider_type = excluded.provider_type,
+            credential_type = excluded.credential_type,
+            custom_base_url = excluded.custom_base_url,
+            append_v1_suffix = excluded.append_v1_suffix,
+            image_endpoint_mode = excluded.image_endpoint_mode,
+            image_endpoint_resolved = excluded.image_endpoint_resolved,
+            is_enabled = excluded.is_enabled,
+            sort_order = excluded.sort_order,
+            secret_blob = excluded.secret_blob,
+            secret_kind = excluded.secret_kind,
+            secret_updated_at = excluded.secret_updated_at,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            extras_json = excluded.extras_json,
+            custom_user_agent = excluded.custom_user_agent,
+            azure_mode = excluded.azure_mode
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, label, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 3, providerType, -1, Self.SQLITE_TRANSIENT)
-        Self.bindOpt(stmt, 4, credentialType)
-        Self.bindOpt(stmt, 5, customBaseURL)
-        sqlite3_bind_int(stmt, 6, appendV1Suffix ? 1 : 0)
-        Self.bindOpt(stmt, 7, imageEndpointMode)
-        Self.bindOpt(stmt, 8, imageEndpointResolved)
-        sqlite3_bind_int(stmt, 9, isEnabled ? 1 : 0)
-        sqlite3_bind_int(stmt, 10, Int32(sortOrder))
-        Self.bindOpt(stmt, 11, secretBlob)
-        Self.bindOpt(stmt, 12, secretKind)
-        Self.bindOptDouble(stmt, 13, secretUpdatedAt)
-        sqlite3_bind_double(stmt, 14, createdAt)
-        sqlite3_bind_double(stmt, 15, updatedAt)
-        Self.bindOpt(stmt, 16, extrasJson)
-        Self.bindOpt(stmt, 17, customUserAgent)
-        sqlite3_bind_int(stmt, 18, azureMode ? 1 : 0)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, label, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 3, providerType, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 4, credentialType) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 5, customBaseURL) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 6, appendV1Suffix ? 1 : 0) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 7, imageEndpointMode) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 8, imageEndpointResolved) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 9, isEnabled ? 1 : 0) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 10, Int32(sortOrder)) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 11, secretBlob) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 12, secretKind) == SQLITE_OK else { return false }
+        guard Self.bindOptDouble(stmt, 13, secretUpdatedAt) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 14, createdAt) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 15, updatedAt) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 16, extrasJson) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 17, customUserAgent) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 18, azureMode ? 1 : 0) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
+    @discardableResult
     private func upsertEntryRow(
         id: String, providerInstanceId: String,
         baseModelJson: String, overridesJson: String?,
         isCustom: Bool, isHidden: Bool, userModifiedAt: Double?,
         sortOrder: Int, updatedAt: Double, extrasJson: String?
-    ) {
-        guard let db else { return }
+    ) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         let sql = """
             INSERT OR REPLACE INTO provider_model_entries
             (id, provider_instance_id, base_model_json, overrides_json,
@@ -1312,20 +1619,21 @@ actor ProviderConfigDB {
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, providerInstanceId, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 3, baseModelJson, -1, Self.SQLITE_TRANSIENT)
-        Self.bindOpt(stmt, 4, overridesJson)
-        sqlite3_bind_int(stmt, 5, isCustom ? 1 : 0)
-        sqlite3_bind_int(stmt, 6, isHidden ? 1 : 0)
-        Self.bindOptDouble(stmt, 7, userModifiedAt)
-        sqlite3_bind_int(stmt, 8, Int32(sortOrder))
-        sqlite3_bind_double(stmt, 9, updatedAt)
-        Self.bindOpt(stmt, 10, extrasJson)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, providerInstanceId, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 3, baseModelJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 4, overridesJson) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 5, isCustom ? 1 : 0) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 6, isHidden ? 1 : 0) == SQLITE_OK else { return false }
+        guard Self.bindOptDouble(stmt, 7, userModifiedAt) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 8, Int32(sortOrder)) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 9, updatedAt) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 10, extrasJson) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
+    @discardableResult
     private func upsertGroupRow(
         id: String, name: String, strategy: String, fallbackStrategy: String,
         defaultThinkingLevel: String?, contextLimitTokens: Int?,
@@ -1333,8 +1641,8 @@ actor ProviderConfigDB {
         sortOrder: Int, updatedAt: Double, extrasJson: String?,
         removedMembersJson: String = "{}",
         addedMembersJson: String = "{}"
-    ) {
-        guard let db else { return }
+    ) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         let sql = """
             INSERT OR REPLACE INTO provider_model_groups
             (id, name, strategy, fallback_strategy, default_thinking_level,
@@ -1344,31 +1652,32 @@ actor ProviderConfigDB {
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, name, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 3, strategy, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 4, fallbackStrategy, -1, Self.SQLITE_TRANSIENT)
-        Self.bindOpt(stmt, 5, defaultThinkingLevel)
-        Self.bindOptInt(stmt, 6, contextLimitTokens)
-        Self.bindOptInt(stmt, 7, contextLimitRemembered)
-        sqlite3_bind_text(stmt, 8, memberEntryIdsJson, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_int(stmt, 9, Int32(sortOrder))
-        sqlite3_bind_double(stmt, 10, updatedAt)
-        Self.bindOpt(stmt, 11, extrasJson)
-        sqlite3_bind_text(stmt, 12, removedMembersJson, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 13, addedMembersJson, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, name, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 3, strategy, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 4, fallbackStrategy, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 5, defaultThinkingLevel) == SQLITE_OK else { return false }
+        guard Self.bindOptInt(stmt, 6, contextLimitTokens) == SQLITE_OK else { return false }
+        guard Self.bindOptInt(stmt, 7, contextLimitRemembered) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 8, memberEntryIdsJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 9, Int32(sortOrder)) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 10, updatedAt) == SQLITE_OK else { return false }
+        guard Self.bindOpt(stmt, 11, extrasJson) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 12, removedMembersJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 13, addedMembersJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
-    private func setLocalKVRow(_ key: String, value: String) {
-        guard let db else { return }
+    @discardableResult
+    private func setLocalKVRow(_ key: String, value: String) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO provider_local_kv (key, value) VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, key, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, value, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO provider_local_kv (key, value) VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, key, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, value, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
     /// [T-provider-entry-composite-key] Persist the legacyUuid→compositeKey map
@@ -1377,40 +1686,43 @@ actor ProviderConfigDB {
         setLocalKVRow("legacyUuidMap", value: json)
     }
 
-    private func upsertSessionBindingRow(sessionId: String, bindingJson: String, updatedAt: Double) {
-        guard let db else { return }
+    @discardableResult
+    private func upsertSessionBindingRow(sessionId: String, bindingJson: String, updatedAt: Double) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = "INSERT OR REPLACE INTO provider_session_bindings (session_id, binding_json, updated_at) VALUES (?, ?, ?)"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, sessionId, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, bindingJson, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_double(stmt, 3, updatedAt)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, sessionId, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, bindingJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 3, updatedAt) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
-    private func upsertSessionInferenceConfigRow(sessionId: String, configJson: String, updatedAt: Double) {
-        guard let db else { return }
+    @discardableResult
+    private func upsertSessionInferenceConfigRow(sessionId: String, configJson: String, updatedAt: Double) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = "INSERT OR REPLACE INTO provider_session_inference_configs (session_id, config_json, updated_at) VALUES (?, ?, ?)"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, sessionId, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, configJson, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_double(stmt, 3, updatedAt)
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, sessionId, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, configJson, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_double(stmt, 3, updatedAt) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
-    private func insertAgentLoopIdRow(kind: String, targetId: String, sortOrder: Int) {
-        guard let db else { return }
+    @discardableResult
+    private func insertAgentLoopIdRow(kind: String, targetId: String, sortOrder: Int) -> Bool {
+        guard let db, !snapshotWritesBlocked else { return false }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = "INSERT OR REPLACE INTO provider_agent_loop_ids (kind, target_id, sort_order) VALUES (?, ?, ?)"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(stmt, 1, kind, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, targetId, -1, Self.SQLITE_TRANSIENT)
-        sqlite3_bind_int(stmt, 3, Int32(sortOrder))
-        sqlite3_step(stmt)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 1, kind, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_text(stmt, 2, targetId, -1, Self.SQLITE_TRANSIENT) == SQLITE_OK else { return false }
+        guard sqlite3_bind_int(stmt, 3, Int32(sortOrder)) == SQLITE_OK else { return false }
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
     private func loadAllSessionBindings() -> [String: SessionModelBinding] {
@@ -1460,6 +1772,15 @@ actor ProviderConfigDB {
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM provider_agent_loop_ids", -1, &stmt, nil) == SQLITE_OK,
               sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int(stmt, 0))
+    }
+
+    private func agentLoopRowCountChecked() throws -> Int {
+        guard let db else { throw SnapshotCommitError.incompleteRead }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM provider_agent_loop_ids", -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW else { throw SnapshotCommitError.incompleteRead }
         return Int(sqlite3_column_int(stmt, 0))
     }
 
@@ -1563,27 +1884,30 @@ actor ProviderConfigDB {
 
     // MARK: - Bind helpers
 
-    private static func bindOpt(_ stmt: OpaquePointer?, _ idx: Int32, _ value: String?) {
+    @discardableResult
+    private static func bindOpt(_ stmt: OpaquePointer?, _ idx: Int32, _ value: String?) -> Int32 {
         if let v = value {
-            sqlite3_bind_text(stmt, idx, v, -1, Self.SQLITE_TRANSIENT)
+            return sqlite3_bind_text(stmt, idx, v, -1, Self.SQLITE_TRANSIENT)
         } else {
-            sqlite3_bind_null(stmt, idx)
+            return sqlite3_bind_null(stmt, idx)
         }
     }
 
-    private static func bindOptInt(_ stmt: OpaquePointer?, _ idx: Int32, _ value: Int?) {
+    @discardableResult
+    private static func bindOptInt(_ stmt: OpaquePointer?, _ idx: Int32, _ value: Int?) -> Int32 {
         if let v = value {
-            sqlite3_bind_int64(stmt, idx, Int64(v))
+            return sqlite3_bind_int64(stmt, idx, Int64(v))
         } else {
-            sqlite3_bind_null(stmt, idx)
+            return sqlite3_bind_null(stmt, idx)
         }
     }
 
-    private static func bindOptDouble(_ stmt: OpaquePointer?, _ idx: Int32, _ value: Double?) {
+    @discardableResult
+    private static func bindOptDouble(_ stmt: OpaquePointer?, _ idx: Int32, _ value: Double?) -> Int32 {
         if let v = value {
-            sqlite3_bind_double(stmt, idx, v)
+            return sqlite3_bind_double(stmt, idx, v)
         } else {
-            sqlite3_bind_null(stmt, idx)
+            return sqlite3_bind_null(stmt, idx)
         }
     }
 

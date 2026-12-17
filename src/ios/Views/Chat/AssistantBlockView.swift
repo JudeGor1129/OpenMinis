@@ -1,6 +1,138 @@
 import SwiftUI
 import Combine
 
+// MARK: - Tool calls in a single assistant reply
+
+/// Legacy uses a ForEach, V3 hosts each block in a separate collection cell.
+/// Share the disclosure across those cells without persisting UI state in chat
+/// history. Weak identity keys release the state with the owning message.
+@MainActor
+final class ChatToolTurn: ObservableObject {
+    private static let turns = NSMapTable<ChatMessage, ChatToolTurn>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
+    static func shared(for message: ChatMessage) -> ChatToolTurn {
+        if let turn = turns.object(forKey: message) { return turn }
+        let turn = ChatToolTurn(message: message)
+        turns.setObject(turn, forKey: message)
+        return turn
+    }
+
+    // Count calls across interleaved text, thinking and notices. Classify by
+    // kind so even a placeholder without a status has a stable position.
+    nonisolated static func isTool(_ kind: AssistantBlockKind) -> Bool {
+        switch kind {
+        case .text, .thinking, .info: return false
+        default: return true
+        }
+    }
+
+    @Published private var ids: [UUID] = []
+    @Published private var expandedInActivePhase: Bool?
+
+    private init(message: ChatMessage) {
+        // Only structural changes need a new window, never shell output deltas.
+        message.$blocks.map { blocks in
+            blocks.compactMap { Self.isTool($0.kind) ? $0.id : nil }
+        }.removeDuplicates().assign(to: &$ids)
+    }
+
+    struct Row: Equatable {
+        let showsCall: Bool
+        let disclosureCount: Int
+        let expanded: Bool
+    }
+
+    func row(for id: UUID, active: Bool) -> Row {
+        // A live expansion expires on completion, even if the user scrolled
+        // away and the hosting cell was recycled before the reply finished.
+        let expanded = expandedInActivePhase == active
+        let hidden = max(0, ids.count - (active ? 3 : 0))
+        return Row(showsCall: expanded || (active && ids.suffix(3).contains(id)),
+                   disclosureCount: ids.first == id ? hidden : 0, expanded: expanded)
+    }
+
+    func toggle(active: Bool) {
+        expandedInActivePhase = expandedInActivePhase == active ? nil : active
+    }
+}
+
+private struct ToolCallPresentation<Content: View>: View {
+    let message: ChatMessage
+    let block: AssistantBlock
+    let active: Bool
+    @ViewBuilder let content: (Bool) -> Content
+    var settings = ChatToolDisplaySettings()
+
+    private var awaitingAnswer: Bool {
+        guard case .userAskTool = block.kind, let id = block.toolUseId else { return false }
+        return UserAskCenter.shared.ask(forToolUseId: id)?.state == .pending
+    }
+
+    var body: some View {
+        Group {
+            if settings.autoCollapse {
+                FoldingToolCall(turn: ChatToolTurn.shared(for: message), blockID: block.id,
+                                active: active, awaitingAnswer: awaitingAnswer) {
+                    content(!settings.showDetails)
+                }
+            } else {
+                content(!settings.showDetails)
+            }
+        }
+        .onChange(of: settings.autoCollapse) { _ in
+            NotificationCenter.default.post(name: .minisAttachmentSizeChanged, object: "chat-tools")
+        }
+        .onChange(of: settings.showDetails) { _ in
+            NotificationCenter.default.post(name: .minisAttachmentSizeChanged, object: "chat-tools")
+        }
+    }
+}
+
+private struct FoldingToolCall<Content: View>: View {
+    @ObservedObject var turn: ChatToolTurn
+    let blockID: UUID
+    let active: Bool
+    let awaitingAnswer: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let row = turn.row(for: blockID, active: active)
+        let visible = row.showsCall || awaitingAnswer
+        Group {
+            if row.disclosureCount > 0 {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        turn.toggle(active: active)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
+                                .accessibilityHidden(true)
+                            Text(row.expanded ? AppLocalized("Collapse tool calls") : AppLocalized("Expand tool calls"))
+                            Text("\(row.disclosureCount)").monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.accentColor)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chatToolDisclosure")
+                    if visible { content() }
+                }
+            } else if visible {
+                content()
+            }
+        }
+        .onChange(of: row) { _ in
+            // The V3 height cache outlives its SwiftUI cells. Its existing
+            // coalesced size hook also invalidates offscreen zero-height rows.
+            NotificationCenter.default.post(name: .minisAttachmentSizeChanged, object: "chat-tools")
+        }
+    }
+}
+
 // MARK: - Assistant Block View (individual block — isolated invalidation)
 
 struct AssistantBlockView: View {
@@ -22,10 +154,16 @@ struct AssistantBlockView: View {
     private var isHighlighted: Bool { highlightedBlockId == block.id }
 
     var body: some View {
-        tracedContent
+        if ChatToolTurn.isTool(block.kind) {
+            ToolCallPresentation(message: message, block: block, active: isActiveMessage) { summaryOnly in
+                tracedContent(summaryOnly: summaryOnly)
+            }
+        } else {
+            tracedContent(summaryOnly: false)
+        }
     }
 
-    @ViewBuilder private var tracedContent: some View {
+    @ViewBuilder private func tracedContent(summaryOnly: Bool) -> some View {
         switch block.kind {
         case .text:
             if !block.content.isEmpty {
@@ -43,38 +181,39 @@ struct AssistantBlockView: View {
             )
             .padding(.vertical, 2)
         case .shellTool:
-            ToolCapsuleView(block: block, icon: "terminal", accentColor: .green,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "terminal", accentColor: .green,
                             commandStartTime: commandStartTime, onStop: onStop, browserPool: browserPool,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .fileReadTool:
-            ToolCapsuleView(block: block, icon: "doc.text", accentColor: .cyan,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "doc.text", accentColor: .cyan,
                             commandStartTime: commandStartTime, onStop: onStop,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .fileWriteTool:
-            ToolCapsuleView(block: block, icon: "doc.text.fill", accentColor: .blue,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "doc.text.fill", accentColor: .blue,
                             commandStartTime: commandStartTime, onStop: onStop,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .fileEditTool:
-            ToolCapsuleView(block: block, icon: "square.and.pencil", accentColor: .orange,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "square.and.pencil", accentColor: .orange,
                             commandStartTime: commandStartTime, onStop: onStop,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .browserTool:
-            ToolCapsuleView(block: block, icon: "globe", accentColor: .blue,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "globe", accentColor: .blue,
                             commandStartTime: commandStartTime, onStop: onStop, browserPool: browserPool,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .readImageTool:
-            ToolCapsuleView(block: block, icon: "photo", accentColor: .purple,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "photo", accentColor: .purple,
                             commandStartTime: commandStartTime, onStop: onStop,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .memoryTool:
-            ToolCapsuleView(block: block, icon: "brain.head.profile", accentColor: .pink,
+            ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "brain.head.profile", accentColor: .pink,
                             commandStartTime: commandStartTime, onStop: onStop,
                             toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
         case .userAskTool:
-            if let toolId = block.toolUseId, let ask = UserAskCenter.shared.ask(forToolUseId: toolId) {
+            if let toolId = block.toolUseId, let ask = UserAskCenter.shared.ask(forToolUseId: toolId),
+               !summaryOnly || ask.state == .pending {
                 userAskCard(ask)
             } else {
-                ToolCapsuleView(block: block, icon: "hand.tap", accentColor: .blue,
+                ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "hand.tap", accentColor: .blue,
                                 commandStartTime: commandStartTime, onStop: onStop,
                                 toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
             }
@@ -92,14 +231,14 @@ struct AssistantBlockView: View {
                 // fixes all four at once: same metrics as every other tool, a
                 // tappable detail sheet carrying the full arguments and result,
                 // and the sub agent accent so it still reads as agent work.
-                ToolCapsuleView(block: block, icon: "slider.horizontal.3",
+                ToolCapsuleView(block: block, summaryOnly: summaryOnly, icon: "slider.horizontal.3",
                                 accentColor: HelperAccent.color,
                                 commandStartTime: commandStartTime, onStop: onStop,
                                 toolSnapshots: toolSnapshots, detailBlock: $detailBlock)
             } else {
                 // [T-p2-helper-block-render] Own view: status / tier / elapsed /
                 // summary instead of the generic capsule's raw content.
-                HelperBlockView(block: block, detailBlock: $detailBlock)
+                HelperBlockView(block: block, detailBlock: $detailBlock, summaryOnly: summaryOnly)
             }
         case .info:
             let allLines = block.content.components(separatedBy: "\n").filter { !$0.isEmpty }
@@ -239,11 +378,88 @@ struct ShimmerOverlay: View {
     }
 }
 
+// MARK: - Live one-line summaries
+
+/// Never fall back to raw shell commands, arguments, results or error bodies.
+/// Keep status separate so a long title cannot push it off the trailing edge.
+struct ChatToolSummary {
+    let title: String
+    let status: String
+
+    init(block: AssistantBlock, helper: HelperBlockInfo? = nil) {
+        let raw = helper?.title ?? HelperBlockInfo.controlSummary(block) ?? block.toolSummary ?? ""
+        let line = raw.prefix(240).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        title = line.isEmpty ? Self.fallback(block.kind) : line
+        if let helper {
+            status = helper.statusText
+        } else {
+            switch block.toolStatus {
+            case .streaming(let bytes):
+                let preparing = AppLocalized("Preparing tool")
+                status = bytes > 0 ? "\(preparing) · \(bytes) B" : preparing
+            case .running: status = AppLocalized("Running")
+            case .success: status = AppLocalized("Completed")
+            case .failed: status = AppLocalized("Failed")
+            case .cancelled: status = AppLocalized("Cancelled")
+            case nil: status = ""
+            }
+        }
+    }
+
+    private static func fallback(_ kind: AssistantBlockKind) -> String {
+        switch kind {
+        case .shellTool: return AppLocalized("Shell command")
+        case .browserTool: return AppLocalized("Browser action")
+        case .fileReadTool: return AppLocalized("Read file")
+        case .fileWriteTool: return AppLocalized("Write file")
+        case .fileEditTool: return AppLocalized("Edit file")
+        case .readImageTool: return AppLocalized("Read image")
+        case .memoryTool: return AppLocalized("Memory")
+        case .delegateTool: return AppLocalized("Agent")
+        case .userAskTool: return AppLocalized("User Interaction")
+        default: return AppLocalized("Tool call")
+        }
+    }
+}
+
+struct ChatToolSummaryButton: View {
+    let summary: ChatToolSummary
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Text(verbatim: summary.title)
+                    .truncationMode(.tail)
+                if !summary.status.isEmpty {
+                    Text(verbatim: summary.status)
+                        .foregroundColor(.secondary)
+                        .layoutPriority(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: summary.title))
+        .accessibilityValue(Text(verbatim: summary.status))
+        .accessibilityHint(AppLocalized("Open tool details"))
+        .accessibilityIdentifier("chatToolSummary")
+    }
+}
+
 // MARK: - Tool Capsule View (unified pill for all tool types)
 
 struct ToolCapsuleView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var block: AssistantBlock
+    let summaryOnly: Bool
     let icon: String
     let accentColor: Color
     var commandStartTime: Date?
@@ -398,8 +614,7 @@ struct ToolCapsuleView: View {
         tracedContent
     }
 
-    @ViewBuilder private var tracedContent: some View {
-        HStack {
+    private var capsule: some View {
             HStack(spacing: 8) {
                 // Status indicator / icon
                 statusOrIcon
@@ -422,6 +637,9 @@ struct ToolCapsuleView: View {
                         // glyph, which is what the report is about.
                         .foregroundStyle(isSubAgentControl ? accentColor : ChatColors.primaryText)
                         .lineLimit(1)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint(AppLocalized("Open tool details"))
+                        .accessibilityAction { detailBlock = block }
                     if isStreaming {
                         ForEach(0..<3, id: \.self) { i in
                             Text(".")
@@ -489,6 +707,21 @@ struct ToolCapsuleView: View {
             .onTapGesture {
                 detailBlock = block
             }
+    }
+
+    @ViewBuilder private var toolRow: some View {
+        if summaryOnly {
+            ChatToolSummaryButton(summary: ChatToolSummary(block: block)) {
+                detailBlock = block
+            }
+        } else {
+            capsule
+        }
+    }
+
+    private var tracedContent: some View {
+        HStack {
+            toolRow
             .contextMenu {
                 // [T-ios-msg-contextmenu-recursion-crash] Gate the eager menu
                 // tree behind an Equatable key so this tool cell's body churn
@@ -549,6 +782,16 @@ struct ToolCapsuleView: View {
                     }
                 }
                 .equatable()
+            }
+            if summaryOnly, case .running = block.toolStatus, let onStop {
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .foregroundColor(.red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLocalized("Stop generating"))
             }
             // [T-tool-bg-suspended-hint] Yellow ⓘ just outside the capsule's
             // trailing edge when this tool was likely suspended by the OS in the

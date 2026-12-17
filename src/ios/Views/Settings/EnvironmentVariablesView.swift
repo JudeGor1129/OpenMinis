@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 struct EnvironmentVariablesView: View {
@@ -33,6 +34,11 @@ struct EnvironmentVariablesView: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink { MinisEnvironmentExchange() } label: {
+                    Label(AppLocalized("Import or export JSON"), systemImage: "arrow.up.arrow.down")
+                }
+            }
             Section {
                 Toggle("Privacy Mode", isOn: $privacy.enabled)
             } footer: {
@@ -348,5 +354,118 @@ private struct EnvVarFormSheet: View {
                 focusedField = .key
             }
         }
+    }
+}
+
+
+private struct MinisEnvironmentFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, data.count <= 1_048_576
+        else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct MinisEnvironmentExchange: View {
+    private struct Item: Codable { let key, value, note: String }
+    private struct Payload: Codable { let version: Int; let items: [Item] }
+    @ObservedObject private var store = EnvVarStore.shared
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var confirmExport = false
+    @State private var file: MinisEnvironmentFile?
+    @State private var pending: [Item] = []
+    @State private var selected = Set<String>()
+    @State private var failed = false
+    @State private var finished = false
+
+    var body: some View {
+        List {
+            Section {
+                Button(AppLocalized("Import JSON")) { pending = []; importing = true }
+                if !pending.isEmpty {
+                    ForEach(pending, id: \.key) { item in Text(item.key) }
+                    Button(AppLocalized("Add listed variables")) {
+                        var anyFailed = false
+                        for item in pending where !store.entries.contains(where: { $0.key == item.key }) {
+                            store.add(key: item.key, value: item.value, note: item.note)
+                            if !store.entries.contains(where: { $0.key == item.key }) { anyFailed = true }
+                        }
+                        pending = []
+                        if anyFailed { failed = true } else { finished = true }
+                    }
+                    Button("Cancel", role: .cancel) { pending = [] }
+                }
+            } footer: { Text(AppLocalized("Existing keys are skipped. Import only files you trust.")) }
+            Section {
+                ForEach(store.entries) { item in
+                    Button {
+                        if !selected.insert(item.id).inserted { selected.remove(item.id) }
+                    } label: {
+                        Label(item.key, systemImage: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    }
+                }
+                Button(AppLocalized("Export selected variables")) { confirmExport = true }
+                    .disabled(selected.isEmpty)
+            } footer: { Text(AppLocalized("This JSON file includes unencrypted values. Save it in a private location.")) }
+        }
+        .navigationTitle(AppLocalized("Import or export JSON"))
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            guard case let .success(url) = result else { return }
+            Task {
+                do {
+                    let payload = try await Task.detached(priority: .userInitiated) {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        let attrs = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        guard attrs.isRegularFile == true, (attrs.fileSize ?? Int.max) <= 1_048_576 else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        guard let data = try handle.read(upToCount: 1_048_577), data.count <= 1_048_576 else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        return try JSONDecoder().decode(Payload.self, from: data)
+                    }.value
+                    var seen = Set<String>()
+                    guard payload.version == 1, payload.items.count <= 256, payload.items.allSatisfy({
+                        EnvVarStore.isValidKey($0.key) && $0.key == $0.key.uppercased() && $0.key.utf8.count <= 256 &&
+                        seen.insert($0.key).inserted && $0.note.utf8.count <= 4096 && $0.value.utf8.count <= 65536 &&
+                        $0.value.utf8.allSatisfy { byte in byte == 9 || (32...126).contains(byte) }
+                    }) else { throw CocoaError(.fileReadCorruptFile) }
+                    let existing = Set(store.entries.map(\.key))
+                    pending = payload.items.filter { !existing.contains($0.key) }
+                    if pending.isEmpty { finished = true }
+                } catch { failed = true }
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: file, contentType: .json, defaultFilename: "MinisVariables") { result in
+            file = nil
+            if case .failure = result { failed = true }
+        }
+        .confirmationDialog(AppLocalized("This JSON file includes unencrypted values. Save it in a private location."),
+                            isPresented: $confirmExport, titleVisibility: .visible) {
+            Button(AppLocalized("Export selected variables"), role: .destructive) {
+                do {
+                    let items = try store.entries.filter { selected.contains($0.id) }.map { item -> Item in
+                        guard let value = store.value(forKey: item.key), value.utf8.count <= 65536,
+                              item.key.utf8.count <= 256, item.note.utf8.count <= 4096 else { throw CocoaError(.fileReadUnknown) }
+                        return Item(key: item.key, value: value, note: item.note)
+                    }
+                    let data = try JSONEncoder().encode(Payload(version: 1, items: items))
+                    guard !items.isEmpty, items.count <= 256, data.count <= 1_048_576 else { throw CocoaError(.fileWriteUnknown) }
+                    file = MinisEnvironmentFile(data: data); exporting = true
+                } catch { failed = true }
+            }
+        }
+        .alert("Operation Failed", isPresented: $failed) { Button("OK") {} }
+        .alert("Done", isPresented: $finished) { Button("OK") {} }
     }
 }

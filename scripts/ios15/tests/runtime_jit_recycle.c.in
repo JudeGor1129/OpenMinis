@@ -1,0 +1,88 @@
+// Exercise the production allocator, pass barrier and sweep. No executable
+// mapping or guest code: the Apple cache maintenance calls are spies.
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+@@SIZE@@
+static uint8_t storage[1 << 20], *region = storage;
+static intptr_t rw_delta;
+static const char *rec_file;
+static bool aot_only, writing;
+static _Atomic size_t region_used;
+static _Atomic bool region_full;
+static unsigned invalidated, grants;
+static pthread_mutex_t reg_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t cm_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t loopmap_lock=PTHREAD_MUTEX_INITIALIZER;
+static unsigned cm_nsegs, nloopmaps, mod_next_cap=2, mod_next_idx[2];
+struct reg_entry { struct reg_entry *next; void *seg; };
+#define REG_BUCKETS 2
+static struct reg_entry *buckets[2], **reg_table=buckets;
+static void jit_write_begin(void) { assert(!writing); writing=true; }
+static void sys_icache_invalidate(void *p, size_t n) {
+    assert(writing && p==storage+48 && n==sizeof(storage)-48); invalidated++;
+}
+static void jit_exec_ready(void) { assert(writing); writing=false; grants++; }
+@@ALLOCATOR@@
+#include "minis_jit_recycle.inc"
+struct asbestos { pthread_mutex_t lock; unsigned invalidate_gen; unsigned drops; };
+struct frame { void *last_block; uint64_t fault_stream; long ret_cache[4]; };
+struct tlb { void *block_cache[4]; struct frame *frame; uint64_t minis_arena_epoch; };
+#define lock(x) pthread_mutex_lock(x)
+#define unlock(x) pthread_mutex_unlock(x)
+#include "minis_jit_dispatch.inc"
+static void minis_drop_blocks(struct asbestos *a) {
+    assert(!minis_running); ++a->drops;
+}
+static void *other_reader(void *arg) {
+    struct tlb *t = arg;
+    minis_dispatch_enter(t);
+    assert(region_alloc(REGION_SIZE)==NULL);
+    assert(minis_jit_recycle_pending());
+    minis_dispatch_leave(NULL);
+    return NULL;
+}
+int main(void) {
+    const char *bad[]={"-1","0","121","1M","9999999999999"};
+    for(unsigned j=0;j<5;j++) {
+        setenv("ISH_JIT_REGION_MB",bad[j],1); minis_set_region_size();
+        assert(REGION_SIZE == 120u << 20);
+    }
+    setenv("ISH_JIT_REGION_MB","1",1); minis_set_region_size();
+    assert(REGION_SIZE==sizeof(storage));
+    memset(storage,0x4d,48); assert(region_alloc(47)==storage);
+    rec_file="record"; minis_remember_stubs(); region_full=true;
+    assert(!minis_jit_recycle_pending()); rec_file=NULL;
+    aot_only=true; minis_remember_stubs(); assert(!minis_jit_recycle_pending());
+    aot_only=false; region_full=false; minis_remember_stubs();
+    struct minis_jit_space a={0},b={0};
+    pthread_mutex_init(&a.base.lock,NULL); pthread_mutex_init(&b.base.lock,NULL);
+    minis_space_register(&a); minis_space_register(&b);
+    struct frame f={0}; struct tlb t={.frame=&f},worker={0};
+    for (unsigned i=1;i<=16;i++) {
+        minis_dispatch_enter(&t);
+        assert(!f.last_block && !t.block_cache[2] && !f.ret_cache[3] && !f.fault_stream);
+        f.last_block=t.block_cache[2]=&b; f.ret_cache[3]=2; f.fault_stream=123;
+        assert(region_alloc(REGION_SIZE-48)==storage+48);
+        memset(storage+48,0xa7,REGION_SIZE-48);
+        buckets[1]=calloc(1,sizeof(*buckets[1])); buckets[1]->seg=malloc(32);
+        mod_next_idx[1]=nloopmaps=cm_nsegs=4;
+        pthread_t thread; assert(!pthread_create(&thread,NULL,other_reader,&worker));
+        assert(!pthread_join(thread,NULL));
+        assert(region_full && storage[48]==0xa7 && invalidated==i-1);
+        minis_dispatch_leave(NULL);
+        assert(minis_restarts==i && grants==i && invalidated==i && !region_full);
+        assert(a.base.drops==i && b.base.drops==i && b.base.invalidate_gen==i);
+        assert(region_used==48 && !mod_next_idx[1] && !cm_nsegs && !nloopmaps && !buckets[1]);
+        for(unsigned j=0;j<REGION_SIZE;j++) assert(storage[j]==(j<48?0x4d:0));
+    }
+    minis_space_destroy(&a.base); minis_space_destroy(&b.base); assert(!minis_spaces);
+    puts("PASS: 16 arena resets, two address spaces, stale frame, PIC, W^X spies, full byte check and same-address reuse");
+}

@@ -17,7 +17,7 @@ func os_proc_available_memory() -> Int {
 func AppLocalized(_ text: String) -> String { text }
 enum ProviderType {
     case openAI, openAIResponses, anthropic, gemini, antigravity, openRouter
-    case xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported
+    case xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, customAdapter, unsupported
 
     var defaultModality: ModelModality {
         preconditionFailure("Wire fixture must not consult application capability defaults")

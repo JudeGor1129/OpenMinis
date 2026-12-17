@@ -724,6 +724,7 @@ struct SyncedDevice: Syncable {
     /// App version code (e.g. CFBundleVersion as Int) — see §3.6.6 for use
     /// alongside minimumCompatibleVersion.
     var appVersion: Int
+    var platform: String = ""
 
     static let syncMetadata: SyncTypeMetadata<SyncedDevice> = {
         typealias F = FieldDescriptor<SyncedDevice>
@@ -737,6 +738,7 @@ struct SyncedDevice: Syncable {
                 F.date("lastSeen",      \SyncedDevice.lastSeen),
                 F.string("osVersion",   \SyncedDevice.osVersion),
                 F.string("uploadTypes", \SyncedDevice.uploadTypes),
+                F.string("platform",    \SyncedDevice.platform),
                 F.int("appVersion",     \SyncedDevice.appVersion),
             ],
             conflictPolicy: .alwaysAccept,

@@ -816,6 +816,17 @@ extension AIChatViewModel {
     ///   agentHistory + the compact cache, which the loop consumes fresh via
     ///   effectiveAgentHistory() on its next API call — so no special resume
     ///   handoff is needed.
+    func retryFailedCompact() {
+        guard let failed = failedCompact, failed.session == sessionId,
+              !isProcessing, !isCompacting, !Task.isCancelled else { return }
+        failedCompact = nil
+        guard messages.contains(where: { $0.id == failed.boundary && !$0.isCompactedHistory }) else { return }
+        startCompactTask(origin: .slashCommand) { [self] in
+            guard sessionId == failed.session, !Task.isCancelled else { return }
+            await compactBefore(failed.boundary, includesBoundary: failed.includesBoundary)
+        }
+    }
+
     func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
                         allowDuringProcessing: Bool = false) async {
         guard allowDuringProcessing || !isProcessing else {
@@ -828,6 +839,7 @@ extension AIChatViewModel {
             return
         }
         guard let sessionId else { return }
+        failedCompact = nil
         // [T-ios-compact-model-fallback] Per-RUN state: a model that was out of
         // quota an hour ago may be fine now, so the burn list must not persist
         // across compactions. `isCompacting` above makes runs non-overlapping,
@@ -1071,6 +1083,9 @@ extension AIChatViewModel {
             // retried at all.
             let didSegment = Self.isSegmentRetryableError(error)
             logger.error("[Compact] Summary generation failed (segmented=\(didSegment)): \(error)")
+            if !Task.isCancelled, self.sessionId == sessionId {
+                failedCompact = (sessionId, chatMessageId, includesBoundary)
+            }
             statusMsg.content = didSegment
                 ? "Compaction failed after retrying in segments: \(error.localizedDescription)"
                 : "Compaction failed: \(error.localizedDescription)"
@@ -1130,6 +1145,9 @@ extension AIChatViewModel {
         }
         guard let lastCompactedMessageId = lcmIdResolved else {
             logger.error("[Compact] Cannot write v2 marker: no agentHistory entry in [0..\(endExclusive)) has a persisted dbMessageId. Aborting compact.")
+            if !Task.isCancelled, self.sessionId == sessionId {
+                failedCompact = (sessionId, chatMessageId, includesBoundary)
+            }
             statusMsg.content = "Compaction failed: could not anchor marker to a persisted message."
             statusMsg.isCompactLoading = false
             return

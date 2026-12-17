@@ -650,7 +650,7 @@ extension AIChatViewModel {
 
         let prompt = """
         Based on the following conversation, generate a short title (max 6 words) that captures the topic. \
-        Also pick a task category from: code, writing, research, analysis, creative, chat, math, translation, health, finance, travel, education, design, productivity, support, other.
+        Also pick a task category from: code, writing, research, analysis, creative, chat, math, translation, health, finance, travel, education, design, productivity, support, bug, review, devops, device, agent, other.
 
         \(folderSegment)\(langInjection)
 

@@ -96,6 +96,9 @@ struct ModelPickerConfig {
     var existingIds: (@MainActor () -> Set<String>)?
     var headerNote: String?
     var showGroups: Bool = true
+    /// Show the session-scoped Recent models section. Other picker modes (voice,
+    /// group editing, Agent Loop) opt out so their lists stay task-specific.
+    var showRecent: Bool = false
     var showCreateGroup: Bool = false
     var createGroupDirection: VoiceDirection?
     var dismissOnSelect: Bool = true
@@ -244,11 +247,65 @@ struct ModelPickerConfig {
     }
 }
 
+// MARK: - Recent model selections
+
+/// Small, local-only history for the session model picker. The entry id includes
+/// the provider instance, so two providers exposing the same model id remain
+/// distinct while repeated picks of one provider/model are de-duplicated.
+@MainActor
+final class RecentModelSelectionStore: ObservableObject {
+    static let shared = RecentModelSelectionStore()
+    static let capacity = 8
+    private let defaults: UserDefaults
+    private static let defaultsKey = "modelPicker.recentEntryIDs.v1"
+
+    @Published private(set) var revision: UInt = 0
+    private(set) var entryIDs: [String] = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.defaultsKey),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            entryIDs = Self.normalized(decoded)
+        }
+    }
+
+    func record(_ entryID: String) {
+        let id = entryID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        entryIDs.removeAll { $0 == id }
+        entryIDs.insert(id, at: 0)
+        entryIDs = Array(entryIDs.prefix(Self.capacity))
+        persist()
+        revision &+= 1
+    }
+
+    func clear() {
+        guard !entryIDs.isEmpty else { return }
+        entryIDs.removeAll(keepingCapacity: true)
+        persist()
+        revision &+= 1
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(entryIDs) else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
+    }
+
+    private static func normalized(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { !$0.isEmpty && seen.insert($0).inserted }.prefix(capacity).map { $0 }
+    }
+}
+
 // MARK: - UnifiedModelPicker
 
 struct UnifiedModelPicker: View {
     let config: ModelPickerConfig
     @ObservedObject private var store = ProviderConfigStore.shared
+    /// Observed so recording a model from another picker updates this list while
+    /// the session picker remains presented.
+    @ObservedObject private var recentSelections = RecentModelSelectionStore.shared
     /// Observed so the System voice rows rebuild when the available-voices roster
     /// changes (Enhanced/Premium pack download, Personal Voice creation).
     @ObservedObject private var systemVoiceRoster = SystemVoiceRoster.shared
@@ -366,6 +423,22 @@ struct UnifiedModelPicker: View {
 
     private var regularEntries: [ModelEntry] {
         candidateEntries.filter { !VoiceProviderResolver.isSystemEntry($0.providerInstanceId) }
+    }
+
+    /// Recent is derived from the current candidate pool instead of persisting
+    /// display data. Removed/hidden/disabled models therefore disappear without
+    /// migration, while the persisted composite entry id keeps providers with
+    /// the same model name distinct.
+    private var recentEntries: [ModelEntry] {
+        guard config.showRecent else { return [] }
+        var byID: [String: ModelEntry] = [:]
+        for entry in candidateEntries { byID[entry.id] = entry }
+        let query = debouncedSearch.lowercased()
+        return recentSelections.entryIDs.compactMap { id in
+            guard let entry = byID[id] else { return nil }
+            guard query.isEmpty || matchScore(entry.model.displayName, query: query) > 0 else { return nil }
+            return entry
+        }
     }
 
     /// [T-picker-cache-first] The expensive build (whole-table sort + per-entry
@@ -570,6 +643,22 @@ struct UnifiedModelPicker: View {
 
             // System now renders through the generic instanceSection loop below
             // (its synthetic instance leads entriesByInstance) — no parallel section.
+
+            if config.showRecent && !recentEntries.isEmpty {
+                Section {
+                    ForEach(recentEntries) { entry in
+                        entryRow(entry)
+                    }
+                } header: {
+                    HStack {
+                        Text("Recent")
+                        Spacer()
+                        Text("Last used")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
 
             if config.showGroups && !visibleGroups.isEmpty {
                 Section {

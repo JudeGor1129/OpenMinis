@@ -10,6 +10,16 @@ OV = importlib.util.module_from_spec(spec); spec.loader.exec_module(OV)
 def run(args, **kw):
     return subprocess.run(list(map(str,args)), check=True, timeout=90, **kw)
 
+def recycle_tests():
+    body = (ROOT/'scripts/ios15/tests/runtime_jit_recycle.c.in').read_text()
+    with tempfile.TemporaryDirectory(prefix='minis-recycle-') as tmp:
+        source = Path(tmp)/'recycle.c'
+        source.write_text(body.replace('@@SIZE@@', OV.SIZE_DEFINITION).replace('@@ALLOCATOR@@', OV.ALLOCATOR))
+        for cc in ('gcc', 'clang'):
+            binary = Path(tmp)/cc
+            run([cc,'-std=c11','-Wall','-Wextra','-Werror','-O2','-pthread','-I'+str(ASSETS),source,'-o',binary])
+            run([binary])
+
 def host_tests():
     compilers = [shutil.which(c) for c in ('gcc','clang')]
     assert all(compilers), 'GCC/Clang required for core fixtures'
@@ -119,20 +129,24 @@ def overlay_tests(source):
         patched=OV.derive_jit(before)
         assert 'minis_jit_start_region' in patched.decode()
         assert patched.count(b'#define JIT_CODE_VERSION 10')==1
-        # Only four reviewed rewrites: no emitter/CPU/TLB/gadget ABI edits.
-        reconstructed=patched.decode()
-        for old,new in [(
-            'static _Atomic size_t region_used;',
-            'static _Atomic size_t region_used;\n#include \"minis_runtime_jit.inc\"'),
-            (OV.OLD_ALLOCATOR,OV.ALLOCATOR),(OV.OLD_INIT,OV.NEW_INIT),
-            ('    jit_on = true;\n}', '    jit_on = true;\n    minis_jit_finish_region(have_region);\n}')]:
-            assert reconstructed.count(new)==1
-            reconstructed=reconstructed.replace(new,old,1)
-        assert reconstructed.encode()==before
+        # Prove all changes reversible and ABI/emitter byte-identical.
+        for rel, digest, edits in [(OV.JIT, OV.JIT_SHA, OV.JIT_EDITS), (OV.DISPATCH, OV.DISPATCH_SHA, OV.DISPATCH_EDITS), (OV.TLB, OV.TLB_SHA, OV.TLB_EDITS)]:
+            original = (root/rel).read_bytes()
+            reconstructed = OV.derive_source(original, digest, edits).decode()
+            if rel == OV.JIT:
+                for first, last in [('static uint32_t jit_abi(void)', '\n}'), ('static void make_exit_stub(void)', 'static void jit_init(void)')]:
+                    part = original.decode().split(first,1)[1].split(last,1)[0]
+                    if 'jit_init' in last: part = part.split('// /proc/ish/jit:',1)[0]
+                    assert part in reconstructed
+            for old,new in reversed(edits):
+                assert reconstructed.count(new)==1
+                reconstructed=reconstructed.replace(new,old,1)
+            assert reconstructed.encode()==original
         # Verify the real initializer, with only platform mapping/stub emission mocked.
         body=patched.decode().split('static void jit_init(void) {',1)[1].split('\n}\n',1)[0]
         initializer='static void jit_init(void) {'+body+'\n}\n'
         template=(ROOT/'scripts/ios15/tests/runtime_jit_init.c.in').read_text()
+        template=template.replace('@@INIT@@', 'static void minis_set_region_size(void) {}\nstatic void minis_remember_stubs(void) {}\n@@INIT@@')
         # The shared fixture predates CODE_VERSION 10. Add only mock hosts for
         # upstream's new PIC helper stubs; never strip calls from real jit_init.
         def adapt(old,new):
@@ -166,7 +180,7 @@ def overlay_tests(source):
         assert (root/OV.JIT).read_bytes()==before
         # Preserve the real legacy staged call chain on the first application.
         OV.PROC.apply(root,stage='getcpu'); OV.PROC.apply(root,stage='procfs'); OV.PROC.apply(root,check=True)
-        first=OV.apply(root); assert first['changed_files']==3
+        first=OV.apply(root); assert first['changed_files']==7
         assert OV.apply(root)['changed_files']==0
         assert OV.apply(root,check=True)['changed_files']==0
         assert (root/OV.JIT).read_bytes()==patched
@@ -216,6 +230,7 @@ def overlay_tests(source):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--ish-source',type=Path); args=p.parse_args()
+    recycle_tests()
     fixture_platform_tests()
     host_tests()
     if args.ish_source: overlay_tests(args.ish_source)

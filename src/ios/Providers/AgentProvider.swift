@@ -363,3 +363,41 @@ extension AgentProvider {
     }
 }
 
+
+
+// MARK: - Local-only failure provider
+
+/// No request builder, transport, credential lookup or fallback is created.
+/// Keeps the existing non-throwing factory interface while failing at the
+/// provider's first stream entry, before an AsyncThrowingStream can escape.
+enum ProviderUnavailableError: Error, LocalizedError, Equatable {
+    case missingInstance
+    case unsupportedType
+    case adapter(ProviderAdapterRuntimeError)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingInstance:
+            return AppLocalized("The selected provider no longer exists. Choose another provider.")
+        case .unsupportedType:
+            return AppLocalized("This provider type is not supported by this version of Minis.")
+        case .adapter(let error):
+            return error.errorDescription
+        }
+    }
+}
+
+struct UnavailableAgentProvider: AgentProvider {
+    let model: LLMModel
+    let reason: ProviderUnavailableError
+    let name = "Unavailable"
+    let defaultMaxTokens = 4096
+
+    func streamAgentMessageClamped(
+        messages: [AgentMessage], systemPrompt: String?,
+        tools: [AgentToolDefinition], maxTokens: Int,
+        thinkingLevel: ThinkingLevel
+    ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        throw reason
+    }
+}

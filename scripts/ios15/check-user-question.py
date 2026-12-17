@@ -205,7 +205,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='minis-user-ask-') as temp:
         t = Path(temp)
         tests = IOS / 'MinisTests/Standalone/UserAsk115Cases.swift'
-        (t / 'main.swift').write_text(tests.read_text())
+        (t / 'main.swift').write_text(tests.read_text() + '\n' + tests.with_name('UserAskSkip117Cases.swift').read_text())
         subprocess.run([swift, str(core), str(settings), str(t/'main.swift'), '-o', str(t/'test')], check=True, timeout=120)
         subprocess.run([str(t/'test')], check=True, timeout=30)
         xcrun = shutil.which('xcrun')
@@ -269,6 +269,7 @@ func AppLocalized(_ key: String.LocalizationValue) -> String { "" }
  @Published var asks: [String: PendingAsk] = [:]
  func updateAnswer(requestId: String, index: Int, _ answer: UserAskAnswer) {}
  func submitQuestion(requestId: String, index: Int) {}
+ func skipQuestion(requestId: String, index: Int) {}
  func confirm(requestId: String, index: Int, choice: UserAskConfirmChoice, note: String?) {}
  func goTo(requestId: String, index: Int) {}
  func dismiss(requestId: String, reason: UserAskDismissReason) {}

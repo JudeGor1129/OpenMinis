@@ -125,6 +125,10 @@
 		E52000001 /* LLMTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000011 /* LLMTypes.swift */; };
 		E52000002 /* LLMError.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000012 /* LLMError.swift */; };
 		E52000003 /* LLMProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000013 /* LLMProvider.swift */; };
+		4E4841AC81E217F29BE6996E /* ProviderAdapterCompiler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43985A0C5397E543D2C69712 /* ProviderAdapterCompiler.swift */; };
+		1DC5B7692E5C74D7E1661F33 /* ProviderAdapterProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F98B366B939EA658FB899038 /* ProviderAdapterProfile.swift */; };
+		6CD8022823C44B259ABD171D /* ProviderAdapterRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD961EDB9794944B16CD5F4 /* ProviderAdapterRuntime.swift */; };
+		A11700000000000000000002 /* ProviderAdapterDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11700000000000000000002 /* ProviderAdapterDraft.swift */; };
 		E52000004 /* AnthropicProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000014 /* AnthropicProvider.swift */; };
 		E52000005 /* SwiftAnthropic in Frameworks */ = {isa = PBXBuildFile; productRef = E52000021 /* SwiftAnthropic */; };
 		E52000006 /* OAuthHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000015 /* OAuthHTTPClient.swift */; };
@@ -234,6 +238,7 @@
 		E5D00020 /* ProviderInstancesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00030 /* ProviderInstancesView.swift */; };
 		E5D00021 /* ProviderInstanceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00031 /* ProviderInstanceDetailView.swift */; };
 		E5D00022 /* AddProviderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00032 /* AddProviderView.swift */; };
+		A11700000000000000000003 /* ProviderAdapterEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11700000000000000000003 /* ProviderAdapterEditor.swift */; };
 		E5D00023 /* ModelGroupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00033 /* ModelGroupsView.swift */; };
 		E5D00024 /* ModelGroupDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00034 /* ModelGroupDetailView.swift */; };
 		E5D00025 /* SessionModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00035 /* SessionModelPicker.swift */; };
@@ -669,6 +674,10 @@
 		CFB4DA69DB3851860C7047C6 /* HandoffReleaseStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCC0F8B9B94318B6F3E61FAE /* HandoffReleaseStore.swift */; };
 		83DBFA64E34B9E4F5210272A /* HandoffReleaseReceiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B4394EA9EEAD432A5BA3BE4 /* HandoffReleaseReceiveView.swift */; };
 		9E2AB1D42C3D7B1AD9B0B789 /* HandoffReleaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250B3F07A674598A9733ABDC /* HandoffReleaseView.swift */; };
+		B36CBD8FE409C0D7B2F2F7D0 /* ProviderAdapterBinding.swift in Sources */ = {isa = PBXBuildFile; fileRef = C25F764415D6DABF98EB612D /* ProviderAdapterBinding.swift */; };
+		9F0A8631E9E84DDA2091333B /* ProviderAdapterBindingStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40F6BCFD6FCFC371EC15D87D /* ProviderAdapterBindingStorage.swift */; };
+		783EF956099BEDD4FF75488E /* ProviderSnapshotPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C5D49CBEE6519B44CF34802 /* ProviderSnapshotPersistence.swift */; };
+		A11700000000000000000001 /* ProviderInboundRetryJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11700000000000000000001 /* ProviderInboundRetryJournal.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -927,6 +936,10 @@
 		E52000011 /* LLMTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMTypes.swift; sourceTree = "<group>"; };
 		E52000012 /* LLMError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMError.swift; sourceTree = "<group>"; };
 		E52000013 /* LLMProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMProvider.swift; sourceTree = "<group>"; };
+		43985A0C5397E543D2C69712 /* ProviderAdapterCompiler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterCompiler.swift; sourceTree = "<group>"; };
+		F98B366B939EA658FB899038 /* ProviderAdapterProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterProfile.swift; sourceTree = "<group>"; };
+		5AD961EDB9794944B16CD5F4 /* ProviderAdapterRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterRuntime.swift; sourceTree = "<group>"; };
+		B11700000000000000000002 /* ProviderAdapterDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterDraft.swift; sourceTree = "<group>"; };
 		E52000014 /* AnthropicProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnthropicProvider.swift; sourceTree = "<group>"; };
 		E52000015 /* OAuthHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OAuthHTTPClient.swift; sourceTree = "<group>"; };
 		E52000016 /* ClaudeOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeOAuthManager.swift; sourceTree = "<group>"; };
@@ -1038,6 +1051,7 @@
 		E5D00030 /* ProviderInstancesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInstancesView.swift; sourceTree = "<group>"; };
 		E5D00031 /* ProviderInstanceDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInstanceDetailView.swift; sourceTree = "<group>"; };
 		E5D00032 /* AddProviderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddProviderView.swift; sourceTree = "<group>"; };
+		B11700000000000000000003 /* ProviderAdapterEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterEditor.swift; sourceTree = "<group>"; };
 		E5D00033 /* ModelGroupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelGroupsView.swift; sourceTree = "<group>"; };
 		E5D00034 /* ModelGroupDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelGroupDetailView.swift; sourceTree = "<group>"; };
 		E5D00035 /* SessionModelPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionModelPicker.swift; sourceTree = "<group>"; };
@@ -1504,6 +1518,10 @@
 		BCC0F8B9B94318B6F3E61FAE /* HandoffReleaseStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseStore.swift; sourceTree = "<group>"; };
 		5B4394EA9EEAD432A5BA3BE4 /* HandoffReleaseReceiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseReceiveView.swift; sourceTree = "<group>"; };
 		250B3F07A674598A9733ABDC /* HandoffReleaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffReleaseView.swift; sourceTree = "<group>"; };
+		C25F764415D6DABF98EB612D /* ProviderAdapterBinding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterBinding.swift; sourceTree = "<group>"; };
+		40F6BCFD6FCFC371EC15D87D /* ProviderAdapterBindingStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterBindingStorage.swift; sourceTree = "<group>"; };
+		1C5D49CBEE6519B44CF34802 /* ProviderSnapshotPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderSnapshotPersistence.swift; sourceTree = "<group>"; };
+		B11700000000000000000001 /* ProviderInboundRetryJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInboundRetryJournal.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1830,6 +1848,14 @@
 				E5OARC030 /* OAuthRefreshCoordinator.swift */,
 				E5OARC031 /* OAuthRefreshSingleFlight.swift */,
 				E52000013 /* LLMProvider.swift */,
+				43985A0C5397E543D2C69712 /* ProviderAdapterCompiler.swift */,
+				F98B366B939EA658FB899038 /* ProviderAdapterProfile.swift */,
+				5AD961EDB9794944B16CD5F4 /* ProviderAdapterRuntime.swift */,
+				B11700000000000000000002 /* ProviderAdapterDraft.swift */,
+				1C5D49CBEE6519B44CF34802 /* ProviderSnapshotPersistence.swift */,
+				B11700000000000000000001 /* ProviderInboundRetryJournal.swift */,
+				40F6BCFD6FCFC371EC15D87D /* ProviderAdapterBindingStorage.swift */,
+				C25F764415D6DABF98EB612D /* ProviderAdapterBinding.swift */,
 				E5F00002 /* LLMProviderFactory.swift */,
 				E59000011 /* AgentProvider.swift */,
 				E5D00011 /* ProviderTypes.swift */,
@@ -2674,6 +2700,7 @@
 			isa = PBXGroup;
 			children = (
 				E5D00032 /* AddProviderView.swift */,
+				B11700000000000000000003 /* ProviderAdapterEditor.swift */,
 				E5KIMIUI2 /* KimiDeviceLoginSheet.swift */,
 				E5D00038 /* AgentLoopModelsView.swift */,
 				E5D00034 /* ModelGroupDetailView.swift */,
@@ -3294,6 +3321,14 @@
 				E52000001 /* LLMTypes.swift in Sources */,
 				E52000002 /* LLMError.swift in Sources */,
 				E52000003 /* LLMProvider.swift in Sources */,
+				4E4841AC81E217F29BE6996E /* ProviderAdapterCompiler.swift in Sources */,
+				1DC5B7692E5C74D7E1661F33 /* ProviderAdapterProfile.swift in Sources */,
+				6CD8022823C44B259ABD171D /* ProviderAdapterRuntime.swift in Sources */,
+				A11700000000000000000002 /* ProviderAdapterDraft.swift in Sources */,
+				783EF956099BEDD4FF75488E /* ProviderSnapshotPersistence.swift in Sources */,
+				A11700000000000000000001 /* ProviderInboundRetryJournal.swift in Sources */,
+				9F0A8631E9E84DDA2091333B /* ProviderAdapterBindingStorage.swift in Sources */,
+				B36CBD8FE409C0D7B2F2F7D0 /* ProviderAdapterBinding.swift in Sources */,
 				E5F00001 /* LLMProviderFactory.swift in Sources */,
 				E52000004 /* AnthropicProvider.swift in Sources */,
 				E52000006 /* OAuthHTTPClient.swift in Sources */,
@@ -3602,6 +3637,7 @@
 				E5TRE001 /* ThinkingRuleEditorView.swift in Sources */,
 				E5SVP0021 /* ShadowVoiceProviderDetailView.swift in Sources */,
 				E5D00022 /* AddProviderView.swift in Sources */,
+				A11700000000000000000003 /* ProviderAdapterEditor.swift in Sources */,
 				E5KIMIUI1 /* KimiDeviceLoginSheet.swift in Sources */,
 				E5D00023 /* ModelGroupsView.swift in Sources */,
 				E5D000F1 /* SwipeEditDestination.swift in Sources */,
@@ -4156,7 +4192,7 @@
 					"@executable_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../deps/libs";
-				MARKETING_VERSION = 1.16;
+				MARKETING_VERSION = 1.17;
 				OTHER_LDFLAGS = (
 					"-lish_emu",
 					"-lish",
@@ -4211,7 +4247,7 @@
 					"@executable_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../deps/libs";
-				MARKETING_VERSION = 1.16;
+				MARKETING_VERSION = 1.17;
 				OTHER_LDFLAGS = (
 					"-lish_emu",
 					"-lish",

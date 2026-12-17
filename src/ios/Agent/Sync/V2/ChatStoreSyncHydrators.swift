@@ -76,7 +76,17 @@ enum ChatStoreSyncHydrators {
             recordType: "ProviderInstanceV3",
             builder: { id in await buildProviderInstanceV3(id: id) },
             merger: { record in await mergeProviderInstanceV3(record: record) },
-            deletionApplier: { id in await deleteProviderInstanceV3(id: id) }
+            deletionApplier: { id in await deleteProviderInstanceV3(id: id) },
+            durableMerger: { record in
+                await ProviderInboundRetryCoordinator.shared.submit(instanceID: record.id.id, record: record) { entry in
+                    await applyProviderInstanceEntry(entry)
+                }
+            },
+            durableDeletionApplier: { id in
+                await ProviderInboundRetryCoordinator.shared.submit(instanceID: id, record: nil) { entry in
+                    await applyProviderInstanceEntry(entry)
+                }
+            }
         )
         h.register(
             recordType: "ProviderModelEntryV3",
@@ -149,6 +159,9 @@ enum ChatStoreSyncHydrators {
             merger: { record in await mergeMemoryDaily(record: record) }
         )
 
+        await ProviderInboundRetryCoordinator.shared.retryPending { entry in
+            await applyProviderInstanceEntry(entry)
+        }
         logger.info("[SyncCore] ChatStoreSyncHydrators registered: \(SyncCoreHydrators.shared.registeredRecordTypes.count) types")
     }
 
@@ -330,7 +343,7 @@ enum ChatStoreSyncHydrators {
             lastSeen: Date(),
             osVersion: DeviceIdentity.osVersion,
             uploadTypes: UploadPolicy.currentUploadTypesString(),
-            appVersion: Self.appVersionCode
+            appVersion: Self.appVersionCode, platform: "iOS"
         )
         return SyncableTypeRegistry.shared
             .metadata(for: "SyncDeviceV2")?
@@ -867,6 +880,8 @@ enum ChatStoreSyncHydrators {
             zoneName: "minis-devices",
             lastSeen: dateField(record, "lastSeen") ?? Date(),
             osVersion: stringField(record, "osVersion") ?? "",
+            platform: stringField(record, "platform") ?? "",
+            appVersion: intField(record, "appVersion").map { String($0) } ?? "",
             uploadTypes: (stringField(record, "uploadTypes") ?? "")
                 .components(separatedBy: ",").filter { !$0.isEmpty }
         )
@@ -1323,6 +1338,81 @@ enum ChatStoreSyncHydrators {
         // out-of-order.
         logger.info("[v3] deleted ProviderInstanceV3 \(id.prefix(8))")
         await refreshStoreFromDB()
+    }
+
+    /// Applies a journal entry only after its intent is durable. Deletes pin a
+    /// local row fingerprint first, then compare-and-delete it in one SQLite
+    /// savepoint; changed rows supersede the tombstone rather than being erased.
+    private static func applyProviderInstanceEntry(_ entry: ProviderInboundRetryJournal.Entry) async -> Bool {
+        // Recovery/retry paths do not pass through SyncCoreHydrators' inbound
+        // policy check. Keep queued intent durable but inert while Providers
+        // sync is disabled; the next retry observes the live policy again.
+        guard UploadPolicy.allowsRecordType("ProviderInstanceV3") else { return false }
+        guard let db = ProviderConfigStore.shared.db else { return false }
+        if let record = entry.record {
+            guard record.id.type == "ProviderInstanceV3", record.id.id == entry.instanceID else { return false }
+            let id = entry.instanceID
+            let label = stringField(record, "label") ?? ""
+            let providerType = stringField(record, "providerType") ?? ""
+            let credentialType = optionalStringField(record, "credentialType")
+            let customBaseURL = optionalStringField(record, "customBaseURL")
+            let appendV1Suffix = (intField(record, "appendV1Suffix") ?? 1) != 0
+            let imageEndpointMode = optionalStringField(record, "imageEndpointMode")
+            let imageEndpointResolved = optionalStringField(record, "imageEndpointResolved")
+            let isEnabled = (intField(record, "isEnabled") ?? 1) != 0
+            let sortOrder = intField(record, "sortOrder") ?? 0
+            let secretBlob = optionalStringField(record, "secretBlob")
+            let secretKind = optionalStringField(record, "secretKind")
+            let secretUpdatedAt = dateField(record, "secretUpdatedAt")?.timeIntervalSince1970
+            let createdAt = (dateField(record, "createdAt") ?? Date()).timeIntervalSince1970
+            let updatedAt = (dateField(record, "updatedAt") ?? Date()).timeIntervalSince1970
+            let extrasJson = optionalStringField(record, "extrasJson")
+            let customUserAgent = optionalStringField(record, "customUserAgent")
+            let azureMode = (intField(record, "azureMode") ?? 0) != 0
+            if await ChatStore.shared.isRecentlyDeletedRecord(
+                type: "ProviderInstanceV3", id: id,
+                remoteUpdatedAt: Date(timeIntervalSince1970: updatedAt)) { return true }
+            guard UploadPolicy.allowsRecordType("ProviderInstanceV3") else { return false }
+            let outcome = await db.applyInstanceFromInbound(
+                id: id, label: label, providerType: providerType,
+                credentialType: credentialType, customBaseURL: customBaseURL,
+                appendV1Suffix: appendV1Suffix,
+                imageEndpointMode: imageEndpointMode, imageEndpointResolved: imageEndpointResolved,
+                isEnabled: isEnabled, sortOrder: sortOrder,
+                secretBlob: secretBlob, secretKind: secretKind, secretUpdatedAt: secretUpdatedAt,
+                createdAt: createdAt, updatedAt: updatedAt, extrasJson: extrasJson,
+                customUserAgent: customUserAgent, azureMode: azureMode
+            )
+            guard outcome != .failed else { return false }
+            if outcome == .applied { await refreshStoreFromDB() }
+            return true // LWW supersession is a deliberate durable no-op.
+        }
+
+        var revision: String
+        if let pinned = entry.observedRevision {
+            revision = pinned
+        } else {
+            switch await db.inboundInstanceFingerprint(id: entry.instanceID) {
+            case .row(let fingerprint): revision = fingerprint
+            case .missing: revision = "missing"
+            case .failed: return false
+            }
+            do {
+                _ = try ProviderInboundRetryCoordinator.shared.pinDeletion(entry, revision: revision)
+            } catch {
+                return false
+            }
+        }
+        guard UploadPolicy.allowsRecordType("ProviderInstanceV3") else { return false }
+        switch await db.deleteInstanceRow(id: entry.instanceID, expectedFingerprint: revision) {
+        case .deleted:
+            await refreshStoreFromDB()
+            return true
+        case .superseded:
+            return true
+        case .failed:
+            return false
+        }
     }
 
     private static func buildProviderModelEntryV3(id: String) async -> PortableRecord? {

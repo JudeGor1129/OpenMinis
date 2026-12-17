@@ -1,4 +1,52 @@
 import Foundation
+import UIKit
+
+@MainActor
+private enum ProtectedFileMutationPrompt {
+    private static var inFlight = Set<String>()
+
+    static func confirm(action: String, path: String) async -> Bool {
+        let key = action + "|" + URL(fileURLWithPath: path).standardizedFileURL.path
+        guard inFlight.insert(key).inserted else { return false }
+        defer { inFlight.remove(key) }
+        guard UIApplication.shared.applicationState == .active,
+              let presenter = visiblePresenter() else { return false }
+
+        return await withCheckedContinuation { continuation in
+            let alert = UIAlertController(
+                title: "确认文件操作",
+                message: "即将\(action)：\n\(path)\n\n取消不会更改文件。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                continuation.resume(returning: false)
+            })
+            alert.addAction(UIAlertAction(title: action, style: .destructive) { _ in
+                continuation.resume(returning: true)
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    private static func visiblePresenter() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
+        guard let root = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController else {
+            return nil
+        }
+        func top(_ controller: UIViewController) -> UIViewController {
+            if let presented = controller.presentedViewController { return top(presented) }
+            if let navigation = controller as? UINavigationController,
+               let visible = navigation.visibleViewController { return top(visible) }
+            if let tabs = controller as? UITabBarController, let selected = tabs.selectedViewController {
+                return top(selected)
+            }
+            return controller
+        }
+        let presenter = top(root)
+        return presenter.viewIfLoaded?.window == nil ? nil : presenter
+    }
+}
 
 // MARK: - Host (iOS) filesystem WRITE tools  [T-host-write-tools]
 //
@@ -131,6 +179,29 @@ extension AIChatViewModel {
         return (url, root, allowSystem, nil)
     }
 
+    /// Shared confirmation gate for destructive writes to app-managed data and
+    /// user-mounted writable folders. Existing path/system permission checks
+    /// remain authoritative; this adds a user decision without widening access.
+    func isProtectedFileMutationTarget(logicalPath: String, url: URL) -> Bool {
+        let logical = URL(fileURLWithPath: logicalPath).standardizedFileURL.path
+        let protectedRoots = [
+            "/var/minis/shared", "/var/minis/memory", "/var/minis/skills",
+            "/var/minis/mcp", "/var/minis/config/mcp", "/var/minis/mounts"
+        ]
+        let managed = protectedRoots.contains { logical == $0 || logical.hasPrefix($0 + "/") }
+        let lower = logical.lowercased()
+        let mcpPath = lower.contains("/mcp/") || lower.hasSuffix("/mcp")
+        let memoryRoot = Self.minisMemoryPersistentDir.standardizedFileURL.path
+        let resolved = url.standardizedFileURL.path
+        let isMemory = resolved == memoryRoot || resolved.hasPrefix(memoryRoot + "/")
+        return managed || mcpPath || isMemory || MountedFolderCoordinator.isUnderMount(url)
+    }
+
+    func confirmProtectedFileMutation(action: String, logicalPath: String, url: URL) async -> Bool {
+        guard isProtectedFileMutationTarget(logicalPath: logicalPath, url: url) else { return true }
+        return await ProtectedFileMutationPrompt.confirm(action: action, path: logicalPath)
+    }
+
     // MARK: - host_write_file
 
     func executeHostWriteFile(from json: String) async -> FileToolResult {
@@ -146,6 +217,16 @@ extension AIChatViewModel {
         let overwrite = Self.hostBool(dict["overwrite"]) ?? true
         let url = target.url
         let rootLabel = target.root.lowercased() == "ish" ? "ish" : "ios"
+        var targetIsDirectory: ObjCBool = false
+        let targetExists = FileManager.default.fileExists(atPath: url.path, isDirectory: &targetIsDirectory)
+        if targetExists && !targetIsDirectory.boolValue && !overwrite {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            return FileToolResult(output: "Error: \(url.path) already exists (\(Self.hostByteSize(size))). Pass overwrite=true to replace it, or use host_edit_file to change it in place.", success: false)
+        }
+        if targetExists && !targetIsDirectory.boolValue,
+           !(await confirmProtectedFileMutation(action: "覆盖写入", logicalPath: (dict["path"] as? String) ?? url.path, url: url)) {
+            return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+        }
 
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default

@@ -156,13 +156,18 @@ struct SyncInboundBatch {
     /// transport uses it to advance its fetch cursor only AFTER the data is
     /// on disk, so a kill mid-apply re-fetches instead of losing the batch.
     /// Optional so other transports and older call sites are untouched.
-    var onApplied: (() -> Void)? = nil
+    var onApplied: (@MainActor () -> Void)? = nil
+    /// Invoked only when durable apply failed and onApplied was withheld. The
+    /// transport may roll back/recreate a token-based cursor from its last safe checkpoint.
+    var onRejected: (@MainActor () -> Void)? = nil
 
-    init(records: [PortableRecord], deletes: [SyncRecordID], sourceDeviceId: String?, onApplied: (() -> Void)? = nil) {
+    init(records: [PortableRecord], deletes: [SyncRecordID], sourceDeviceId: String?,
+         onApplied: (@MainActor () -> Void)? = nil, onRejected: (@MainActor () -> Void)? = nil) {
         self.records = records
         self.deletes = deletes
         self.sourceDeviceId = sourceDeviceId
         self.onApplied = onApplied
+        self.onRejected = onRejected
     }
 }
 

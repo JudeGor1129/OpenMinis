@@ -406,6 +406,7 @@ struct ChatMessageRow: View {
             Spacer(minLength: 60)
 
             VStack(alignment: .trailing, spacing: 6) {
+                MinisProfileBadge()
                 // User-attached files above the text bubble
                 if !message.attachments.isEmpty {
                     UserAttachmentList(attachments: message.attachments)

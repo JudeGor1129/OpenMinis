@@ -921,6 +921,38 @@ private func filePreviewFingerprint(_ url: URL) -> String {
     return key
 }
 
+// Session-scoped action supplied by the owning chat preview host.
+private struct PreviewAddToInputKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+extension EnvironmentValues {
+    var previewAddToInput: (() -> Void)? {
+        get { self[PreviewAddToInputKey.self] }
+        set { self[PreviewAddToInputKey.self] = newValue }
+    }
+}
+struct PreviewAddToInputButton: View {
+    var compact = false
+    @Environment(\.previewAddToInput) private var action
+    @ViewBuilder var body: some View {
+        if let action {
+            Button(action: action) {
+                if compact {
+                    Image(systemName: "text.badge.plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(ChatColors.primaryText)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                } else {
+                    Label(AppLocalized("Add to Input"), systemImage: "text.badge.plus")
+                }
+            }
+            .accessibilityLabel(AppLocalized("Add to Input"))
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 struct MinisTextPreviewView: View {
     let fileURL: URL
     @Environment(\.dismiss) private var dismiss
@@ -958,6 +990,7 @@ struct MinisTextPreviewView: View {
                             Label(AppLocalized("Print"), systemImage: "printer")
                         }
                         .disabled(text.isEmpty)
+                        PreviewAddToInputButton()
                         Button { showShareSheet = true } label: {
                             Label(AppLocalized("Share"), systemImage: "square.and.arrow.up")
                         }
@@ -1086,6 +1119,7 @@ struct MinisMarkdownPreviewView: View {
                             Label(AppLocalized("Print"), systemImage: "printer")
                         }
                         .disabled(markdownContent.isEmpty)
+                        PreviewAddToInputButton()
                         Button { showShareSheet = true } label: {
                             Label(AppLocalized("Share"), systemImage: "square.and.arrow.up")
                         }
@@ -1171,6 +1205,9 @@ struct MinisHTMLPreviewView: View {
                             .truncationMode(.middle)
                             .contentShape(Rectangle())
                             .onTapGesture { showFullPath.toggle() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        PreviewAddToInputButton()
                     }
                     ToolbarItem(placement: .primaryAction) {
                         WebPreviewMoreMenu(

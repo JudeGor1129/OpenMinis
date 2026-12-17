@@ -429,6 +429,7 @@ struct ImagePreviewView: View {
                     }
 
                     Spacer()
+                    PreviewAddToInputButton(compact: true)
 
                     // Copy button
                     Button {

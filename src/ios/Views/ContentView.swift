@@ -3,6 +3,85 @@ import SwiftUI
 private let shareLog = AppLogger(category: "Share")
 private let draftLog = AppLogger(category: "DraftSession")
 
+/// The last twelve elapsed hours, independent of time zones and calendar days.
+/// The upper boundary is exclusive so a scheduled wake removes an expired row.
+struct RecentSessionWindow: Equatable {
+    static let duration: TimeInterval = 12 * 3600
+    static let pinnedKey = "sidebar.pinnedCollapsed"
+    let now: Date
+    let nextChange: Date?
+
+    init<S: Sequence>(_ dates: S, now: Date = Date(), calendar: Calendar = .current) where S.Element == Date {
+        self.now = now
+        var deadline: Date?
+        for date in dates {
+            let event = date > now ? date : date.addingTimeInterval(Self.duration)
+            if event > now, event < (deadline ?? .distantFuture) { deadline = event }
+        }
+        // Also age today's remaining rows into yesterday at local midnight.
+        if let midnight = calendar.dateInterval(of: .day, for: now)?.end, midnight > now {
+            deadline = min(midnight, deadline ?? .distantFuture)
+        }
+        nextChange = deadline
+    }
+
+    func contains(_ date: Date) -> Bool {
+        date <= now && date > now.addingTimeInterval(-Self.duration)
+    }
+
+    static func hidePinned(collapsed: Bool, selecting: Bool, searching: Bool) -> Bool {
+        collapsed && !selecting && !searching
+    }
+}
+
+/// Only one pending wake per visible home. Clock changes and foregrounding
+/// re-evaluate elapsed time, without a polling timer or a database reload.
+private struct SessionWindowRefresh: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    let deadline: Date?
+    let refresh: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: refresh)
+            .onChange(of: phase) { if $0 == .active { refresh() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refresh() }
+            .task(id: phase == .active ? deadline : nil) {
+                guard phase == .active, let deadline else { return }
+                let delay = max(0, min(86_400, deadline.timeIntervalSinceNow))
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000) + 10_000_000) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                refresh()
+            }
+    }
+}
+
+extension View {
+    func refreshingSessionWindow(_ window: RecentSessionWindow, refresh: @escaping () -> Void) -> some View {
+        modifier(SessionWindowRefresh(deadline: window.nextChange, refresh: refresh))
+    }
+}
+
+struct PinnedSessionsDisclosure: View {
+    @Binding var collapsed: Bool
+    let count: Int
+    var body: some View {
+        Button { collapsed.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "pin.fill").accessibilityHidden(true)
+                Text("Pinned")
+                Text(verbatim: String(count)).monospacedDigit()
+                Spacer()
+                Image(systemName: collapsed ? "chevron.forward" : "chevron.down").accessibilityHidden(true)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+        .textCase(nil).buttonStyle(.plain)
+        .accessibilityValue(Text(collapsed ? AppLocalized("Collapsed") : AppLocalized("Expanded")))
+    }
+}
+
 // MARK: - Session context-menu action channel
 
 /// [T-ios-crash-contextmenu-uaf] Action relay for the sidebar session context
@@ -187,6 +266,7 @@ private struct SidebarGroupsMemoKey: Equatable {
     let freshCornerIds: Set<String>
     let activeIds: Set<String>
     let dayStamp: Date
+    let windowStamp: Date
 }
 
 /// Reference-type memo box held in @State: mutating its contents during a
@@ -1074,6 +1154,7 @@ private enum SessionMenuAction {
     case exportJSON(String)
     case exportText(String)
     case editTitle(String)
+    case scheduleTask(String)
     case regenerateTitle(String)
     case lockSession(String)
     case unlockSession(String)
@@ -1336,6 +1417,8 @@ struct ModernContentView: View {
         runningSessionIds.contains(id)
     }
 
+    @AppStorage(RecentSessionWindow.pinnedKey) private var pinnedCollapsed = false
+    @State private var sessionWindow = RecentSessionWindow([Date]())
     @State private var sessions: [ChatSession] = []
     @State private var folders: [ChatFolder] = []
     /// Collapsed folder sections. Pure UI view-state: persisted locally, never
@@ -1458,6 +1541,7 @@ struct ModernContentView: View {
     @State private var showTerminal = false
     @State private var showAlarmList = false
     @State private var hasAlarms = false
+    @State private var scheduleTarget: MinisScheduleTarget?
     @State private var activeToolSheet: ToolSheet?
     #if DEBUG
     // [debug] Keep the screen awake (disable the idle/auto-lock timer) while the
@@ -1897,6 +1981,9 @@ struct ModernContentView: View {
         .sheet(isPresented: $showAlarmList, onDismiss: { fetchAlarmsIfNeeded() }) {
             AlarmListView()
         }
+        .sheet(item: $scheduleTarget) { item in
+            NavigationView { MinisScheduleForm(sessionID: item.id) }.navigationViewStyle(.stack)
+        }
         .sheet(item: $activeToolSheet) { sheet in
             switch sheet {
             case .settings:
@@ -2245,7 +2332,11 @@ struct ModernContentView: View {
         // in sync with `sessions`. Rebuilding here (on actual list mutation)
         // instead of per body-eval is what removes the per-frame Dictionary.==
         // / ChatSession.== diff from the scroll transaction.
+        .refreshingSessionWindow(sessionWindow) {
+            sessionWindow = RecentSessionWindow(sessions.lazy.map(\.updatedAt))
+        }
         .onChange(of: sessions) { _ in
+            sessionWindow = RecentSessionWindow(sessions.lazy.map(\.updatedAt))
             rebuildSessionsByIdCache()
         }
         .onChange(of: selectedSessionId) { newValue in
@@ -2594,6 +2685,7 @@ struct ModernContentView: View {
                         }
                     } else {
                         AIChatView(sessionId: Self.isNewSessionId(id) ? nil : id, draftId: Self.isNewSessionId(id) ? id : nil, initialGroupId: Self.extractGroupId(from: id))
+                    .environment(\.minisHomeQuery, isSearching && searchMatchedIds?.contains(id) == true ? searchText : nil)
                             .id(id)
                             .onAppear {
                                 if currentStackSessionId != id {
@@ -2636,6 +2728,7 @@ struct ModernContentView: View {
                 let isDraft = Self.isNewSessionId(id)
                 let effectiveId: String? = isDraft ? nil : id
                 AIChatView(sessionId: effectiveId, draftId: isDraft ? id : nil, initialGroupId: Self.extractGroupId(from: id))
+                    .environment(\.minisHomeQuery, isSearching && searchMatchedIds?.contains(id) == true ? searchText : nil)
                     .id(id)
                     .transition(.opacity)
                     .onAppear {
@@ -2673,7 +2766,8 @@ struct ModernContentView: View {
     /// Group sessions by date period for section display, with pinned sessions at the top.
     private func groupedSessions(_ list: [ChatSession]) -> [(label: String, sessions: [ChatSession])] {
         let calendar = Calendar.current
-        let now = Date()
+        let now = sessionWindow.now
+        var recent: [ChatSession] = []
         var buckets: [(label: String, sessions: [ChatSession])] = []
         var pinned: [ChatSession] = []
         var today: [ChatSession] = []
@@ -2691,7 +2785,9 @@ struct ModernContentView: View {
                 continue
             }
             let d = session.updatedAt
-            if calendar.isDateInToday(d) {
+            if sessionWindow.contains(d) {
+                recent.append(session)
+            } else if calendar.isDateInToday(d) {
                 today.append(session)
             } else if calendar.isDateInYesterday(d) {
                 yesterday.append(session)
@@ -2711,6 +2807,7 @@ struct ModernContentView: View {
         }
 
         if !pinned.isEmpty    { buckets.append(("Pinned", pinned)) }
+        if !recent.isEmpty    { buckets.append(("Last 12 Hours", recent)) }
         if !today.isEmpty     { buckets.append(("Today", today)) }
         if !yesterday.isEmpty { buckets.append(("Yesterday", yesterday)) }
         if !thisWeek.isEmpty  { buckets.append(("This Week", thisWeek)) }
@@ -2773,7 +2870,8 @@ struct ModernContentView: View {
             unreadIds: unreadIds,
             freshCornerIds: freshCornerIds,
             activeIds: activeIds,
-            dayStamp: Calendar.current.startOfDay(for: Date()))
+            dayStamp: Calendar.current.startOfDay(for: sessionWindow.now),
+            windowStamp: sessionWindow.now)
         if sidebarGroupsMemo.key == key {
             return sidebarGroupsMemo.groups
         }
@@ -3434,7 +3532,7 @@ struct ModernContentView: View {
                     if group.folderId != nil, !isSelecting {
                         erasedFolderSectionHeader(group, scrollProxy: scrollProxy)
                     }
-                    ForEach(group.ids, id: \.self) { sessionId in
+                    ForEach(visibleIDs(in: group), id: \.self) { sessionId in
                         // [T-ios-session-list-equatable-jank] Resolve via the
                         // @State cache (sessionForRow), NOT a captured
                         // [String:ChatSession] — see sessionsByIdCache.
@@ -3518,7 +3616,7 @@ struct ModernContentView: View {
                             .listRowBackground(Color.clear)
                             .modifier(SelectionDisabledIfAvailable())
                     }
-                    ForEach(group.ids, id: \.self) { sessionId in
+                    ForEach(visibleIDs(in: group), id: \.self) { sessionId in
                         // [T-ios-session-list-equatable-jank] Resolve via the
                         // @State cache (sessionForRow), NOT a captured
                         // [String:ChatSession] — see sessionsByIdCache.
@@ -4018,9 +4116,15 @@ struct ModernContentView: View {
                         activeToolSheet = .settings
                     } label: {
                         Image(systemName: "gear")
+                            .frame(width: 36, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("home.settings")
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 44, minHeight: 44)
         }
         ToolbarItem(placement: .topBarTrailing) {
             MinisToolbarCapsule {
@@ -4412,6 +4516,8 @@ struct ModernContentView: View {
                 if let current = sessions.first(where: { $0.id == sid }) {
                     sessionToEdit = current
                 }
+            case .scheduleTask(let sid):
+                if !SessionLockStore.shared.isLocked(sid) { scheduleTarget = MinisScheduleTarget(id: sid) }
             case .regenerateTitle(let sid):
                 regenerateTitle(sessionId: sid)
             case .lockSession(let sid):
@@ -5285,6 +5391,14 @@ struct ModernContentView: View {
         .buttonStyle(.plain)
     }
 
+    private func visibleIDs(in group: SidebarGroup) -> [String] {
+        if group.folderId == nil, group.label == "Pinned",
+           RecentSessionWindow.hidePinned(collapsed: pinnedCollapsed, selecting: isSelecting, searching: isSearching) {
+            return []
+        }
+        return group.ids
+    }
+
     // MARK: - Section Header
 
     @ViewBuilder
@@ -5319,7 +5433,9 @@ struct ModernContentView: View {
                 .textCase(nil)
             }
             .buttonStyle(.plain)
-        } else if index > 0 || group.label == "Pinned" {
+        } else if group.label == "Pinned", group.folderId == nil, !isSearching {
+            PinnedSessionsDisclosure(collapsed: $pinnedCollapsed, count: group.ids.count)
+        } else if index > 0 || group.label == "Pinned" || group.label == "Last 12 Hours" {
             HStack(spacing: 4) {
                 if group.label == "Pinned" {
                     Image(systemName: "pin.fill")
@@ -6907,6 +7023,11 @@ private struct SessionContextMenu: View, Equatable {
         } label: {
             Label("Edit Title & Category", systemImage: "square.and.pencil")
         }
+        if !SessionLockStore.shared.isLocked(key.sid) {
+            Button { actions.send(.scheduleTask(key.sid)) } label: {
+                Label(AppLocalized("Schedule task"), systemImage: "calendar.badge.plus")
+            }
+        }
         Button {
             actions.send(.regenerateTitle(key.sid))
         } label: {
@@ -7021,6 +7142,11 @@ private struct MenuKey: Equatable {
 /// Pure function — safe to call from the `groupedSessions` aggregation pass.
 func sessionCategoryIcon(for category: String?) -> (systemName: String, color: Color) {
     switch category {
+    case "bug":          return ("ant.fill", .red)
+    case "review":       return ("doc.text.magnifyingglass", .indigo)
+    case "devops":       return ("server.rack", .teal)
+    case "device":       return ("iphone", .blue)
+    case "agent":        return ("person.2.fill", .purple)
     case "code":         return ("terminal.fill", .orange)
     case "writing":      return ("doc.text.fill", .blue)
     case "research":     return ("globe.americas.fill", .teal)

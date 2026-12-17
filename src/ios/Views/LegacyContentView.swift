@@ -146,6 +146,8 @@ private struct LegacySettingsPrivacyCover: View {
 /// to imitate `NavigationPath`. Additional behavior is migrated behind this
 /// seam only after its iOS 15 build diagnostics pass.
 private struct LegacyContentView: View {
+    @AppStorage(RecentSessionWindow.pinnedKey) private var pinnedCollapsed = false
+    @State private var sessionWindow = RecentSessionWindow([Date]())
     @State private var sessionRows = LegacySessionListSnapshot()
     @State private var folders: [ChatFolder] = []
     @State private var expandedGroups: Set<String> = []
@@ -189,12 +191,129 @@ private struct LegacyContentView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .id(petNavigationIdentity)
+        // Own presentation outside the scrollable page and its replaceable navigation identity.
+        .sheet(isPresented: $showingSettings, onDismiss: {
+            settingsRoute = nil
+            reload()
+            legacyModalDidDismiss(.settings)
+        }) {
+            LegacySettingsSheet(route: $settingsRoute)
+                .overlay { LegacySettingsPrivacyCover() }
+                .onAppear { legacyModalDidAppear(.settings) }
+        }
+    }
+
+    @State private var legacyPinned: [LegacySessionListEntry] = []
+    @State private var legacyRecent: [LegacySessionListEntry] = []
+    @State private var legacyOlder: [LegacySessionListEntry] = []
+
+    private func refreshWindow(_ rows: LegacySessionListSnapshot) {
+        let window = RecentSessionWindow(rows.ungrouped.lazy.map { $0.session.updatedAt })
+        var pinned: [LegacySessionListEntry] = []
+        var recent: [LegacySessionListEntry] = []
+        var older: [LegacySessionListEntry] = []
+        for entry in rows.ungrouped {
+            if entry.session.isPinned { pinned.append(entry) }
+            else if window.contains(entry.session.updatedAt) { recent.append(entry) }
+            else { older.append(entry) }
+        }
+        sessionWindow = window
+        if pinned != legacyPinned { legacyPinned = pinned }
+        if recent != legacyRecent { legacyRecent = recent }
+        if older != legacyOlder { legacyOlder = older }
+    }
+
+    private func sessionSectionRows(_ entries: [LegacySessionListEntry]) -> some View {
+        ForEach(entries) { entry in
+            LegacySessionRow(entry: entry, selectionMode: $selectionMode,
+                             selectedSessions: $selectedSessions, onChange: reload, showsActivity: true)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var pinnedSection: some View {
+        if !legacyPinned.isEmpty {
+            Section {
+                if !RecentSessionWindow.hidePinned(collapsed: pinnedCollapsed, selecting: selectionMode, searching: false) {
+                    sessionSectionRows(legacyPinned)
+                }
+            } header: {
+                if selectionMode { Text("Pinned") }
+                else { PinnedSessionsDisclosure(collapsed: $pinnedCollapsed, count: legacyPinned.count) }
+            }
+            .listSectionSeparator(.hidden)
+        }
     }
 
     // Keep the iOS 15 list, toolbar, event subscriptions and presentations
     // in separate expressions; one modifier chain exhausted the type checker.
+    @State private var legacyQuery = ""
+    @State private var legacyResults: [ChatStore.SearchResult] = []
+
+    private var searchRows: some View {
+        Section {
+            ForEach(legacyResults, id: \.session.id) { result in
+                if !SessionLockStore.shared.isLocked(result.session.id) {
+                    NavigationLink {
+                        AIChatView(sessionId: result.session.id)
+                            .environment(\.minisHomeQuery, legacyQuery)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(result.session.title ?? AppLocalized("New Conversation")).lineLimit(1)
+                            if let snippet = result.matchSnippet {
+                                Text(String(snippet.prefix(240))).lineLimit(2).font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .listRowSeparator(.hidden)
+                }
+            }
+        }
+        .listSectionSeparator(.hidden)
+    }
+
     private var homeList: some View {
         List {
+            if !selectionMode {
+                TextField(AppLocalized("Search chats..."), text: $legacyQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .disableAutocorrection(true)
+                    .listRowSeparator(.hidden)
+                    .task(id: legacyQuery) {
+                        let query = legacyQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        legacyResults = []
+                        guard !query.isEmpty else { return }
+                        do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+                        let found = await ChatStore.shared.searchSessions(query: query)
+                        guard !Task.isCancelled else { return }
+                        let visible = Set(legacyPinned.map(\.id) + sessionRows.ungrouped.map(\.id)
+                            + sessionRows.grouped.values.flatMap { $0.map(\.id) })
+                        legacyResults = found.filter { visible.contains($0.session.id) }
+                    }
+            }
+            if !selectionMode && !legacyQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchRows
+            } else {
+                legacyDefaultRows
+            }
+        }
+        .refreshingSessionWindow(sessionWindow) { refreshWindow(sessionRows) }
+        .listStyle(PlainListStyle())
+        .background {
+            // HIG: the home screen is content, not a floating layer.
+            // Keep its navigation bar opaque; only the chat page opts
+            // into the thin material treatment.
+            MinisLegacyBarBackdrop(solid: true)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
+    }
+
+    @ViewBuilder private var legacyDefaultRows: some View {
+        Group {
+            pinnedSection
             Section {
                 HStack(spacing: 12) {
                     Button {
@@ -271,33 +390,20 @@ private struct LegacyContentView: View {
                 .padding(.vertical, 36)
                 .listRowSeparator(.hidden)
             } else {
-                ForEach(sessionRows.ungrouped) { entry in
-                    LegacySessionRow(
-                        entry: entry,
-                        selectionMode: $selectionMode,
-                        selectedSessions: $selectedSessions,
-                        onChange: reload,
-                        showsActivity: true
-                    )
-                    .listRowSeparator(.hidden)
+                if !legacyRecent.isEmpty {
+                    Section("Last 12 Hours") { sessionSectionRows(legacyRecent) }
+                }
+                if !legacyOlder.isEmpty {
+                    Section("Earlier") { sessionSectionRows(legacyOlder) }
                 }
             }
         }
-        .listStyle(PlainListStyle())
-        .background {
-            // HIG: the home screen is content, not a floating layer.
-            // Keep its navigation bar opaque; only the chat page opts
-            // into the thin material treatment.
-            MinisLegacyBarBackdrop(solid: true)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .navigationTitle(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
     }
 
     private var navigationContent: some View {
         homeList
+            // Keep the leading toolbar at its final height before any scroll-edge transition.
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     MinisToolbarCapsule {
@@ -307,17 +413,26 @@ private struct LegacyContentView: View {
                         }
                         Button(action: reload) {
                             Image(systemName: "arrow.clockwise")
+                                .frame(width: 36, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Refresh conversations")
                         Button {
+                            guard !showingSettings else { return }
                             settingsRoute = nil
-                            legacyModalDidAppear(.settings)
                             showingSettings = true
                         } label: {
                             Image(systemName: "gearshape")
+                                .frame(width: 36, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Settings")
+                        .accessibilityIdentifier("home.settings")
                     }
+                    // The style adds 4pt on each side. Reserve BOTH 44pt slots
+                    // in the host's measured bounds, not just in the drawn row.
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 88, minHeight: 44)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     MinisToolbarCapsule {
@@ -389,6 +504,27 @@ private struct LegacyContentView: View {
 
     private var sessionEvents: some View {
         settingsEvents
+            .onReceive(NotificationCenter.default.publisher(for: .moveInputToSession)) { event in
+                guard let target = event.userInfo?["targetId"] as? String,
+                      ViewModelCache.pendingTransfer?.targetId == target,
+                      scenePhase == .active, !SessionLockStore.shared.isLocked(target) else { return }
+                showingDraft = false
+                showingSession = false
+                let next = UUID()
+                petNavigationIdentity = next
+                Task { @MainActor in
+                    await Task.yield()
+                    guard petNavigationIdentity == next, scenePhase == .active else { return }
+                    if target.hasPrefix("__new__") {
+                        draftID = target
+                        draftGroupId = nil
+                        showingDraft = true
+                    } else {
+                        openedSessionID = target
+                        showingSession = true
+                    }
+                }
+            }
             .onReceive(petNavigation.$route) { _ in
                 Task { @MainActor in
                     await Task.yield()
@@ -412,15 +548,6 @@ private struct LegacyContentView: View {
 
     private var settingsAndGroupSheets: some View {
         sessionEvents
-            .sheet(isPresented: $showingSettings, onDismiss: {
-                settingsRoute = nil
-                reload()
-                legacyModalDidDismiss(.settings)
-            }) {
-                LegacySettingsSheet(route: $settingsRoute)
-                    .overlay { LegacySettingsPrivacyCover() }
-                    .onAppear { legacyModalDidAppear(.settings) }
-            }
             .sheet(item: $managingFolder, onDismiss: {
                 // The manager can add or remove members as well as edit the
                 // folder. Refresh membership before returning to the home list.
@@ -613,6 +740,7 @@ private struct LegacyContentView: View {
             let (allSessions, loadedFoldersValue) = await (loadedSessions, loadedFolders)
             let nextRows = LegacySessionListSnapshot(sessions: allSessions)
             if sessionRows != nextRows { sessionRows = nextRows }
+            refreshWindow(nextRows)
             if folders != loadedFoldersValue { folders = loadedFoldersValue }
         }
     }
@@ -901,6 +1029,7 @@ private struct LegacySessionRow: View {
     var showsActivity = false
     @State private var chatLinkActive = false
     @State private var editing = false
+    @State private var scheduling = false
     @State private var choosingFolder = false
     @State private var confirmingDelete = false
     @State private var exportURL: URL?
@@ -940,6 +1069,9 @@ private struct LegacySessionRow: View {
                     onChange()
                 }
             }
+        }
+        .sheet(isPresented: $scheduling) {
+            NavigationView { MinisScheduleForm(sessionID: session.id) }.navigationViewStyle(.stack)
         }
         .sheet(isPresented: $choosingFolder) { folderPicker }
         .sheet(item: $exportURL) { MinisShareSheet(url: $0) }
@@ -1025,6 +1157,10 @@ private struct LegacySessionRow: View {
             MinisToolbarMenuItem(title: AppLocalized("Duplicate Session"), icon: "plus.square.on.square", attributes: busy ? [.disabled] : []) {
                 guard !busy else { return }
                 duplicateSession()
+            },
+            MinisToolbarMenuItem(title: AppLocalized("Schedule task"), icon: "calendar.badge.plus") {
+                if !SessionLockStore.shared.isLocked(session.id) { scheduling = true }
+                else { failure = AppLocalized("Unlock this chat before scheduling a task.") }
             },
             MinisToolbarMenuItem(title: AppLocalized("Move to Group"), icon: "folder") { choosingFolder = true },
             MinisToolbarMenuItem(title: AppLocalized("Select"), icon: "checkmark.circle") {

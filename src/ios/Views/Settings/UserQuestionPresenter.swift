@@ -98,6 +98,7 @@ final class MinisUserAskSheetPresenter: NSObject {
         sheet.onAction = { [weak self] action in self?.perform(action, requestId: ask.requestId) }
         sheet.onDismissed = { [weak self] in
             if let live = UserAskCenter.shared.asks[ask.requestId], live.state == .pending,
+               !live.isExpired(at: Date()), self?.dismissing == false,
                self?.controller?.isSuspendingForPrivacy != true {
                 UserAskCenter.shared.dismiss(requestId: ask.requestId, reason: .userClosedCard)
             }
@@ -106,11 +107,14 @@ final class MinisUserAskSheetPresenter: NSObject {
         present(sheet, ask: ask)
     }
     private func perform(_ action: MinisUserAskSheetAction, requestId: String) {
-        guard let ask = UserAskCenter.shared.asks[requestId], canInteract(ask) else { return }
+        guard self.requestId == requestId, !dismissing,
+              let ask = UserAskCenter.shared.asks[requestId], canInteract(ask),
+              controller?.renderedIndex == ask.currentIndex else { return }
         let center = UserAskCenter.shared
         switch action {
         case .answer(let index, let answer): center.updateAnswer(requestId: requestId, index: index, answer)
         case .submit(let index): center.submitQuestion(requestId: requestId, index: index)
+        case .skip(let index): center.skipQuestion(requestId: requestId, index: index)
         case .confirm(let index, let choice, let note): center.confirm(requestId: requestId, index: index, choice: choice, note: note)
         case .previous(let index): center.goTo(requestId: requestId, index: index)
         case .close: center.dismiss(requestId: requestId, reason: .userClosedCard)
@@ -154,9 +158,72 @@ final class MinisUserAskSheetPresenter: NSObject {
 private enum MinisUserAskSheetAction {
     case answer(Int, UserAskAnswer)
     case submit(Int)
+    case skip(Int)
     case confirm(Int, UserAskConfirmChoice, String?)
     case previous(Int)
     case close
+}
+
+/// Auto Layout gets an unbroken vertical constraint chain even for a multiline
+/// choice. A UIButton's intrinsic title size can be one line on iOS 15.
+@MainActor
+final class MinisQuestionOptionControl: UIControl {
+    private let textLabel = UILabel()
+    private let mark = UIImageView()
+    private let multiple: Bool
+
+    init(label: String, detail: String?, multiple: Bool) {
+        self.multiple = multiple
+        super.init(frame: .zero)
+        layer.cornerRadius = 12
+        layer.borderWidth = 1
+        isAccessibilityElement = true
+        textLabel.text = [label, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        accessibilityLabel = textLabel.text
+        textLabel.numberOfLines = 0
+        textLabel.lineBreakMode = .byCharWrapping
+        textLabel.font = .preferredFont(forTextStyle: .body)
+        textLabel.adjustsFontForContentSizeCategory = true
+        textLabel.textColor = .label
+        textLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        mark.contentMode = .scaleAspectFit
+        for child in [textLabel, mark] as [UIView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            child.isUserInteractionEnabled = false
+            child.isAccessibilityElement = false
+            addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            mark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            mark.widthAnchor.constraint(equalToConstant: 22),
+            mark.heightAnchor.constraint(equalToConstant: 22),
+            mark.centerYAnchor.constraint(equalTo: centerYAnchor),
+            textLabel.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: 10),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            textLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            textLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+        ])
+        setChosen(false)
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    func setChosen(_ chosen: Bool) {
+        isSelected = chosen
+        accessibilityTraits = chosen ? [.button, .selected] : [.button]
+        let glyph = multiple ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "checkmark.circle.fill" : "circle")
+        mark.image = UIImage(systemName: glyph)
+        mark.tintColor = chosen ? .systemBlue : .secondaryLabel
+        backgroundColor = chosen ? UIColor.systemBlue.withAlphaComponent(0.13) : .tertiarySystemBackground
+        layer.borderColor = (chosen ? UIColor.systemBlue : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        sendActions(for: .touchUpInside)
+        return true
+    }
 }
 
 @MainActor
@@ -167,7 +234,9 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
     private var ask: PendingAsk
     private let titleLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
+    private let progressRow = UIStackView()
     private let progressLabel = UILabel()
+    private let skipButton = UIButton(type: .system)
     private let formScroll = UIScrollView()
     private let content = UIStackView()
     private let questionLabel = UILabel()
@@ -182,8 +251,9 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
     private let sendButton = UIButton(type: .system)
     private let footer = UIStackView()
     private let privacyCover = UIView()
-    private var renderedIndex: Int?
-    private var optionButtons: [UIButton] = []
+    private(set) var renderedIndex: Int?
+    private var acceptActionsAfter: TimeInterval = 0
+    private var optionButtons: [MinisQuestionOptionControl] = []
     private var expandedForContent = false
     private var answerHeight: NSLayoutConstraint!
     private var updating = false
@@ -211,14 +281,26 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         titleLabel.numberOfLines = 2
         titleLabel.textAlignment = .center
         titleLabel.accessibilityTraits = .header
-        cancelButton.setTitle(AppLocalized("Cancel"), for: .normal)
+        cancelButton.setTitle(ask.questions.count > 1 ? AppLocalized("Cancel all") : AppLocalized("Cancel"), for: .normal)
         cancelButton.addTarget(self, action: #selector(close), for: .touchUpInside)
-        progressLabel.textAlignment = .center
+        progressLabel.numberOfLines = 0
+        skipButton.setTitle(AppLocalized("Skip this question"), for: .normal)
+        skipButton.accessibilityIdentifier = "userAsk.skip"
+        skipButton.addTarget(self, action: #selector(skip), for: .touchUpInside)
+        skipButton.titleLabel?.numberOfLines = 0
+        skipButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        progressLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        progressRow.spacing = 8
+        progressRow.addArrangedSubview(progressLabel)
+        progressRow.addArrangedSubview(skipButton)
         questionLabel.numberOfLines = 0
         questionLabel.textAlignment = .left
         impactLabel.numberOfLines = 0
         impactLabel.textColor = .secondaryLabel
         optionsStack.axis = .vertical
+        optionsStack.alignment = .fill
+        optionsStack.distribution = .fill
+        content.alignment = .fill
         optionsStack.spacing = 10
         content.axis = .vertical
         content.spacing = 14
@@ -247,7 +329,7 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         footer.spacing = 10
         footer.distribution = .fillEqually
         for button in [previousButton, denyButton, sendButton] { footer.addArrangedSubview(button) }
-        for child in [titleLabel, cancelButton, progressLabel, formScroll, footer, privacyCover] {
+        for child in [titleLabel, cancelButton, progressRow, formScroll, footer, privacyCover] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
@@ -273,11 +355,13 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
             titleLabel.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
             titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: cancelButton.trailingAnchor, constant: 8),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -68),
-            progressLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            progressLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
-            progressLabel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
-            formScroll.topAnchor.constraint(equalTo: progressLabel.bottomAnchor, constant: 14),
-            formScroll.topAnchor.constraint(greaterThanOrEqualTo: cancelButton.bottomAnchor, constant: 10),
+            progressRow.topAnchor.constraint(equalTo: cancelButton.bottomAnchor, constant: 2),
+            progressRow.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 2),
+            progressRow.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
+            progressRow.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
+            skipButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            skipButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            formScroll.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 6),
             formScroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
             formScroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
             formScroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -16),
@@ -306,7 +390,8 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
 
     func render(_ live: PendingAsk) {
         ask = live
-        guard isViewLoaded, live.questions.indices.contains(live.currentIndex) else { return }
+        guard isViewLoaded, live.questions.indices.contains(live.currentIndex),
+              live.answers.indices.contains(live.currentIndex) else { return }
         let index = live.currentIndex
         let q = live.questions[index]
         let a = live.answers[index]
@@ -314,6 +399,14 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         defer { updating = false }
         let changedQuestion = renderedIndex != index
         if changedQuestion {
+            // The same controls are reused, including Next becoming Allow.
+            // Reject a trailing touch or a rapid double tap across questions.
+            if renderedIndex != nil {
+                acceptActionsAfter = ProcessInfo.processInfo.systemUptime + 0.35
+                for button in [previousButton, skipButton, sendButton, denyButton, delegateButton] {
+                    button.cancelTracking(with: nil)
+                }
+            }
             renderedIndex = index
             expandedForContent = false
             questionLabel.text = q.question
@@ -328,31 +421,18 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
             optionsStack.arrangedSubviews.forEach { optionsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
             optionButtons = []
             for (i, choice) in (q.options ?? []).enumerated() {
-                let button = UIButton(type: .system)
+                let button = MinisQuestionOptionControl(label: choice.label, detail: choice.description, multiple: q.multiSelect)
                 button.tag = i
-                button.contentHorizontalAlignment = .left
-                button.titleLabel?.numberOfLines = 0
-                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                button.titleLabel?.adjustsFontForContentSizeCategory = true
-                button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-                button.layer.cornerRadius = 12
-                button.layer.borderWidth = 1
-                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                button.accessibilityIdentifier = "userAsk.option.\(i)"
                 button.addTarget(self, action: #selector(selectOption(_:)), for: .touchUpInside)
                 optionsStack.addArrangedSubview(button)
                 optionButtons.append(button)
-                let detail = (choice.description ?? "").isEmpty ? "" : "\n" + (choice.description ?? "")
-                button.setTitle(choice.label + detail, for: .normal)
             }
             formScroll.setContentOffset(.zero, animated: false)
         }
         optionsStack.isHidden = optionButtons.isEmpty || q.type == .confirm
         for (i, button) in optionButtons.enumerated() {
-            let chosen = a.selected.contains(i)
-            button.backgroundColor = chosen ? UIColor.systemBlue.withAlphaComponent(0.13) : .tertiarySystemBackground
-            button.layer.borderColor = (chosen ? UIColor.systemBlue : UIColor.separator).resolvedColor(with: traitCollection).cgColor
-            button.setTitleColor(.label, for: .normal)
-            button.accessibilityTraits = chosen ? [.button, .selected] : [.button]
+            button.setChosen(a.selected.contains(i))
         }
         // Don't replace the UITextView on every keystroke/publication: that
         // would reset its selection and Chinese marked text.
@@ -374,6 +454,7 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
             let seconds = max(0, Int(expires.timeIntervalSinceNow.rounded(.up)))
             progress += String(format: "  ·  %02d:%02d", seconds / 60, seconds % 60)
         }
+        if a.isSkipped { progress += "  ·  " + AppLocalized("Skipped") }
         progressLabel.text = progress
     }
 
@@ -394,7 +475,8 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         answerView.textColor = .label
         answerView.backgroundColor = .tertiarySystemBackground
         answerView.layer.borderColor = (answerView.isFirstResponder ? UIColor.systemBlue : UIColor.separator).resolvedColor(with: traitCollection).cgColor
-        for button in [cancelButton, previousButton, denyButton, sendButton, delegateButton] {
+        progressRow.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        for button in [cancelButton, skipButton, previousButton, denyButton, sendButton, delegateButton] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
         }
@@ -407,6 +489,8 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         loadViewIfNeeded()
         privacyCover.isHidden = !hidden
         content.accessibilityElementsHidden = hidden
+        progressRow.accessibilityElementsHidden = hidden
+        skipButton.isEnabled = !hidden
         footer.accessibilityElementsHidden = hidden
         cancelButton.isEnabled = !hidden
         footer.isUserInteractionEnabled = !hidden
@@ -463,7 +547,9 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         }
     }
     func textViewDidEndEditing(_ textView: UITextView) { applyAppearance() }
-    @objc private func selectOption(_ button: UIButton) {
+    @objc private func selectOption(_ button: MinisQuestionOptionControl) {
+        guard !updating, privacyCover.isHidden, optionButtons.indices.contains(button.tag),
+              optionButtons[button.tag] === button else { return }
         let index = ask.currentIndex
         guard ask.questions.indices.contains(index), ask.answers.indices.contains(index) else { return }
         var a = ask.answers[index]
@@ -475,6 +561,7 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         onAction?(.answer(index, a))
     }
     @objc private func delegate() {
+        guard acceptsAction else { return }
         let index = ask.currentIndex
         guard ask.answers.indices.contains(index) else { return }
         var a = ask.answers[index]
@@ -482,11 +569,24 @@ private final class MinisUserAskSheetViewController: UIViewController, UITextVie
         if a.delegated { a.selected = []; a.otherText = nil; answerView.text = "" }
         onAction?(.answer(index, a))
     }
-    @objc private func previous() { onAction?(.previous(max(0, ask.currentIndex - 1))) }
-    @objc private func deny() { onAction?(.confirm(ask.currentIndex, .deny, answerView.text)) }
+    private var acceptsAction: Bool {
+        !updating && privacyCover.isHidden && ProcessInfo.processInfo.systemUptime >= acceptActionsAfter
+    }
+    @objc private func previous() {
+        guard acceptsAction else { return }
+        onAction?(.previous(max(0, ask.currentIndex - 1)))
+    }
+    @objc private func skip() {
+        guard acceptsAction else { return }
+        onAction?(.skip(ask.currentIndex))
+    }
+    @objc private func deny() {
+        guard acceptsAction else { return }
+        onAction?(.confirm(ask.currentIndex, .deny, answerView.text))
+    }
     @objc private func close() { onAction?(.close) }
     @objc private func send() {
-        guard ask.questions.indices.contains(ask.currentIndex) else { return }
+        guard acceptsAction, ask.questions.indices.contains(ask.currentIndex) else { return }
         if ask.questions[ask.currentIndex].type == .confirm { onAction?(.confirm(ask.currentIndex, .approve, nil)) }
         else { onAction?(.submit(ask.currentIndex)) }
     }

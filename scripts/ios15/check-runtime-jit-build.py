@@ -80,10 +80,10 @@ build_ish
                     assert 'apply-procfs.py' not in again
                     selected=(case/'selected').read_text().strip()
                     stem='build-ios' if platform=='iphoneos' else 'build-ios-sim'
-                    assert selected.endswith(stem+'-8a61cd5d3a6e-runtime-procfs-v2-code10'+('-runtime-jit' if emitting else ''))
+                    assert selected.endswith(stem+'-8a61cd5d3a6e-runtime-procfs-v3-recycle-code10'+('-runtime-jit' if emitting else ''))
                     output=case/'libs'/('iphonesimulator' if platform=='iphonesimulator' else '')
                     identity=(output/'.minis-build-id').read_text().strip()
-                    assert identity.startswith('8a61cd5d3a6e226d6a56cfd556123b8658225f69/runtime-procfs-v2-code10/code-version=10/')
+                    assert identity.startswith('8a61cd5d3a6e226d6a56cfd556123b8658225f69/runtime-procfs-v3-recycle-code10/code-version=10/')
                     assert identity.endswith('runtime-jit='+str(int(emitting)))
         # Mode transitions preserve old archives outside common link paths, both directions.
         case=tmp/'transitions'; case.mkdir()

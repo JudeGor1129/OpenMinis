@@ -80,9 +80,43 @@ enum LLMProviderFactory {
                 instance: instance, model: entry.model, resolveConversationID: resolveSessionId))
         case .githubCopilot:
             return openCode(makeCopilotProvider(instance: instance, model: entry.model))
+        case .customAdapter:
+            return try await makeAdapterProvider(instance: instance, entry: entry)
         case .unsupported:
-            throw FactoryError.voiceOnlyProvider
+            throw ProviderUnavailableError.unsupportedType
         }
+    }
+
+    /// Only the explicit type can read a local profile. A restored instance
+    /// without its local binding must never contact a built-in endpoint.
+    static func adapterRuntime(for instance: ProviderInstance) async throws -> ProviderAdapterRuntime {
+        let store = ProviderConfigStore.shared
+        guard instance.providerType == .customAdapter, instance.credentialType == .apiKey,
+              instance.effectiveCustomBaseURL == nil, !instance.azureMode,
+              let db = store.db else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+        do {
+            guard let binding = try await db.adapterBindingIfPresent(instanceID: instance.id),
+                  store.db === db, store.instance(for: instance.id) == instance else {
+                throw ProviderAdapterRuntimeError.invalidConfiguration
+            }
+            try Task.checkCancellation()
+            return try ProviderAdapterRuntime(compiled: binding.resolve())
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw ProviderAdapterRuntimeError.invalidConfiguration }
+    }
+
+    static func makeAdapterProvider(instance: ProviderInstance, entry: ModelEntry) async throws -> OpenAIProvider {
+        guard entry.providerInstanceId == instance.id else { throw FactoryError.noInstance }
+        let runtime = try await adapterRuntime(for: instance)
+        guard let key = ProviderKeychainHelper.adapterKey(instanceId: instance.id), !key.isEmpty else {
+            throw ProviderAdapterRuntimeError.missingCredential
+        }
+        try ProviderAdapterRuntime.validateCredential(key)
+        let provider = OpenAIProvider(apiKey: key, model: entry.model)
+        provider.providerInstanceId = instance.id
+        provider.configureAdapter(runtime)
+        try runtime.validateOverrides(headers: entry.overrides.customHeaders ?? [:], body: entry.overrides.extraBodyParams ?? [:])
+        return applyModelOverrides(provider, entry: entry)
     }
 
     /// Inject the instance's custom `User-Agent` into an OpenAI-family provider's

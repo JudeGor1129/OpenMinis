@@ -89,6 +89,18 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     private let container: CKContainer
     private var syncEngine: CKSyncEngine?
     private var stateSerialization: CKSyncEngine.State.Serialization?
+    /// CKSyncEngine state can contain a newer change token than the last
+    /// durably applied inbound batch. Buffer state updates until every event
+    /// batch has crossed SyncCore's onApplied fence.
+    private var pendingStateSerialization: CKSyncEngine.State.Serialization?
+    private var pendingEngineInboundBatches = 0
+    private var stateFlushTask: Task<Void, Never>?
+    private var statePersistenceRetryDelay: TimeInterval = 2
+    private var isTransportRunningRequested = false
+    private var activeEngineIdentity: ObjectIdentifier?
+    private var engineRecoveryScheduled = false
+    private var engineRecoveryDelay: TimeInterval = 2
+    private var engineRecoveryTask: Task<Void, Never>?
     private let stateURL: URL
 
     /// In-memory etag cache. Records survived a save/fetch cycle so we
@@ -264,6 +276,12 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     private static func configTypeAnchorPendingCountKey(_ type: String) -> String {
         "cloudSync.v2.configAnchorPendingCount.\(type)"
     }
+    /// Minimum count that must reappear after a durable checkpoint rejection.
+    /// Prevents two temporarily empty eventual-consistency pulls from anchoring
+    /// a type whose older record was known to be present but not yet journaled.
+    private static func configTypeAnchorRequiredCountKey(_ type: String) -> String {
+        "cloudSync.v2.configAnchorRequiredCount.\(type)"
+    }
 
     /// [T-provider-forcesync-v3] Forget the provider types' "history fully
     /// pulled" anchors (and any pending confirmation counts) so the next
@@ -278,6 +296,7 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         for t in types {
             UserDefaults.standard.removeObject(forKey: configTypeAnchoredKey(t))
             UserDefaults.standard.removeObject(forKey: configTypeAnchorPendingCountKey(t))
+            UserDefaults.standard.removeObject(forKey: configTypeAnchorRequiredCountKey(t))
         }
         logger.info("[iCloudTrace] provider config anchors reset — next fetchRecentV2 pulls full history for \(types.count) types")
     }
@@ -516,6 +535,10 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
 
     func start() async throws {
         guard syncEngine == nil else { return }
+        engineRecoveryTask?.cancel()
+        engineRecoveryTask = nil
+        engineRecoveryScheduled = false
+        isTransportRunningRequested = true
         logger.info("[SyncTransport] start STEP=enter")
         // Restore etag cache before any send; without this, the first
         // post-launch send rebuilds CKRecords without etags and the
@@ -536,6 +559,9 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         logger.info("[SyncTransport] start STEP=configBuilt hasState=\(self.stateSerialization != nil)")
         let engine = CKSyncEngine(config)
         self.syncEngine = engine
+        self.activeEngineIdentity = ObjectIdentifier(engine)
+        self.pendingEngineInboundBatches = 0
+        self.pendingStateSerialization = nil
         logger.info("[SyncTransport] start STEP=engineCreated")
         // Ensure the three zones exist. Idempotent on the engine side.
         engine.state.add(pendingDatabaseChanges: [
@@ -835,7 +861,13 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
                     byType[type, default: 0] += 1
                     serverRecordCache[rec.recordID] = rec
                     etagCacheDirty = true
-                    if let p { portables.append(p) }
+                    if let p {
+                        portables.append(p)
+                    } else {
+                        typesWithError.insert(type)
+                        fetchHadError = true
+                        logger.warning("[iCloudTrace] fetchRecentV2 could not decode \(type) record; retaining cursor/anchor for retry")
+                    }
                 }
                 // [T-sync-trace-log-volume] The per-type success lines are gone.
                 //
@@ -923,6 +955,8 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
         // A transient failure in an unrelated type no longer blocks provider
         // types from anchoring, so they stop re-pulling their whole history every
         // cold start.
+        var anchorPendingUpdates: [(type: String, count: Int)] = []
+        var anchorConfirmed: [(type: String, count: Int)] = []
         for type in Self.fullHistoryConfigTypes
         where !UserDefaults.standard.bool(forKey: Self.configTypeAnchoredKey(type)) {
             if typesWithError.contains(type) {
@@ -933,25 +967,36 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
                 logger.info("[iCloudTrace] fetchRecentV2 NOT anchoring \(type) — provider DB not open yet, will re-pull full history next run")
                 continue
             }
-            // [T-provider-anchor-two-run-confirm] CK queries are eventually
-            // consistent: one clean pull can still return a SUBSET, and
-            // anchoring on it permanently hides the missed records behind the
-            // incremental window. Require two consecutive clean full-history
-            // pulls with the SAME count before trusting the snapshot. Costs
-            // one extra full-history query per type on a fresh device (low
-            // volume, and the second run's applies all hit the updatedAt
-            // guard); the steady-state incremental path is unchanged.
             let fetchedThisRun = byType[type] ?? 0
+            let requiredKey = Self.configTypeAnchorRequiredCountKey(type)
+            let requiredCount = UserDefaults.standard.integer(forKey: requiredKey)
+            guard fetchedThisRun >= requiredCount else {
+                UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorPendingCountKey(type))
+                logger.warning("[iCloudTrace] fetchRecentV2 NOT anchoring \(type) — fetched=\(fetchedThisRun) below rejected-checkpoint minimum=\(requiredCount)")
+                continue
+            }
             let pendingKey = Self.configTypeAnchorPendingCountKey(type)
             if let prev = UserDefaults.standard.object(forKey: pendingKey) as? Int,
                prev == fetchedThisRun {
-                UserDefaults.standard.set(true, forKey: Self.configTypeAnchoredKey(type))
-                UserDefaults.standard.removeObject(forKey: pendingKey)
-                logger.info("[iCloudTrace] fetchRecentV2 anchored config type \(type) (confirmed: two full-history pulls both fetched=\(fetchedThisRun))")
+                anchorConfirmed.append((type, fetchedThisRun))
+                logger.info("[iCloudTrace] fetchRecentV2 ready to anchor \(type) after durable batch acknowledgement (confirmed count=\(fetchedThisRun))")
             } else {
-                UserDefaults.standard.set(fetchedThisRun, forKey: pendingKey)
-                logger.info("[iCloudTrace] fetchRecentV2 NOT anchoring \(type) yet — first clean full-history pull fetched=\(fetchedThisRun), awaiting a confirming run")
+                anchorPendingUpdates.append((type, fetchedThisRun))
+                logger.info("[iCloudTrace] fetchRecentV2 pending anchor \(type) after durable batch acknowledgement (count=\(fetchedThisRun))")
             }
+        }
+        let commitFetchedState = { [weak self] in
+            for update in anchorPendingUpdates {
+                UserDefaults.standard.set(update.count, forKey: Self.configTypeAnchorPendingCountKey(update.type))
+            }
+            for item in anchorConfirmed {
+                UserDefaults.standard.set(true, forKey: Self.configTypeAnchoredKey(item.type))
+                UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorPendingCountKey(item.type))
+                UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorRequiredCountKey(item.type))
+                logger.info("[iCloudTrace] fetchRecentV2 anchored config type \(item.type) after durable batch acknowledgement (count=\(item.count))")
+            }
+            if !fetchHadError { self?.commitRecentFetchCursor(fetchStampForCursor) }
+            else { logger.info("[iCloudTrace] fetchRecentV2 cursor NOT advanced — a per-type query failed this run") }
         }
         let breakdown = byType.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
         logger.info("[iCloudTrace] fetchRecentV2 ok total=\(totalFetched) byType=[\(breakdown)] window=\(Int(Self.recentFetchWindow))s")
@@ -973,22 +1018,48 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
             // lets the cursor advance.
             let commitAllowed = !fetchHadError
             let chunk = 50
+            var earlierChunkRejected = false
             var i = 0
             while i < portables.count {
                 let end = min(i + chunk, portables.count)
                 let isLast = end >= portables.count
-                let stamp = fetchStampForCursor
-                h(SyncInboundBatch(records: Array(portables[i..<end]), deletes: [], sourceDeviceId: nil,
-                                   onApplied: (isLast && commitAllowed) ? { [weak self] in self?.commitRecentFetchCursor(stamp) } : nil))
+                let slice = Array(portables[i..<end])
+                let sliceTypes = Set(slice.map { $0.id.type })
+                h(SyncInboundBatch(
+                    records: slice, deletes: [], sourceDeviceId: nil,
+                    onApplied: isLast ? {
+                        if !earlierChunkRejected { commitFetchedState() }
+                    } : nil,
+                    onRejected: {
+                        earlierChunkRejected = true
+                        // A previously anchored config type with a non-durable
+                        // record must return to full-history mode before any later
+                        // empty poll can move the general timestamp cursor.
+                        for type in sliceTypes where Self.fullHistoryConfigTypes.contains(type) {
+                            UserDefaults.standard.removeObject(forKey: Self.configTypeAnchoredKey(type))
+                            UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorPendingCountKey(type))
+                            let requiredKey = Self.configTypeAnchorRequiredCountKey(type)
+                            let observedCount = byType[type] ?? 0
+                            let previousMinimum = UserDefaults.standard.integer(forKey: requiredKey)
+                            UserDefaults.standard.set(max(previousMinimum, observedCount), forKey: requiredKey)
+                        }
+                    }
+                ))
                 i = end
             }
             if !commitAllowed {
                 logger.info("[iCloudTrace] fetchRecentV2 cursor NOT advanced — a per-type query failed this run; will re-pull from the previous cursor")
             }
-        } else if !fetchHadError {
-            // Nothing to apply and nothing failed: the fetch itself is the
-            // whole unit of work.
-            commitRecentFetchCursor(fetchStampForCursor)
+        } else {
+            // Even an empty fetch must pass through SyncCore's ordered cursor
+            // gate: an earlier non-durable slice may have withheld its ack.
+            // Successful per-type anchors are committed by the same callback;
+            // they are never written ahead of their inbound records.
+            if let h = observeHandler {
+                h(SyncInboundBatch(records: [], deletes: [], sourceDeviceId: nil, onApplied: commitFetchedState))
+            } else {
+                logger.warning("[iCloudTrace] fetchRecentV2 checkpoint withheld — SyncCore observer is unavailable")
+            }
         }
         // Also poke CKSyncEngine to keep its token catching up.
         if let engine = syncEngine {
@@ -1125,9 +1196,18 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
     }
 
     func stop() async {
+        isTransportRunningRequested = false
+        engineRecoveryTask?.cancel()
+        engineRecoveryTask = nil
+        engineRecoveryScheduled = false
+        activeEngineIdentity = nil
         syncEngine = nil
         recentFetchTimer?.cancel()
         recentFetchTimer = nil
+        stateFlushTask?.cancel()
+        stateFlushTask = nil
+        pendingStateSerialization = nil // discard unacknowledged token; disk retains last safe checkpoint
+        pendingEngineInboundBatches = 0
     }
 
     func observe(handler: @escaping (SyncInboundBatch) -> Void) {
@@ -1540,23 +1620,28 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
 @available(iOS 17.0, *)
 extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
     nonisolated func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) {
+        let eventEngineIdentity = ObjectIdentifier(syncEngine)
         switch event {
         case .stateUpdate(let stateUpdate):
             Task { @MainActor [weak self] in
-                self?.persistState(stateUpdate.stateSerialization)
+                guard let self, self.activeEngineIdentity == eventEngineIdentity else { return }
+                self.queueStatePersistence(stateUpdate.stateSerialization)
             }
         case .accountChange:
             // Treat as start-from-scratch on next start().
             Task { @MainActor [weak self] in
-                self?.serverRecordCache.removeAll()
+                guard let self, self.activeEngineIdentity == eventEngineIdentity else { return }
+                self.serverRecordCache.removeAll()
             }
         case .fetchedRecordZoneChanges(let zoneChanges):
             Task { @MainActor [weak self] in
-                self?.handleFetchedZoneChanges(zoneChanges)
+                guard let self, self.activeEngineIdentity == eventEngineIdentity else { return }
+                self.handleFetchedZoneChanges(zoneChanges, engineIdentity: eventEngineIdentity)
             }
         case .sentRecordZoneChanges(let sent):
             Task { @MainActor [weak self] in
-                self?.handleSentRecordZoneChanges(sent)
+                guard let self, self.activeEngineIdentity == eventEngineIdentity else { return }
+                self.handleSentRecordZoneChanges(sent)
             }
         case .fetchedDatabaseChanges, .didSendChanges, .didFetchChanges,
              .didFetchRecordZoneChanges, .willSendChanges, .willFetchChanges,
@@ -1683,7 +1768,9 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
     }
 
     @MainActor
-    private func handleFetchedZoneChanges(_ zoneChanges: CKSyncEngine.Event.FetchedRecordZoneChanges) {
+    private func handleFetchedZoneChanges(_ zoneChanges: CKSyncEngine.Event.FetchedRecordZoneChanges,
+                                          engineIdentity: ObjectIdentifier) {
+        guard activeEngineIdentity == engineIdentity else { return }
         // [T-icloud-sync-tier1-fetch-source-tag] Say WHO asked for this
         // fetch. `fetchAccumulator` is non-nil only inside an explicit
         // `fetchChanges(trigger:)` (poll tail, foreground resume, manual);
@@ -1784,19 +1871,33 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
             fetchAccumulator = (records: acc.records + records, deletes: acc.deletes + deletes)
         }
         if (!records.isEmpty || !deletes.isEmpty), let h = observeHandler {
-            // Slice into 50-record sub-batches before fan-out so the
-            // downstream hydrator (SyncCore.processInbound) doesn't
-            // hold a 600-portable array in main-actor scope all at once.
+            // Every CloudKit fetched event is an independent durable unit. Hold
+            // CKSyncEngine state serialization until its last SyncCore batch is
+            // acknowledged; failure leaves the previous disk token untouched.
+            pendingEngineInboundBatches += 1
+            let completeEvent: @MainActor () -> Void = { [weak self] in
+                guard let self, self.activeEngineIdentity == engineIdentity else { return }
+                self.completeEngineInboundApplication(engineIdentity: engineIdentity)
+            }
+            let rejectEvent: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.rejectEngineInboundApplication(engineIdentity: engineIdentity)
+            }
             let chunk = 50
             var i = 0
             while i < records.count {
                 let end = min(i + chunk, records.count)
+                let isLast = end >= records.count
                 let slice = Array(records[i..<end])
-                h(SyncInboundBatch(records: slice, deletes: [], sourceDeviceId: nil))
+                let isFinal = isLast && deletes.isEmpty
+                h(SyncInboundBatch(records: slice, deletes: [], sourceDeviceId: nil,
+                                   onApplied: isFinal ? completeEvent : nil,
+                                   onRejected: rejectEvent))
                 i = end
             }
             if !deletes.isEmpty {
-                h(SyncInboundBatch(records: [], deletes: deletes, sourceDeviceId: nil))
+                h(SyncInboundBatch(records: [], deletes: deletes, sourceDeviceId: nil,
+                                   onApplied: completeEvent, onRejected: rejectEvent))
             }
         }
     }
@@ -1987,10 +2088,87 @@ extension ICloudSharedZoneTransport: CKSyncEngineDelegate {
         logger.info("[iCloudTrace] fetchRecentV2 cursor committed after apply (stamp=\(Int(stamp)))")
     }
 
-    private func persistState(_ state: CKSyncEngine.State.Serialization) {
-        self.stateSerialization = state
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: stateURL, options: .atomic)
+    private func queueStatePersistence(_ state: CKSyncEngine.State.Serialization) {
+        guard isTransportRunningRequested else { return }
+        pendingStateSerialization = state
+        guard pendingEngineInboundBatches == 0 else { return }
+        stateFlushTask?.cancel()
+        stateFlushTask = Task { @MainActor [weak self] in
+            // The delegate hops to MainActor asynchronously. Keep the state
+            // buffered briefly so same-turn fetched events can install their
+            // durable apply fence before this newer token is written.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, !Task.isCancelled, self.isTransportRunningRequested,
+                  self.pendingEngineInboundBatches == 0 else { return }
+            self.flushPendingStateSerialization()
+        }
+    }
+
+    private func completeEngineInboundApplication(engineIdentity: ObjectIdentifier) {
+        guard activeEngineIdentity == engineIdentity, pendingEngineInboundBatches > 0 else { return }
+        pendingEngineInboundBatches -= 1
+        if pendingEngineInboundBatches == 0 {
+            engineRecoveryDelay = 2
+            flushPendingStateSerialization()
+        }
+    }
+
+    private func rejectEngineInboundApplication(engineIdentity: ObjectIdentifier) {
+        guard activeEngineIdentity == engineIdentity, pendingEngineInboundBatches > 0 else { return }
+        // Discard every state update from this engine generation. Recreate the
+        // engine from the last successfully persisted serialization so Apple
+        // re-delivers the unacknowledged changes instead of advancing in-memory.
+        pendingEngineInboundBatches = 0
+        pendingStateSerialization = nil
+        stateFlushTask?.cancel()
+        stateFlushTask = nil
+        syncEngine = nil
+        activeEngineIdentity = nil
+        guard isTransportRunningRequested, !engineRecoveryScheduled else { return }
+        engineRecoveryScheduled = true
+        let delay = engineRecoveryDelay
+        engineRecoveryDelay = min(engineRecoveryDelay * 2, 60)
+        logger.warning("[SyncTransport] inbound durable apply rejected; recreating CKSyncEngine from last safe checkpoint in \(Int(delay))s")
+        engineRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self else { return }
+            self.engineRecoveryTask = nil
+            self.engineRecoveryScheduled = false
+            guard !Task.isCancelled, self.isTransportRunningRequested else { return }
+            do { try await self.start() }
+            catch { logger.error("[SyncTransport] CKSyncEngine recovery start failed: \(error.localizedDescription)") }
+        }
+    }
+
+    private func flushPendingStateSerialization() {
+        stateFlushTask?.cancel()
+        stateFlushTask = nil
+        guard isTransportRunningRequested, pendingEngineInboundBatches == 0,
+              let state = pendingStateSerialization else { return }
+        guard persistState(state) else {
+            let delay = statePersistenceRetryDelay
+            statePersistenceRetryDelay = min(statePersistenceRetryDelay * 2, 60)
+            stateFlushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.isTransportRunningRequested,
+                      self.pendingEngineInboundBatches == 0 else { return }
+                self.flushPendingStateSerialization()
+            }
+            return
+        }
+        pendingStateSerialization = nil
+        statePersistenceRetryDelay = 2
+    }
+
+    private func persistState(_ state: CKSyncEngine.State.Serialization) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: stateURL, options: .atomic)
+            self.stateSerialization = state
+            return true
+        } catch {
+            logger.error("[SyncTransport] CKSyncEngine state checkpoint write failed: \(error.localizedDescription)")
+            return false
         }
     }
 

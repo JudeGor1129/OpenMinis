@@ -54,10 +54,12 @@ struct ProviderInstanceDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showExportShare = true
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
+                if instance?.providerType != .customAdapter {
+                    Button {
+                        showExportShare = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
                 }
             }
         }
@@ -246,19 +248,28 @@ struct ProviderInstanceDetailView: View {
                     .onChange(of: editingLabel) { _ in saveLabel(instance) }
             }
 
-            // MARK: Credential
-            Section {
-                credentialSection(instance)
-            } header: {
-                Text("Credential")
-            } footer: {
-                Text(instance.credentialType == .apiKey
-                     ? "API key is stored securely in the iOS Keychain."
-                     : "OAuth tokens are stored per-instance in the iOS Keychain.")
+            if instance.providerType == .customAdapter {
+                Section {
+                    NavigationLink {
+                        ProviderAdapterEditor(instance: instance)
+                    } label: {
+                        Label(AppLocalized("Adapter settings and key"), systemImage: "slider.horizontal.3")
+                    }
+                } footer: {
+                    Text(AppLocalized("The profile and key are local to this device. Other devices need their own settings."))
+                }
+            } else {
+                Section {
+                    credentialSection(instance)
+                } header: {
+                    Text("Credential")
+                } footer: {
+                    Text(instance.credentialType == .apiKey
+                         ? "API key is stored securely in the iOS Keychain."
+                         : "OAuth tokens are stored per-instance in the iOS Keychain.")
+                }
+                if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal { customBaseURLSection(instance) }
             }
-
-            // MARK: Custom Base URL
-            if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal { customBaseURLSection(instance) }
 
             // [T-mimo-shadow-voice] These LLM-config fields are gated by their own
             // providerType/capability checks (supportsCustomUserAgent, API-format
@@ -330,7 +341,7 @@ struct ProviderInstanceDetailView: View {
             }
 
             // MARK: Upstream quota (not Minis token telemetry)
-            if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal {
+            if instance.providerType != .workBuddy && instance.providerType != .workBuddyGlobal && instance.providerType != .customAdapter {
                 ProviderQuotaSection(instance: instance, consoleURL: $quotaConsoleURL)
             }
 
@@ -689,7 +700,7 @@ struct ProviderInstanceDetailView: View {
         case .githubCopilot: return CopilotConstants.apiBaseURL
         case .workBuddy: return WorkBuddyAPI.origin
         case .workBuddyGlobal: return WorkBuddyGlobalAPI.origin
-        case .unsupported: return "—"
+        case .customAdapter, .unsupported: return "—"
         }
     }
 
@@ -1097,7 +1108,7 @@ struct ProviderInstanceDetailView: View {
 
     private func refreshModels(_ instance: ProviderInstance) {
         // Save any pending edits (e.g. custom base URL) before refreshing
-        saveCustomBaseURL(instance)
+        if instance.providerType != .customAdapter { saveCustomBaseURL(instance) }
         // Re-read from store so we use the just-saved values
         guard let freshInstance = store.instance(for: instance.id) else { return }
         isFetchingModels = true
@@ -1137,7 +1148,7 @@ struct ProviderInstanceDetailView: View {
         case .githubCopilot: return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .workBuddy: return WorkBuddyOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .workBuddyGlobal: return WorkBuddyGlobalOAuthManager.shared.isAuthenticated(instanceId: instance.id)
-        case .unsupported: return false // synced from newer build
+        case .customAdapter, .unsupported: return false // synced from newer build
         }
     }
 
@@ -1206,7 +1217,7 @@ struct ProviderInstanceDetailView: View {
         case .githubCopilot:
             return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
                 ? AppLocalized("Authenticated") : AppLocalized("Not authenticated")
-        case .unsupported:
+        case .customAdapter, .unsupported:
             return AppLocalized("Unsupported in this app version")
         }
     }
@@ -1224,7 +1235,7 @@ struct ProviderInstanceDetailView: View {
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
         case .workBuddy: return AppLocalized("Sign in with WorkBuddy")
         case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI")
-        case .unsupported: return AppLocalized("Sign In")
+        case .customAdapter, .unsupported: return AppLocalized("Sign In")
         }
     }
 
@@ -1242,7 +1253,7 @@ struct ProviderInstanceDetailView: View {
             case .githubCopilot: break // device-code flow runs in CopilotDeviceLoginSheet
             case .workBuddy: break // WorkBuddyLoginSheet owns the polling task.
             case .workBuddyGlobal: break // WorkBuddyLoginSheet owns the polling task.
-            case .unsupported: break
+            case .customAdapter, .unsupported: break
             }
             // [T-provider-oauth-model-discovery] Reconcile models on a
             // SUCCESSFUL sign-in here too, not only when the instance is first
@@ -1285,7 +1296,7 @@ struct ProviderInstanceDetailView: View {
             WorkBuddyCreditStore.shared.clear(instanceId: instance.id, forgetOptIn: true)
         case .workBuddyGlobal:
             WorkBuddyGlobalOAuthManager.shared.logout(instanceId: instance.id)
-        case .unsupported: break
+        case .customAdapter, .unsupported: break
         }
     }
 
@@ -1314,7 +1325,7 @@ struct ProviderInstanceDetailView: View {
             return // Device-only sign-in; never copy the international session token.
         case .githubCopilot:
             token = try? await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
-        case .unsupported:
+        case .customAdapter, .unsupported:
             token = nil
         }
         guard let token, !token.isEmpty else { return }
@@ -1336,7 +1347,7 @@ struct ProviderInstanceDetailView: View {
         case .antigravity: return "API Key..."
         case .openRouter: return "sk-or-..."
         case .openAIResponses: return "sk-..."
-        case .unsupported: return ""
+        case .customAdapter, .unsupported: return ""
         }
     }
 
@@ -1970,7 +1981,11 @@ struct ModelEntryDetailSheet: View {
         // auto-detected value" — so EMPTY is the way back to auto, and a filled field
         // is a choice that must persist. baseModel stays API truth either way (see the
         // comment above): overrides is the only place a refresh preserves verbatim.
-        var newOverrides = ModelOverrides()
+        // Request settings and thinking-tier overrides are not edited by this
+        // sheet. Preserve them verbatim instead of rebuilding an empty value.
+        // Only the fields represented by this form may change below.
+        var newOverrides = entry.overrides
+        newOverrides.displayName = nil
 
         let effectiveTypedName = trimmedName.isEmpty ? updatedBaseModel.displayName : trimmedName
         if effectiveTypedName != updatedBaseModel.displayName {

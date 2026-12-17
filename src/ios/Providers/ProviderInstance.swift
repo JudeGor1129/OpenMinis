@@ -149,7 +149,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         // [T-copilot-provider] Copilot's User-Agent is part of the protocol —
         // the API rejects requests that do not look like the editor plugin — so
         // it must not be user-overridable the way a proxy's UA is.
-        case .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:
+        case .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported:
             return false
         }
     }
@@ -186,7 +186,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
         switch providerType {
         case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot:
             return OpenCodeChannel.looksLikeOpenCodeBaseURL(effectiveCustomBaseURL)
-        case .anthropic, .gemini, .antigravity, .workBuddy, .workBuddyGlobal, .unsupported:
+        case .anthropic, .gemini, .antigravity, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported:
             return false
         }
     }
@@ -306,6 +306,9 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
     /// The uncached credential probe. Kept separate so the cache wraps it and
     /// tests / diagnostics can force a fresh read.
     func computeHasAnyCredential() -> Bool {
+        if providerType == .customAdapter {
+            return credentialType == .apiKey && ProviderKeychainHelper.adapterKey(instanceId: id)?.isEmpty == false
+        }
         if providerType == .workBuddyGlobal {
             return credentialType == .oauth && effectiveCustomBaseURL == nil
                 && WorkBuddyGlobalSessionStore.load(id)?.requiresSignIn == false
@@ -366,7 +369,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
             return ProviderKeychainHelper.loadOAuthToken(
                 instanceId: id, as: CopilotTokenStorage.self, caller: "hasAnyCredential"
             )?.githubToken.isEmpty == false
-        case .antigravity, .openRouter, .unsupported:
+        case .antigravity, .openRouter, .customAdapter, .unsupported:
             // unsupported = synced from a newer build; no usable credential here.
             // antigravity stores its token via AntigravityOAuthManager (no
             // standalone Codable used by the diagnostic); OpenRouter is

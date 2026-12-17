@@ -15,6 +15,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 IOS = ROOT / 'src/ios'
 SOURCES = (
+    'Providers/ProviderAdapterProfile.swift',
+    'Providers/ProviderAdapterCompiler.swift',
+    'Providers/ProviderAdapterRuntime.swift',
     'Providers/OpenAI/OpenAIProvider.swift',
     'Providers/WorkBuddy/WorkBuddyGlobalOAuthManager.swift',
     'Providers/WorkBuddy/WorkBuddyOAuthManager.swift',

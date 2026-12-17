@@ -93,7 +93,7 @@ enum ProviderMigration {
             case .githubCopilot:
                 // [T-copilot-provider] Also new — never had a singleton token.
                 break
-            case .unsupported:
+            case .customAdapter, .unsupported:
                 break
             }
         }

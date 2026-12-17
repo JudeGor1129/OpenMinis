@@ -78,7 +78,7 @@ enum QuotaVendorDetector {
         case .kimiCode: return .kimiCode
         case .githubCopilot: return .githubCopilot
         case .workBuddy, .workBuddyGlobal: return .unknown // Dedicated authenticated surfaces; never probe relay endpoints.
-        case .unsupported: return .unknown
+        case .customAdapter, .unsupported: return .unknown
         }
     }
 

@@ -45,7 +45,7 @@ extension ResponseIdleTimeoutSetting {
                 || ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token") != nil
         case .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy, .workBuddyGlobal:
             return true
-        case .openAIResponses, .anthropic, .gemini, .antigravity, .unsupported:
+        case .openAIResponses, .anthropic, .gemini, .antigravity, .customAdapter, .unsupported:
             return false
         }
     }

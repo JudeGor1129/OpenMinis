@@ -25,6 +25,13 @@ private func resolvedAPIBase(_ base: String, appendV1: Bool) -> String {
     appendV1 ? stripV1Suffix(base) : base
 }
 
+private func maskedRequestHeader(name: String, value: String) -> String {
+    let key = name.lowercased()
+    let sensitive = ["authorization", "api-key", "x-api-key", "cookie", "set-cookie", "proxy-authorization"]
+        .contains(key) || key.contains("token") || key.contains("secret") || key.contains("credential")
+    return sensitive ? "***" : value
+}
+
 /// URLSession with a long read timeout for SSE streaming.
 /// URLSession.shared uses a 60-second timeoutIntervalForRequest which can kill
 /// long-running streams (e.g. large file_write generation). This session gives
@@ -73,12 +80,21 @@ private func sharedSession(tag: String) -> URLSession {
 /// Deliberately NOT registered with `LLMSessionRegistry`: that registry exists
 /// to evict long-lived pooled connections on network-interface changes, and a
 /// session that lives for exactly one stream has nothing to evict.
-private func makeStreamingSession(tag: String) -> URLSession {
+private func makeStreamingSession(tag: String, adapterMode: Bool = false) -> URLSession {
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = 600  // 10 minutes — matches the shared session
     // One stream per session, so there is no second connection to pool.
     config.httpMaximumConnectionsPerHost = 1
-    return NetworkSessionFactory.makeSession(tag: tag, config: config)
+    if adapterMode {
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+    }
+    return NetworkSessionFactory.makeSession(
+        tag: tag, config: config,
+        delegate: adapterMode ? ProviderAdapterRedirectBlocker() : nil
+    )
 }
 
 /// LLMProvider implementation for OpenAI models.
@@ -161,7 +177,9 @@ final class OpenAIProvider: LLMProvider {
     }
 
     private func makeChatStreamSession() -> URLSession {
-        authorizedRequestHeaders == nil ? makeStreamingSession(tag: networkTag) : WorkBuddyAPI.makeSession(timeout: 600, tag: networkTag)
+        authorizedRequestHeaders == nil
+            ? makeStreamingSession(tag: networkTag, adapterMode: adapterRuntime != nil)
+            : WorkBuddyAPI.makeSession(timeout: 600, tag: networkTag)
     }
 
     // Set only by the international WorkBuddy factory. Other OAuth providers
@@ -294,6 +312,15 @@ final class OpenAIProvider: LLMProvider {
     let responseIdleActivity = ResponseIdleActivity()
     /// When true, always use the Responses API format (/v1/responses) regardless of auth mode.
     /// Used by the "Responses API" provider type for third-party Responses-compatible endpoints.
+    private(set) var adapterRuntime: ProviderAdapterRuntime?
+
+    func configureAdapter(_ runtime: ProviderAdapterRuntime) {
+        adapterRuntime = runtime
+        // Agent cache keys and provider heuristics must not classify this as official OpenAI.
+        customBaseURL = runtime.compiled.inferenceURL.absoluteString
+        appendV1Suffix = false
+        forceResponsesAPI = runtime.compiled.wireProtocol == ProviderAdapterWireProtocol.responses.rawValue
+    }
     var forceResponsesAPI: Bool = false
 
     /// [T-ios-azure-openai] Azure OpenAI mode. When true:
@@ -481,6 +508,17 @@ final class OpenAIProvider: LLMProvider {
         comps.query = qIdx.map { String(path[path.index(after: $0)...]) }
         comps.fragment = nil
         return comps.url
+    }
+
+    private func adapterEndpoint(for wireProtocol: ProviderAdapterWireProtocol) throws -> URL? {
+        guard let adapterRuntime else { return nil }
+        guard !isOAuth, !isAzure, authorizedRequestHeaders == nil, perRequestHeaders == nil else {
+            throw ProviderAdapterRuntimeError.unsupportedProviderAuthentication
+        }
+        guard absoluteEndpointOverride == nil, imagePathOverride == nil else {
+            throw ProviderAdapterRuntimeError.perCallEndpointOverrideUnsupported
+        }
+        return try adapterRuntime.endpoint(for: wireProtocol)
     }
 
     /// Resolve the effective URL for a modeled endpoint, honoring the
@@ -680,12 +718,14 @@ final class OpenAIProvider: LLMProvider {
             stream: false
         )
 
-        let (data, response) = try await NetworkSessionFactory.plain(tag: networkTag).data(for: request)
+        let isolated = adapterRuntime == nil ? nil : makeChatStreamSession()
+        defer { isolated?.finishTasksAndInvalidate() }
+        let (data, response) = try await (isolated ?? NetworkSessionFactory.plain(tag: networkTag)).data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
 
         guard (200..<300).contains(statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            throw mapHTTPError(statusCode: statusCode, body: adapterRuntime == nil ? body : "")
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -766,7 +806,7 @@ final class OpenAIProvider: LLMProvider {
             var body = ""
             for try await line in byteStream.lines { body += line }
             session.finishTasksAndInvalidate()
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            throw mapHTTPError(statusCode: statusCode, body: adapterRuntime == nil ? body : "")
         }
 
         return AsyncThrowingStream { continuation in
@@ -1040,10 +1080,21 @@ final class OpenAIProvider: LLMProvider {
     ) async throws -> URLRequest {
         let url: URL
         var request: URLRequest
+        var adapterCredential: String?
 
         let isCodexOAuth = isResponsesAPI && !forceResponsesAPI && isOAuth && customBaseURL == nil
 
-        if isResponsesAPI && isCodexOAuth {
+        if adapterRuntime != nil {
+            guard authorizedRequestHeaders == nil else { throw ProviderAdapterRuntimeError.unsupportedProviderAuthentication }
+            let wire = isResponsesAPI ? ProviderAdapterWireProtocol.responses : .chatCompletions
+            guard let adaptedURL = try adapterEndpoint(for: wire) else {
+                throw ProviderAdapterRuntimeError.unsupportedProtocol
+            }
+            url = adaptedURL
+            request = URLRequest(url: url)
+            let token = try await getToken()
+            adapterCredential = token
+        } else if isResponsesAPI && isCodexOAuth {
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
             request = URLRequest(url: url)
             let token = try await getToken()
@@ -1112,11 +1163,19 @@ final class OpenAIProvider: LLMProvider {
             request.setValue(value, forHTTPHeaderField: key)
         }
         try await applyAuthorizedRequestHeaders(to: &request)
+        if let adapterRuntime {
+            guard let adapterCredential else { throw ProviderAdapterRuntimeError.missingCredential }
+            let wire = isResponsesAPI ? ProviderAdapterWireProtocol.responses : .chatCompletions
+            try adapterRuntime.apply(to: &request, credential: adapterCredential, wireProtocol: wire, headers: extraHeaders)
+        }
 
-        // [T-ios-openai-body-oom] Must run BEFORE serializing: an out-of-memory
-        // inside JSONSerialization aborts the process and cannot be caught. This
-        // is the agent loop's request path, where the body grows with every turn.
-        let wireBody = chatWireBody(body, request: request)
+        var effectiveBody = body
+        if let adapterRuntime {
+            let wire = isResponsesAPI ? ProviderAdapterWireProtocol.responses : .chatCompletions
+            applyModelOverrides(to: &effectiveBody)
+            try adapterRuntime.applyBodyDefaults(to: &effectiveBody, wireProtocol: wire)
+        }
+        let wireBody = chatWireBody(effectiveBody, request: request)
         try guardRequestBodySize(wireBody, context: "streamRaw")
 
         // Use .sortedKeys so every request with the same body produces byte-identical
@@ -1126,7 +1185,7 @@ final class OpenAIProvider: LLMProvider {
         request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])
 
         #if DEBUG
-        if authorizedRequestHeaders == nil {
+        if authorizedRequestHeaders == nil && adapterRuntime == nil {
             // Capture the actual on-wire body bytes for debug.llmRequests, so parity
             // checks can compare exactly what DeepSeek received (byte-for-byte).
             //
@@ -1147,7 +1206,7 @@ final class OpenAIProvider: LLMProvider {
                 }
             }
             let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+                acc[pair.key] = maskedRequestHeader(name: pair.key, value: pair.value)
             }
             LastAPIRequestBody.shared.setRequestMeta(
                 url: url.absoluteString,
@@ -1189,7 +1248,7 @@ final class OpenAIProvider: LLMProvider {
             var body = ""
             for try await line in byteStream.lines { body += line }
             session.finishTasksAndInvalidate()
-            throw mapHTTPError(statusCode: statusCode, body: body)
+            throw mapHTTPError(statusCode: statusCode, body: adapterRuntime == nil ? body : "")
         }
 
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
@@ -1263,7 +1322,9 @@ final class OpenAIProvider: LLMProvider {
         stream: Bool
     ) async throws -> URLRequest {
         let url: URL
-        if isAzure, let azure = azureURL(path: "/chat/completions") {
+        if let adapted = try adapterEndpoint(for: .chatCompletions) {
+            url = adapted
+        } else if isAzure, let azure = azureURL(path: "/chat/completions") {
             url = azure
         } else {
             // [T-model-use-endpoint-override] honor the absolute-path override
@@ -1274,7 +1335,7 @@ final class OpenAIProvider: LLMProvider {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let token = try await getToken()
-        applyKeyAuth(&request, token: token)
+        if adapterRuntime == nil { applyKeyAuth(&request, token: token) }
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -1286,6 +1347,9 @@ final class OpenAIProvider: LLMProvider {
         }
 
         try await applyAuthorizedRequestHeaders(to: &request)
+        if let adapterRuntime {
+            try adapterRuntime.apply(to: &request, credential: token, wireProtocol: .chatCompletions, headers: extraHeaders)
+        }
 
         var allMessages = messages
         if let sys = systemPrompt, !sys.isEmpty {
@@ -1328,19 +1392,23 @@ final class OpenAIProvider: LLMProvider {
         // [T-model-custom-params] Before the chatExtraBody merge, so a
         // `model_use` passthrough still overrides a stored per-model value.
         applyModelOverrides(to: &body)
+        try adapterRuntime?.validateOverrides(headers: extraHeaders, body: chatExtraBody)
         if !chatExtraBody.isEmpty {
             for (k, v) in chatExtraBody { body[k] = v }
             body["model"] = model.id
         }
 
         // [T-ios-openai-body-oom] See streamRaw — carries the conversation too.
+        if let adapterRuntime {
+            try adapterRuntime.applyBodyDefaults(to: &body, wireProtocol: .chatCompletions)
+        }
         let wireBody = chatWireBody(body, request: request)
         try guardRequestBodySize(wireBody, context: "chatCompletions")
 
         request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])
 
         #if DEBUG
-        if authorizedRequestHeaders == nil {
+        if authorizedRequestHeaders == nil && adapterRuntime == nil {
             logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
             // Capture into LastAPIRequestBody so debug.llmRequests sees the
             // standard streamMessage / sendMessage path (not just streamRaw).
@@ -1351,7 +1419,7 @@ final class OpenAIProvider: LLMProvider {
                 LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
             }
             let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+                acc[pair.key] = maskedRequestHeader(name: pair.key, value: pair.value)
             }
             LastAPIRequestBody.shared.setRequestMeta(
                 url: url.absoluteString,
@@ -1364,7 +1432,7 @@ final class OpenAIProvider: LLMProvider {
         return request
     }
 
-    private func buildResponsesAPIRequest(
+    func buildResponsesAPIRequest(
         systemPrompt: String?,
         messages: [[String: Any]],
         tools: [[String: Any]]?,
@@ -1375,7 +1443,9 @@ final class OpenAIProvider: LLMProvider {
         let url: URL
         let isCodexOAuth = !forceResponsesAPI && isOAuth && customBaseURL == nil
 
-        if isCodexOAuth {
+        if let adapted = try adapterEndpoint(for: .responses) {
+            url = adapted
+        } else if isCodexOAuth {
             // Codex OAuth — hardcoded ChatGPT backend endpoint
             url = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
         } else if isAzure, let azure = azureURL(path: "/responses") {
@@ -1392,7 +1462,7 @@ final class OpenAIProvider: LLMProvider {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let token = try await getToken()
-        applyKeyAuth(&request, token: token)
+        if adapterRuntime == nil { applyKeyAuth(&request, token: token) }
 
         if isCodexOAuth {
             request.setValue(Self.codexClientVersion, forHTTPHeaderField: "Version")
@@ -1411,6 +1481,9 @@ final class OpenAIProvider: LLMProvider {
         // travels as `input`, so pass it under that key — the hook checks both.
         for (key, value) in perRequestHeaders?(["input": messages]) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
+        }
+        if let adapterRuntime {
+            try adapterRuntime.apply(to: &request, credential: token, wireProtocol: .responses, headers: extraHeaders)
         }
 
         var body: [String: Any] = [
@@ -1465,18 +1538,22 @@ final class OpenAIProvider: LLMProvider {
         // Codex OAuth for the same reason chatExtraBody is: that backend takes
         // a fixed request shape and rejects unexpected sampling fields.
         if !isCodexOAuth { applyModelOverrides(to: &body) }
+        try adapterRuntime?.validateOverrides(headers: extraHeaders, body: chatExtraBody)
         if !chatExtraBody.isEmpty && !isCodexOAuth {
             for (k, v) in chatExtraBody { body[k] = v }
             body["model"] = model.id
         }
 
         // [T-ios-openai-body-oom] See streamRaw — carries the conversation too.
+        if let adapterRuntime {
+            try adapterRuntime.applyBodyDefaults(to: &body, wireProtocol: .responses)
+        }
         try guardRequestBodySize(body, context: "responsesAPI")
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         #if DEBUG
-        logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body)
+        if adapterRuntime == nil { logOutgoingRequest(url: url, headers: request.allHTTPHeaderFields, body: body) }
         #endif
 
         return request
@@ -1507,7 +1584,7 @@ final class OpenAIProvider: LLMProvider {
         // Headers (mask Authorization)
         if let headers {
             for (key, val) in headers.sorted(by: { $0.key < $1.key }) {
-                let display = key == "Authorization" ? "Bearer ***" : val
+                let display = maskedRequestHeader(name: key, value: val)
                 parts.append("  header: \(key): \(display)")
             }
         }
@@ -1783,6 +1860,7 @@ final class OpenAIProvider: LLMProvider {
         headers: [String: String],
         bodyObject: [String: Any]?
     ) async throws -> RawPassthroughResult {
+        guard adapterRuntime == nil else { throw ProviderAdapterRuntimeError.unsupportedOperation }
         guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         let url: URL
         if let ep = endpoint, ep.hasPrefix("/") {
@@ -1830,7 +1908,7 @@ final class OpenAIProvider: LLMProvider {
                 LastAPIRequestBody.shared.set(s, provider: "OpenAI")
             }
             let masked: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, p in
-                acc[p.key] = p.key.lowercased() == "authorization" ? "Bearer ***" : p.value
+                acc[p.key] = maskedRequestHeader(name: p.key, value: p.value)
             }
             LastAPIRequestBody.shared.setRequestMeta(url: url.absoluteString, method: method, headers: masked)
         }
@@ -1852,6 +1930,7 @@ final class OpenAIProvider: LLMProvider {
         size: String? = nil,
         quality: String? = nil
     ) async throws -> LLMResponse {
+        guard adapterRuntime == nil else { throw ProviderAdapterRuntimeError.unsupportedOperation }
         guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         // [T-model-use-image-passthrough GH#62] Honor an explicit endpoint path
         // override (non-standard providers). Falls back to the default path.
@@ -1885,7 +1964,7 @@ final class OpenAIProvider: LLMProvider {
         request.timeoutInterval = 600
 
         let token = try await getToken()
-        applyKeyAuth(&request, token: token)
+        if adapterRuntime == nil { applyKeyAuth(&request, token: token) }
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -1934,7 +2013,7 @@ final class OpenAIProvider: LLMProvider {
                 LastAPIRequestBody.shared.set(bodyStr, provider: "OpenAI")
             }
             let maskedHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-                acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+                acc[pair.key] = maskedRequestHeader(name: pair.key, value: pair.value)
             }
             LastAPIRequestBody.shared.setRequestMeta(
                 url: url.absoluteString,
@@ -2056,6 +2135,7 @@ final class OpenAIProvider: LLMProvider {
         size: String? = nil,
         quality: String? = nil
     ) async throws -> LLMResponse {
+        guard adapterRuntime == nil else { throw ProviderAdapterRuntimeError.unsupportedOperation }
         guard authorizedRequestHeaders == nil else { throw WorkBuddyError.untrustedEndpoint }
         let url: URL
         if isAzure, let azure = azureURL(path: "/images/edits") {
@@ -2079,7 +2159,7 @@ final class OpenAIProvider: LLMProvider {
         request.timeoutInterval = 600
 
         let token = try await getToken()
-        applyKeyAuth(&request, token: token)
+        if adapterRuntime == nil { applyKeyAuth(&request, token: token) }
         for (key, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -2136,7 +2216,7 @@ final class OpenAIProvider: LLMProvider {
             LastAPIRequestBody.shared.set(summaryStr, provider: "OpenAI")
         }
         let editHeaders: [String: String] = (request.allHTTPHeaderFields ?? [:]).reduce(into: [:]) { acc, pair in
-            acc[pair.key] = pair.key == "Authorization" ? "Bearer ***" : pair.value
+            acc[pair.key] = maskedRequestHeader(name: pair.key, value: pair.value)
         }
         LastAPIRequestBody.shared.setRequestMeta(
             url: url.absoluteString,
@@ -2219,6 +2299,7 @@ final class OpenAIProvider: LLMProvider {
         size: String? = nil,
         quality: String? = nil
     ) async throws -> LLMResponse {
+        guard adapterRuntime == nil else { throw ProviderAdapterRuntimeError.unsupportedOperation }
         // The verified request shape (summary §4.1): a plain-text instruction
         // that asks the model to use the image_generation tool, the bare tool
         // entry, string tool_choice="auto", low reasoning effort. size/quality

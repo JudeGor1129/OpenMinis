@@ -30,25 +30,33 @@ final class SyncCoreHydrators {
     /// record cannot be applied (e.g. unknown schema version was already
     /// filtered upstream by SyncCore).
     typealias Merger = (_ record: PortableRecord) async -> Void
+    typealias DurableMerger = (_ record: PortableRecord) async -> ProviderInboundApplyDisposition
 
-    /// "Given a record id, propagate its remote deletion locally — but
+    enum DurableInboundOutcome { case applied, deferred, retryRequired }
+
     /// honour soft-delete / tombstone rules per §3.3." Optional; if not
     /// registered, SyncCore falls back to a hard delete via direct SQL.
     typealias DeletionApplier = (_ id: String) async -> Void
 
     private var builders: [String: Builder] = [:]
     private var mergers: [String: Merger] = [:]
+    private var durableMergers: [String: DurableMerger] = [:]
     private var deleters: [String: DeletionApplier] = [:]
+    private var durableDeleters: [String: (_ id: String) async -> ProviderInboundApplyDisposition] = [:]
 
     func register(
         recordType: String,
         builder: Builder?,
         merger: Merger?,
-        deletionApplier: DeletionApplier? = nil
+        deletionApplier: DeletionApplier? = nil,
+        durableMerger: DurableMerger? = nil,
+        durableDeletionApplier: ((_ id: String) async -> ProviderInboundApplyDisposition)? = nil
     ) {
         if let b = builder { builders[recordType] = b }
         if let m = merger { mergers[recordType] = m }
         if let d = deletionApplier { deleters[recordType] = d }
+        if let m = durableMerger { durableMergers[recordType] = m }
+        if let d = durableDeletionApplier { durableDeleters[recordType] = d }
     }
 
     func buildPortable(recordType: String, id: String) async -> PortableRecord? {
@@ -93,6 +101,34 @@ final class SyncCoreHydrators {
         // get default-keep behavior (the record stays locally), which is
         // safe but not necessarily what the type wants. SyncCore logs the
         // gap so the omission is visible at runtime.
+    }
+
+    /// Apply an inbound value and report whether the transport may advance its cursor.
+    func mergeRemoteDurably(_ record: PortableRecord) async -> DurableInboundOutcome {
+        guard UploadPolicy.allowsRecordType(record.id.type) else { return .applied }
+        if let durable = durableMergers[record.id.type] {
+            switch await durable(record) {
+            case .applied: return .applied
+            case .deferred: return .deferred
+            case .notDurable: return .retryRequired
+            }
+        }
+        await mergeRemote(record)
+        return .applied
+    }
+
+    /// Apply an inbound tombstone with the same durable-cursor contract.
+    func applyRemoteDeletionDurably(_ id: SyncRecordID) async -> DurableInboundOutcome {
+        guard UploadPolicy.allowsRecordType(id.type) else { return .applied }
+        if let durable = durableDeleters[id.type] {
+            switch await durable(id.id) {
+            case .applied: return .applied
+            case .deferred: return .deferred
+            case .notDurable: return .retryRequired
+            }
+        }
+        await applyRemoteDeletion(id)
+        return .applied
     }
 
     var registeredRecordTypes: [String] {

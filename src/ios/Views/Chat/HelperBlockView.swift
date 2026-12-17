@@ -387,6 +387,7 @@ enum HelperAccent {
 struct HelperBlockView: View {
     @ObservedObject var block: AssistantBlock
     @Binding var detailBlock: AssistantBlock?
+    var summaryOnly = false
     @State private var pulse = false
 
     /// Set the moment Resume is tapped so the button cannot be pressed twice
@@ -454,6 +455,19 @@ struct HelperBlockView: View {
 
     var body: some View {
         let info = self.info
+        if summaryOnly {
+            HStack(spacing: 8) {
+                ChatToolSummaryButton(summary: ChatToolSummary(block: block, helper: info)) {
+                    detailBlock = block
+                }
+                agentAction(info)
+            }
+        } else {
+            card(info)
+        }
+    }
+
+    private func card(_ info: HelperBlockInfo) -> some View {
         // [T-agent-block-height] ~25% taller than the first cut (46 → 58 pt)
         // with the extra going into line spacing, not just padding — the
         // two text lines sat too tight against each other.
@@ -476,10 +490,33 @@ struct HelperBlockView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(ChatColors.primaryText)
                         .lineLimit(1)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint(AppLocalized("Open tool details"))
+                        .accessibilityAction { detailBlock = block }
                 }
                 secondLine(info)
             }
             Spacer(minLength: 4)
+            agentAction(info)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ChatColors.tertiaryText)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(HelperAccent.color.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(HelperAccent.color.opacity(0.35), lineWidth: 0.8)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onTapGesture { detailBlock = block }
+        .onAppear { pulse = true }
+        .accessibilityIdentifier("assistantDelegateBlock")
+    }
+
+    @ViewBuilder private func agentAction(_ info: HelperBlockInfo) -> some View {
             if info.isRunning, let childId = block.helperChildSessionId {
                 // [T-helper-block-stop-button] Classic stop-recording look:
                 // red disc with a white rounded square cut out of it.
@@ -541,22 +578,6 @@ struct HelperBlockView: View {
                 .disabled(resuming)
                 .accessibilityLabel(AppLocalized("Resume sub agent"))
             }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(ChatColors.tertiaryText)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(HelperAccent.color.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(HelperAccent.color.opacity(0.35), lineWidth: 0.8)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onTapGesture { detailBlock = block }
-        .onAppear { pulse = true }
-        .accessibilityIdentifier("assistantDelegateBlock")
     }
 
     @ViewBuilder

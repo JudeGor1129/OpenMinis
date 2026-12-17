@@ -88,7 +88,7 @@ extension AIChatViewModel {
         let store = ProviderConfigStore.shared
         guard let instance = store.instance(for: entry.providerInstanceId) else {
             logger.error("No ProviderInstance found for entry \(entry.id)")
-            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)))
+            return UnavailableAgentProvider(model: entry.model, reason: .missingInstance)
         }
         // [T-model-custom-params] / [T-opencode-dedicated-channel] One seam for
         // every OpenAI-family branch below: the dedicated OpenCode channel,
@@ -140,9 +140,18 @@ extension AIChatViewModel {
             // warning in the one place they cannot do anything about it.
             return OpenAIAgentProvider(
                 provider: LLMProviderFactory.makeCopilotProvider(instance: instance, model: entry.model))
+        case .customAdapter:
+            do {
+                let provider = try await LLMProviderFactory.makeAdapterProvider(instance: instance, entry: entry)
+                return OpenAIAgentProvider(provider: provider)
+            } catch let error as ProviderAdapterRuntimeError {
+                return UnavailableAgentProvider(model: entry.model, reason: .adapter(error))
+            } catch {
+                return UnavailableAgentProvider(model: entry.model, reason: .adapter(.invalidConfiguration))
+            }
         case .unsupported:
-            logger.error("\(instance.providerType) has no agent provider; returning placeholder")
-            return AnthropicAgentProvider(provider: AnthropicProvider(apiKey: "", model: entry.model, networkTag: NetworkSessionFactory.tag(forProvider: entry.providerInstanceId)))
+            logger.error("\(instance.providerType) has no agent provider; rejecting locally")
+            return UnavailableAgentProvider(model: entry.model, reason: .unsupportedType)
         }
     }
 
@@ -211,6 +220,8 @@ extension AIChatViewModel {
                 provider.gcpProjectID = GeminiOAuthManager.shared.gcpProjectID(instanceId: iid)
                 return provider
             }
+        case .customAdapter:
+            return try await LLMProviderFactory.makeAdapterProvider(instance: instance, entry: entry)
         case .openAI:
             // Mistral compat: use legacy max_tokens + skip stream_options +
             // suppress reasoning auto-inject. Mirrors LLMProviderFactory.makeOpenAIProvider.

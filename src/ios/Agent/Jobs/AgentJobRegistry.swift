@@ -27,6 +27,7 @@ enum AgentJobOrigin: String {
     /// The sandbox CLI (`minis-scheduled`).
     case cli
     /// An App Intent.
+    case manual
     case shortcut
 }
 

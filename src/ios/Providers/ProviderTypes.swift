@@ -29,6 +29,8 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
     case workBuddy
     /// WorkBuddy AI global account sign-in, routed and stored independently.
     case workBuddyGlobal
+    /// Local profile required. Older clients preserve this raw type as unsupported.
+    case customAdapter
     /// Sentinel for a provider type this app build doesn't recognize — e.g. a
     /// NEWER build synced an instance whose `provider_type` string isn't a known
     /// case here. We DECODE to this instead of throwing/dropping, so the instance
@@ -56,6 +58,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy"
         case .workBuddyGlobal: return "WorkBuddy AI"
+        case .customAdapter: return AppLocalized("Custom Adapter")
         case .unsupported: return "Unsupported"
         }
     }
@@ -91,7 +94,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
             // Responses-API instances are API-key only; the OAuth branch
             // returns builtInModels.
             return false
-        case .unsupported:
+        case .customAdapter, .unsupported:
             // Synced from a newer build — nothing to fetch with.
             return false
         }
@@ -113,7 +116,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         // stale and offer models the account cannot use.
         case .githubCopilot: return []
         case .workBuddy, .workBuddyGlobal: return [] // Only the authenticated server catalog is authoritative.
-        case .unsupported: return []
+        case .customAdapter, .unsupported: return []
         }
     }
 
@@ -141,6 +144,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI — unofficial integration")
         case .antigravity:
             return AppLocalized("\(builtInModels.count) built-in models")
+        case .customAdapter: return AppLocalized("Chat Completions or Responses with custom paths and request defaults")
         case .unsupported:
             return AppLocalized("\(builtInModels.count) built-in models")
         }
@@ -159,7 +163,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         case .kimiCode: return .vision
         case .githubCopilot: return .vision
         case .workBuddy: return .textOnly
-        case .workBuddyGlobal: return .textOnly
+        case .workBuddyGlobal, .customAdapter: return .textOnly
         case .unsupported: return .vision
         }
     }

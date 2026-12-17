@@ -192,6 +192,16 @@ class SystemResourceMonitor: ObservableObject {
 
 // MARK: - Main View
 
+private struct MinisHomeQueryKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+extension EnvironmentValues {
+    var minisHomeQuery: String? {
+        get { self[MinisHomeQueryKey.self] }
+        set { self[MinisHomeQueryKey.self] = newValue }
+    }
+}
+
 struct AIChatView: View {
     var sessionId: String? = nil
     /// The draft ID from the parent (e.g. "__new__<UUID>") for notification correlation.
@@ -207,6 +217,8 @@ struct AIChatView: View {
     /// callbacks. See `ComposerActionChannel`.
     @State private var composerActions = ComposerActionChannel()
     @State private var showingSessionSearch = false
+    @Environment(\.minisHomeQuery) private var homeQuery
+    @State private var didApplyHomeQuery = false
     @StateObject private var chatSearch = ChatSearchController()
     @State private var showsChatShare = false
     @State private var chatQuotaTarget: QuotaSheetTarget?
@@ -376,6 +388,15 @@ struct AIChatView: View {
     @State private var showCamera = false
     @State private var showPhotoPicker = false
     @State private var showDocumentPicker = false
+    private struct DraftUndo {
+        let id = UUID()
+        let transfer: ViewModelCache.PendingTransfer
+        let initialText: String
+        let mergedText: String
+        let mergedIDs: [UUID]
+        let deadline = Date().addingTimeInterval(5)
+    }
+    @State private var draftUndo: DraftUndo?
     @State private var showMoveToSheet = false
     @State private var showClearChatConfirm = false
     /// [T-new-chat-menu-entry] Confirmation gate for "New Chat" from the "…"
@@ -602,6 +623,15 @@ struct AIChatView: View {
         )
     }
 
+    private func applyHomeQueryIfLoaded() {
+        guard !didApplyHomeQuery, let homeQuery, !homeQuery.isEmpty,
+              let sessionId, vm.sessionId == sessionId, !vm.isLoadingSession,
+              !vm.messages.isEmpty, !SessionLockStore.shared.isLocked(sessionId) else { return }
+        didApplyHomeQuery = true
+        chatSearch.bind(to: vm)
+        chatSearch.activate(prefill: homeQuery)
+    }
+
     private func beginSessionSearch() {
         chatSearch.bind(to: vm)
         chatSearch.activate()
@@ -628,6 +658,15 @@ struct AIChatView: View {
             // Messages — floating tool preview overlaid at bottom
             messagesArea
                 .safeAreaInset(edge: .top, spacing: 0) {
+                    if let failed = vm.failedCompact, failed.session == vm.sessionId,
+                       !vm.isCompacting, !vm.isProcessing, !isReadOnly {
+                        HStack {
+                            Button(AppLocalized("Retry compaction")) { vm.retryFailedCompact() }
+                            Spacer()
+                            Button { vm.failedCompact = nil } label: { Image(systemName: "xmark.circle") }
+                                .accessibilityLabel(AppLocalized("Dismiss"))
+                        }.padding(.horizontal).frame(minHeight: 44)
+                    }
                     if chatSearch.isActive { ChatSearchControls(search: chatSearch) }
                     // Error banner
                     if let error = vm.errorMessage {
@@ -837,7 +876,11 @@ struct AIChatView: View {
                 .overlay {
                     SessionLockGateOverlay(sessionId: vm.sessionId)
                 }
+                .onChange(of: vm.messages.isEmpty) { empty in
+                    if !empty { applyHomeQueryIfLoaded() }
+                }
                 .onChange(of: vm.isLoadingSession) { newValue in
+                    if !newValue { applyHomeQueryIfLoaded() }
                     // [SpinnerTrace] Every transition of the
                     // session-loading overlay logged, so we can confirm
                     // whether a center-spinner report corresponds to
@@ -1080,6 +1123,7 @@ struct AIChatView: View {
         })
         .fullScreenCover(item: $previewImageFile) { fileURL in
             MinisImageFilePreviewView(fileURL: fileURL)
+                .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
         }
         .alert(
             AppLocalized("File Not Found"),
@@ -1110,17 +1154,21 @@ struct AIChatView: View {
         .modifier(RerunFromToolBlockListener(vm: vm))
         .fullScreenCover(item: $previewVideoFile) { fileURL in
             MinisVideoFullscreenPlayer(fileURL: fileURL)
+                .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
         }
         .sheet(item: $previewAudioFile) { fileURL in
             MinisAudioPreviewView(fileURL: fileURL)
+                .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
                 .minisChatSheetSize(.large)
                 .minisSheetGrabberHidden(true)
         }
         .sheet(item: $previewTextFile) { fileURL in
             MinisTextPreviewView(fileURL: fileURL)
+                .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
         }
         .sheet(item: $previewMarkdownFile) { fileURL in
             MinisMarkdownPreviewView(fileURL: fileURL)
+                .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
         }
         // [T-ios-office-preview-toolbar] Present documents (pdf/docx/xlsx/…)
         // with SwiftUI's native QuickLook presentation instead of embedding a
@@ -1183,6 +1231,7 @@ struct AIChatView: View {
                     fullBrowserURL = targetURL
                 }
             })
+            .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
         }
         .fullScreenCover(item: $fullBrowserURL) { url in
             let wasLocal = fullBrowserIsLocal
@@ -1261,12 +1310,16 @@ struct AIChatView: View {
                                initialSessions: ViewModelCache.recentSessionsSeed) { targetId in
                 // [T-ios-moveto-transfer-race] Stash bound to the target, so
                 // only that session can consume it.
+                guard ViewModelCache.pendingTransfer == nil, targetId != vm.sessionId,
+                      targetId != draftId, !SessionLockStore.shared.isLocked(targetId),
+                      vm.attachments.allSatisfy({ $0.loadState == .ready }) else { return }
+                draftUndo = nil
                 let movedText = vm.inputText
                 let movedAttachments = vm.attachments
                 let stash = ViewModelCache.PendingTransfer(
                     targetId: targetId,
                     inputText: movedText,
-                    attachments: movedAttachments
+                    attachments: movedAttachments, source: vm, sourceID: vm.sessionId ?? draftId
                 )
                 ViewModelCache.pendingTransfer = stash
                 // Clear the source composer optimistically so the move reads as
@@ -1294,12 +1347,7 @@ struct AIChatView: View {
                     // Still sitting in the slot → nobody consumed it.
                     ViewModelCache.pendingTransfer = nil
                     minisLogger.info("[MoveTo] Transfer to \(targetId) was never consumed — restoring content to source session")
-                    if vm.inputText.isEmpty {
-                        vm.inputText = movedText
-                    } else if !movedText.isEmpty {
-                        vm.inputText += "\n" + movedText
-                    }
-                    vm.attachments.append(contentsOf: movedAttachments)
+                    ViewModelCache.restoreMovedDraft(stranded)
                 }
                 // Dismiss keyboard first so it doesn't linger during transition
                 inputFocused = false
@@ -1455,6 +1503,7 @@ struct AIChatView: View {
         .onAppear {
             cached.setLegacyViewVisible(true)
             chatSearch.bind(to: vm)
+            DispatchQueue.main.async { applyHomeQueryIfLoaded() }
             wireComposerActions()
             let sinceInit = (CFAbsoluteTimeGetCurrent() - AIChatViewModel.onAppearTimestamp) * 1000
             minisLogger.info("[SessionLoad] onAppear T+\(String(format: "%.0f", sinceInit))ms isNew=\(cached.isNew) msgs=\(vm.messages.count)")
@@ -2085,6 +2134,36 @@ struct AIChatView: View {
 
     // MARK: - Pending Transfer Injection
 
+    private func canUndoMove(_ receipt: DraftUndo) -> Bool {
+        let transfer = receipt.transfer
+        return receipt.deadline > Date() && (transfer.targetId == vm.sessionId || transfer.targetId == draftId)
+            && transfer.source != nil && transfer.source !== vm && vm.inputText == receipt.mergedText
+            && vm.attachments.map(\.id) == receipt.mergedIDs && !isReadOnly
+    }
+
+    private func undoMove(_ receipt: DraftUndo) {
+        guard draftUndo?.id == receipt.id, canUndoMove(receipt) else { return }
+        let transfer = receipt.transfer
+        guard let sourceID = transfer.sourceID else { return }
+        draftUndo = nil
+        // Route through a new pending transfer so an evicted VM or a not-yet-
+        // persisted draft gets its input back when the source appears.
+        guard ViewModelCache.pendingTransfer == nil, !SessionLockStore.shared.isLocked(sourceID) else { return }
+        let moved = Set(transfer.attachments.map(\.id))
+        vm.inputText = receipt.initialText
+        vm.attachments.removeAll { moved.contains($0.id) }
+        let back = ViewModelCache.PendingTransfer(targetId: sourceID, inputText: transfer.inputText,
+            attachments: transfer.attachments, source: vm)
+        ViewModelCache.pendingTransfer = back
+        NotificationCenter.default.post(name: .moveInputToSession, object: nil, userInfo: ["targetId": sourceID])
+        DispatchQueue.main.asyncAfter(deadline: .now() + ViewModelCache.PendingTransfer.staleAfter) {
+            if ViewModelCache.pendingTransfer?.createdAt == back.createdAt {
+                ViewModelCache.pendingTransfer = nil
+                ViewModelCache.restoreMovedDraft(back)
+            }
+        }
+    }
+
     private func injectPendingTransferIfNeeded() {
         guard let transfer = ViewModelCache.pendingTransfer else { return }
 
@@ -2117,18 +2196,18 @@ struct AIChatView: View {
         }
 
         ViewModelCache.pendingTransfer = nil
-        minisLogger.info("[MoveTo] Injecting transfer: text='\(String(transfer.inputText.prefix(50)))' attachments=\(transfer.attachments.count) existing=\(vm.attachments.count)")
-        // Clean up any stale unsent attachments on the target VM before injecting
-        if !vm.attachments.isEmpty {
-            minisLogger.info("[MoveTo] Clearing \(vm.attachments.count) stale attachments from target session")
-            for a in vm.attachments { try? FileManager.default.removeItem(at: a.cacheURL) }
-            vm.attachments.removeAll()
-        }
+        let initialText = vm.inputText
         if !transfer.inputText.isEmpty {
             if !vm.inputText.isEmpty { vm.inputText += "\n" }
             vm.inputText += transfer.inputText
         }
-        vm.attachments = transfer.attachments
+        vm.attachments.append(contentsOf: transfer.attachments)
+        let receipt = DraftUndo(transfer: transfer, initialText: initialText, mergedText: vm.inputText,
+                                mergedIDs: vm.attachments.map(\.id))
+        draftUndo = receipt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if draftUndo?.id == receipt.id { draftUndo = nil }
+        }
         // Focus input after the view is fully settled and keyboard from
         // the source session has dismissed
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -4194,13 +4273,13 @@ struct AIChatView: View {
                 lastRecognizedLength = newLength
             }
             .overlay(alignment: .topTrailing) {
-                // Only offer "Move to…" when there is actually something to
-                // move. hasInjectedShareContent is flipped true after EVERY
-                // share ingestion, even when the share produced no text and no
-                // attachments (e.g. an unrecognized item, or all items diverted
-                // to Provider-import). Gate on real movable content so the pill
-                // doesn't linger over an empty composer. [T-ios-moveto-empty-content]
-                if hasInjectedShareContent && hasMovableShareContent {
+                if let receipt = draftUndo, receipt.transfer.sourceID != nil, canUndoMove(receipt) {
+                    Button { undoMove(receipt) } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                } else if hasMovableShareContent && !isReadOnly && vm.attachments.allSatisfy({ $0.loadState == .ready }) {
                     Button { showMoveToSheet = true } label: {
                         Label("Move to…", systemImage: "arrow.right.circle")
                             .font(.system(size: 11, weight: .medium))
@@ -6473,13 +6552,12 @@ private struct MoveToSessionSheet: View {
     }
 
     private func buildHighlighted(_ text: String, query: String, font: Font, color: Color) -> Text {
-        let lower = text.lowercased()
-        let lowerQ = query.lowercased()
         var result = Text("")
         var current = text.startIndex
 
         while current < text.endIndex,
-              let range = lower.range(of: lowerQ, range: current..<lower.endIndex) {
+              let range = text.range(of: query, options: .caseInsensitive, range: current..<text.endIndex),
+              !range.isEmpty {
             if current < range.lowerBound {
                 result = result + Text(text[current..<range.lowerBound])
                     .font(font).foregroundColor(color)
@@ -7622,6 +7700,7 @@ struct MinisLegacyTranscript: View, Equatable {
                     .frame(width: max(0, viewport.size.width - 36), alignment: .leading)
                     .padding(.horizontal, 18)
                     .background(MinisLegacyScrollFollow(
+                        replyID: inputs.processing && !inputs.restoring && vm.messages.last?.role == .assistant ? vm.messages.last?.id : nil,
                         canRevealOlder: (legacyFollowing
                             ? max(0, vm.messages.count - displayPageSize) : displayStart) > 0,
                         anchors: pageAnchors,
@@ -7933,6 +8012,10 @@ private final class MinisLegacyPageAnchors {
 
     private let rows = NSMapTable<NSUUID, UIView>(keyOptions: .strongMemory, valueOptions: .weakMemory)
 
+    func replyTop(_ id: UUID, in scroll: UIScrollView) -> CGFloat? {
+        guard let row = rows.object(forKey: id as NSUUID), row.isDescendant(of: scroll) else { return nil }
+        return row.convert(row.bounds, to: scroll).maxY
+    }
     func register(_ id: UUID, view: UIView) { rows.setObject(view, forKey: id as NSUUID) }
     func unregister(_ id: UUID, view: UIView) {
         let key = id as NSUUID
@@ -8005,6 +8088,7 @@ private func legacyShouldFollowNewest(atNewest: Bool, atOldest: Bool,
 }
 
 private struct MinisLegacyScrollFollow: UIViewRepresentable {
+    let replyID: UUID?
     let canRevealOlder: Bool
     let anchors: MinisLegacyPageAnchors
     let pageRevision: UInt
@@ -8014,6 +8098,7 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Probe { Probe() }
     func updateUIView(_ view: Probe, context: Context) {
+        view.replyID = replyID
         view.canRevealOlder = canRevealOlder
         view.anchors = anchors
         view.onInteractionBegan = onInteractionBegan
@@ -8030,6 +8115,28 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
     }
 
     final class Probe: UIView {
+        var replyID: UUID? {
+            didSet { if oldValue != replyID { heldReply = nil; releasedReply = nil } }
+        }
+        private var heldReply: UUID?
+        private var releasedReply: UUID?
+
+        private func holdReplyStart() {
+            guard let scroll = scrollView, let replyID, releasedReply != replyID,
+                  scroll.bounds.height > 0, !userInteractionActive, anchors?.userOwnsScroll == false,
+                  let top = anchors?.replyTop(replyID, in: scroll) else { return }
+            let y = top - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            let newest = -scroll.adjustedContentInset.top
+            guard y >= newest, heldReply == replyID || abs(scroll.contentOffset.y - newest) <= 2 else { return }
+            if heldReply == nil {
+                heldReply = replyID
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.heldReply == replyID else { return }
+                    self.onFollowingChanged?(false)
+                }
+            }
+            if abs(scroll.contentOffset.y - y) > 0.5 { scroll.contentOffset.y = y }
+        }
         var canRevealOlder = false {
             didSet { if canRevealOlder != oldValue { updateBounce() } }
         }
@@ -8109,6 +8216,7 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             connectIfNeeded()
+            holdReplyStart()
         }
         func connectIfNeeded() {
             guard window != nil, scrollView == nil else { return }
@@ -8148,6 +8256,8 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
             case .began, .changed:
                 if pan.state == .began || !userInteractionActive {
                     invalidatePageCorrection()
+                    releasedReply = replyID
+                    heldReply = nil
                     draggedTowardHistory = false
                     let wasInteracting = userInteractionActive
                     userInteractionActive = true

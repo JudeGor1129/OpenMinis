@@ -706,10 +706,14 @@ def global_chat_errors(factory_text, chat_text, api_text):
         errors.append('only scoped global requests compose token normalization and initial system policy; all others pass through')
     raw = between(chat_text, '    func makeStreamRawRequest(', '    func streamRaw(')
     raw_transport = between(chat_text, '    func streamRaw(', '    private func buildRequest(')
-    normal = between(chat_text, '    func buildChatCompletionsRequest(', '    private func buildResponsesAPIRequest(')
+    normal = between(chat_text, '    func buildChatCompletionsRequest(', '    func buildResponsesAPIRequest(')
     standard = between(chat_text, '    func streamMessage(', '    // MARK: - Streaming for Agent')
     for label, method in [('streamRaw', raw), ('chatCompletions', normal)]:
         prepare = 'let wireBody = chatWireBody(body, request: request)'
+        if label == 'streamRaw':
+            prepare = 'let wireBody = chatWireBody(effectiveBody, request: request)'
+            if not before(method, 'var effectiveBody = body', prepare) or 'if let adapterRuntime {' not in method:
+                errors.append('agent body must start with the original body before adapter-only edits')
         size = f'try guardRequestBodySize(wireBody, context: "{label}")'
         serialize = 'request.httpBody = try JSONSerialization.data(withJSONObject: wireBody, options: [.sortedKeys])'
         if method.count('request.httpBody =') != 1 or not all(before(method, a, b) for a, b in [
@@ -796,6 +800,7 @@ for name, part, anchor, edit in [
     ('non-POST', 'transport', 'request.httpMethod == "POST", let url = request.url else { return false }',
      'let url = request.url else { return false }'),
     ('untrusted route', 'transport', 'return WorkBuddyGlobalAPI.isChatURL(url)', 'return true'),
+    ('agent drops input before normalization', 'transport', 'var effectiveBody = body', 'var effectiveBody: [String: Any] = [:]'),
     ('agent ignores normalized body', 'transport', 'guardRequestBodySize(wireBody, context: "streamRaw")',
      'guardRequestBodySize(body, context: "streamRaw")'),
     ('quick test skips wire policy', 'transport', 'let wireBody = chatWireBody(body, request: request)\n        try guardRequestBodySize(wireBody, context: "chatCompletions")',
@@ -994,7 +999,7 @@ def conversation_faults(sources):
     if m.count('workBuddyGlobalChatRequestContext.beginUserTurn()') != 3:
         faults.append('exact three user-turn boundaries; never every tool continuation')
     raw=wire_part(c,'    func makeStreamRawRequest(', '    func streamRaw(')
-    normal=wire_part(c,'    func buildChatCompletionsRequest(', '    private func buildResponsesAPIRequest(')
+    normal=wire_part(c,'    func buildChatCompletionsRequest(', '    func buildResponsesAPIRequest(')
     for name,method,arg in [('raw',raw,'body'),('normal',normal,'["messages": messages]')]:
         seq='''for (key, value) in perRequestHeaders?(%s) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)

@@ -246,6 +246,7 @@ struct MinisVideoFullscreenPlayer: View {
                         }
 
                         Spacer()
+                        PreviewAddToInputButton(compact: true)
 
                         Button {
                             saveVideoToPhotos()

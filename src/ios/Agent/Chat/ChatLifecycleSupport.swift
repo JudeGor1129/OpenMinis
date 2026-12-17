@@ -724,6 +724,8 @@ final class ViewModelCache {
     /// by hand. Consumers must now match `targetId` before consuming, and
     /// treat an entry older than `staleAfter` as abandoned.
     struct PendingTransfer {
+        let sourceID: String?
+        let source: AIChatViewModel?
         let targetId: String
         let inputText: String
         let attachments: [InputAttachment]
@@ -735,7 +737,10 @@ final class ViewModelCache {
 
         var isStale: Bool { Date().timeIntervalSince(createdAt) > Self.staleAfter }
 
-        init(targetId: String, inputText: String, attachments: [InputAttachment]) {
+        init(targetId: String, inputText: String, attachments: [InputAttachment],
+             source: AIChatViewModel? = nil, sourceID: String? = nil) {
+            self.source = source
+            self.sourceID = sourceID
             self.targetId = targetId
             self.inputText = inputText
             self.attachments = attachments
@@ -783,9 +788,20 @@ final class ViewModelCache {
 
     /// Drop a staged transfer, deleting any attachment files it still owns so a
     /// discarded move doesn't leak cache entries.
+    static func restoreMovedDraft(_ transfer: PendingTransfer) {
+        guard let source = transfer.source else { return }
+        if !transfer.inputText.isEmpty {
+            if !source.inputText.isEmpty { source.inputText += "\n" }
+            source.inputText += transfer.inputText
+        }
+        let ids = Set(source.attachments.map(\.id))
+        source.attachments.append(contentsOf: transfer.attachments.filter { !ids.contains($0.id) })
+    }
+
     static func discardPendingTransfer(reason: String) {
         guard let transfer = pendingTransfer else { return }
         pendingTransfer = nil
+        if transfer.source != nil { restoreMovedDraft(transfer); return }
         for a in transfer.attachments {
             try? FileManager.default.removeItem(at: a.cacheURL)
         }

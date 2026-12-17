@@ -19,6 +19,8 @@ JIT_SHA = 'be2c737e4ecdc9e1e1548af30a93a63296d88972c930bacad50e0430c6fea4e5'
 # Gate ABI and implementation are unchanged by this upstream upgrade. Refuse a
 # locally edited helper before writing any source, not just mismatched copies.
 ASSET_SHA = {
+    'minis_jit_dispatch.inc': '52f2449ef860887c91ea29b0f38576675baaad721cb8f1f81b8ebe03da243171',
+    'minis_jit_recycle.inc': '37358562849eb4ad53c90cecbb6da4529eb970f605bf99411daaabcce937773e',
     'minis_runtime_jit.h': 'd0743965f665a0339a4f8c34d76dce00d27f50fe1c9dc5385ebad06afea422e6',
     'minis_runtime_jit.inc': '3c2a1371a13e2ae68e4b507eb39844257002111cb465e175954cb461d0bd30f0',
 }
@@ -68,20 +70,100 @@ NEW_INIT = '''    // Freeze user intent and read-only host eligibility BEFORE ex
     if (minis_jit_ish_disabled)
         return;'''
 
-def derive_jit(base):
-    if GET.sha(base) != JIT_SHA:
+DISPATCH = 'asbestos/asbestos.c'
+TLB = 'emu/tlb.h'
+DISPATCH_SHA = 'bda075e4752109b58c558d0a4ecda93c3a5f65e96443966ca5a3399cc773198d'
+TLB_SHA = '2108c00c3da5afa31d2e4680f11bc2e7e9b82b30829ed46ed08b37d864386ce0'
+ENABLE = '#if defined(ISH_JIT) && !defined(ISH_JIT_NO_EMIT)'
+# Private tail only. No codegen, image, or ASM offset changes.
+TLB_EDITS = [('    struct list tlbs_link;\n', '''    struct list tlbs_link;
+    uint64_t minis_arena_epoch; // C dispatch only; outside all emitted offsets
+''')]
+DISPATCH_EDITS = [
+    ('    struct asbestos *asbestos = calloc(1, sizeof(struct asbestos));', '''#ifdef MINIS_JIT_SWEEP
+    struct minis_jit_space *space = calloc(1, sizeof(*space));
+    if (!space) return NULL;
+    struct asbestos *asbestos = &space->base;
+#else
+    struct asbestos *asbestos = calloc(1, sizeof(struct asbestos));
+#endif'''),
+    ('struct asbestos *asbestos_new(struct mmu *mmu) {', ENABLE + '''
+#define MINIS_JIT_SWEEP 1
+#include "guest-arm64/minis_jit_dispatch.inc"
+#endif
+
+struct asbestos *asbestos_new(struct mmu *mmu) {'''),
+    ('    atomic_init(&asbestos->jetsam_gen, 0);', '''    atomic_init(&asbestos->jetsam_gen, 0);
+#ifdef MINIS_JIT_SWEEP
+    minis_space_register(space);
+#endif'''),
+    ('void asbestos_free(struct asbestos *asbestos) {', 'static void minis_drop_blocks(struct asbestos *asbestos) {'),
+    ('    free(asbestos->page_hash);', '''}
+
+void asbestos_free(struct asbestos *asbestos) {
+#ifdef MINIS_JIT_SWEEP
+    minis_space_destroy(asbestos);
+#else
+    minis_drop_blocks(asbestos);
+#endif
+    free(asbestos->page_hash);'''),
+    ('int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {', '''static int minis_run_pass(struct cpu_state *cpu, struct tlb *tlb) {'''),
+    ('void cpu_poke(struct cpu_state *cpu) {', '''int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+#ifdef MINIS_JIT_SWEEP
+    int interrupt;
+    minis_dispatch_enter(tlb);
+    pthread_cleanup_push(minis_dispatch_leave, NULL);
+    interrupt = minis_run_pass(cpu, tlb);
+    pthread_cleanup_pop(1);
+    return interrupt;
+#else
+    return minis_run_pass(cpu, tlb);
+#endif
+}
+
+void cpu_poke(struct cpu_state *cpu) {''')]
+
+SIZE_DEFINITION = '''static unsigned minis_arena_bytes = 120u << 20;
+#define REGION_SIZE minis_arena_bytes
+static void minis_set_region_size(void) {
+    const char *s = getenv("ISH_JIT_REGION_MB");
+    if (!s || !*s) return;
+    unsigned mb = 0;
+    while (*s) {
+        if (*s < '0' || *s > '9') return;
+        mb = mb * 10 + (unsigned) (*s++ - '0');
+        if (mb > 120) return;  // arm64 B displacement
+    }
+    if (mb >= 1) minis_arena_bytes = mb << 20;
+}'''
+JIT_EDITS = [
+    ('#define REGION_SIZE (120u << 20)', SIZE_DEFINITION),
+    ('static _Atomic size_t region_used;', 'static _Atomic size_t region_used;\n#include "minis_runtime_jit.inc"'),
+    (OLD_ALLOCATOR, ALLOCATOR), (OLD_INIT, '    minis_set_region_size();\n' + NEW_INIT),
+    ('// /proc/ish/jit: what runs and whether the AOT images are being used.',
+     '#include "minis_jit_recycle.inc"\n\n// /proc/ish/jit: what runs and whether the AOT images are being used.'),
+    ('    jit_on = true;\n}', '    minis_remember_stubs();\n    jit_on = true;\n    minis_jit_finish_region(have_region);\n}'),
+    ('            region_full ? " (full: blocks compiled since run as gadgets)" : "");',
+     '''            region_full ? (rec_file ? " (recording full)" : " (awaiting safe point)") : "");
+    if (jit_on && !aot_only)
+        OUT("started over: %llu\\n", (unsigned long long) atomic_load(&minis_restarts));''')]
+
+
+def derive_source(base, digest, edits):
+    if GET.sha(base) != digest:
         raise ValueError('JIT base SHA mismatch')
     text = base.decode()
-    if text.count('#define JIT_CODE_VERSION 10') != 1:
-        raise ValueError('JIT code version must remain upstream 10')
-    for old, new in [
-        ('static _Atomic size_t region_used;', 'static _Atomic size_t region_used;\n#include "minis_runtime_jit.inc"'),
-        (OLD_ALLOCATOR, ALLOCATOR), (OLD_INIT, NEW_INIT),
-        ('    jit_on = true;\n}', '    jit_on = true;\n    minis_jit_finish_region(have_region);\n}')]:
+    for old, new in edits:
         if text.count(old) != 1:
-            raise ValueError('ambiguous JIT overlay anchor')
+            raise ValueError('ambiguous JIT overlay anchor: ' + old[:60])
         text = text.replace(old, new, 1)
     return text.encode()
+
+
+def derive_jit(base):
+    if base.count(b'#define JIT_CODE_VERSION 10') != 1:
+        raise ValueError('JIT code version must remain upstream 10')
+    return derive_source(base, JIT_SHA, JIT_EDITS)
 
 
 def safe_target(root, relative):
@@ -111,6 +193,9 @@ def apply(root, *, check=False, preflight=False, pin=PIN, changes=None):
         changes = PROC.changes_for(root)
         base = GET.git(root, 'show', 'HEAD:' + JIT)
         changes[JIT] = (JIT_SHA, base.decode(), derive_jit(base).decode())
+        for rel, digest, edits in [(DISPATCH, DISPATCH_SHA, DISPATCH_EDITS), (TLB, TLB_SHA, TLB_EDITS)]:
+            base = GET.git(root, 'show', 'HEAD:' + rel)
+            changes[rel] = (digest, base.decode(), derive_source(base, digest, edits).decode())
     dirty = set(filter(None, GET.git(root, 'diff', 'HEAD', '--name-only', '-z').decode().split('\0')))
     if dirty - changes.keys():
         raise ValueError('unrelated tracked iSH changes: ' + repr(sorted(dirty - changes.keys())))
@@ -130,10 +215,12 @@ def apply(root, *, check=False, preflight=False, pin=PIN, changes=None):
         records.append({'path': rel, 'sha256': GET.sha(after)})
     # Support assets are new, untracked files in the pinned upstream worktree.
     # Validate them too before writing ANY old or new target.
-    for name in ('minis_runtime_jit.h', 'minis_runtime_jit.inc'):
+    for name, expected in ASSET_SHA.items():
         rel = 'asbestos/guest-arm64/' + name
         path = safe_target(root, rel)
         asset = (HERE / 'runtime-jit' / name).read_bytes()
+        if GET.sha(asset) != expected:
+            raise ValueError('support asset SHA mismatch: ' + name)
         if path.exists() and path.read_bytes() != asset:
             raise ValueError('unexpected support bytes: ' + rel)
         if not path.exists():

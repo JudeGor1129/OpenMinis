@@ -209,6 +209,7 @@ final class SyncCore {
     /// Boot all registered transports. Idempotent.
     func start() async {
         guard !isRunning else { return }
+        ProviderInboundRetryCoordinator.shared.setExecutionEnabled(true)
         logger.info("[SyncCore] start STEP=enter transports=\(self.transports.count)")
         // Hook each transport's observe(handler:) so inbound batches
         // funnel through SyncCore's merge path. Doing this BEFORE start()
@@ -275,6 +276,7 @@ final class SyncCore {
     }
 
     func stop() async {
+        ProviderInboundRetryCoordinator.shared.setExecutionEnabled(false)
         heartbeatTask?.cancel(); heartbeatTask = nil
         pendingSendTask?.cancel()
         pendingSendTask = nil
@@ -710,7 +712,8 @@ final class SyncCore {
         inboundTail = Task { @MainActor [weak self] in
             // [T-icloud-inbound-serial-apply] Wait for every earlier batch.
             await previous?.value
-            var applied = 0, skipped = 0, blocked = 0, ownEcho = 0
+            var applied = 0, skipped = 0, blocked = 0, ownEcho = 0, deferred = 0
+            var retryRequired = false
             // [T-icloud-sync-tier1-parents-first] Apply parents before
             // children. A batch arrives in server order, and a session's
             // MessageV2 records routinely precede its SessionV2 in the same
@@ -772,8 +775,15 @@ final class SyncCore {
                             logger.debug("[SyncSchema] unknownFields (first-seen, further occurrences suppressed): type=\(record.id.type) keys=\(record.unknownFields.keys.sorted())")
                         }
                     }
-                    await SyncCoreHydrators.shared.mergeRemote(record)
-                    applied += 1
+                    switch await SyncCoreHydrators.shared.mergeRemoteDurably(record) {
+                    case .applied:
+                        applied += 1
+                    case .deferred:
+                        deferred += 1
+                    case .retryRequired:
+                        deferred += 1
+                        retryRequired = true
+                    }
                 }
                 i = end
                 // Yield so the main thread can run UI / scrolling / SwiftUI
@@ -793,10 +803,17 @@ final class SyncCore {
                 if deleteId.type == "Message" {
                     logger.warning("[EditSync] applying inbound delete Message id=\(deleteId.id.prefix(8)) — calling hydrator.applyRemoteDeletion")
                 }
-                await SyncCoreHydrators.shared.applyRemoteDeletion(deleteId)
-                applied += 1
+                switch await SyncCoreHydrators.shared.applyRemoteDeletionDurably(deleteId) {
+                case .applied:
+                    applied += 1
+                case .deferred:
+                    deferred += 1
+                case .retryRequired:
+                    deferred += 1
+                    retryRequired = true
+                }
             }
-            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) skipped=\(skipped) blocked=\(blocked) ownEcho=\(ownEcho)")
+            logger.info("[SyncCore] inbound from \(transport): applied=\(applied) skipped=\(skipped) blocked=\(blocked) deferred=\(deferred) retryRequired=\(retryRequired) ownEcho=\(ownEcho)")
             // Wake up any AIChatViewModel currently rendering an affected
             // session so it can `reloadMessagesFromDB`. Without this, the
             // SQLite rows landed but the on-screen messages array stays
@@ -817,7 +834,12 @@ final class SyncCore {
             // now written (or deliberately skipped). Tell the transport so it
             // can commit its cursor. Runs after the notification on purpose:
             // the cursor is bookkeeping, the data is what matters.
-            batch.onApplied?()
+            if retryRequired {
+                logger.warning("[SyncCore] inbound from \(transport): durable journal unavailable; cursor not acknowledged")
+                batch.onRejected?()
+            } else {
+                batch.onApplied?()
+            }
             _ = self
         }
     }

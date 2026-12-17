@@ -64,7 +64,11 @@ chrome = read('Shared/MinisNavigationContainer.swift')
 assert app.count('UITableView.appearance().separatorStyle = .none') == 1
 assert 'UITableView.appearance().separatorColor = .clear' in app
 assert 'UINavigationBar.appearance()' not in app
-home_list = span(home, 'private struct LegacyContentView:', '.listStyle(PlainListStyle())')
+search_rows = span(home, 'private var searchRows: some View', 'private var homeList: some View')
+assert '.listRowSeparator(.hidden)' in search_rows and '.listSectionSeparator(.hidden)' in search_rows
+home_search = span(home, 'private var homeList: some View', '.listStyle(PlainListStyle())')
+assert 'searchRows' in home_search and 'legacyDefaultRows' in home_search and '.listRowSeparator(.hidden)' in home_search
+home_list = span(home, 'private struct LegacyContentView:', 'private var searchRows: some View') + span(home, 'private var legacyDefaultRows: some View', 'private var navigationContent: some View')
 for row in ('onManage: { managingFolder = folder }',
             'Label("开始新会话"', 'Text("组内暂无会话")', 'showsActivity: true',
             '.padding(.vertical, 36)'):

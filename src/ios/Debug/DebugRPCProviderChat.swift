@@ -43,14 +43,14 @@ enum DebugRPCProvider {
             case .kimiCode: supportedCreds = ["oauth"]
             // [T-copilot-provider] OAuth only — there is no API-key form.
             case .githubCopilot, .workBuddy, .workBuddyGlobal: supportedCreds = ["oauth"]
-            case .unsupported: supportedCreds = []
+            case .customAdapter, .unsupported: supportedCreds = []
             }
             let customBaseSupported: Bool
             switch type {
             case .openAI, .openRouter, .openAIResponses, .gemini, .xAI, .kimiCode: customBaseSupported = true
             // Copilot's host is fixed; a custom base would just break the
             // header/endpoint contract the integration depends on.
-            case .anthropic, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported: customBaseSupported = false
+            case .anthropic, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported: customBaseSupported = false
             }
             return [
                 "id": type.rawValue,

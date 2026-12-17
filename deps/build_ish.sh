@@ -58,7 +58,7 @@ ARCHS="arm64"
 IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-15.0}"
 ISH_PIN="8a61cd5d3a6e226d6a56cfd556123b8658225f69"
 # Overlay changes must invalidate Meson and published library identities too.
-ISH_OVERLAY_REV="runtime-procfs-v2-code10"
+ISH_OVERLAY_REV="runtime-procfs-v3-recycle-code10"
 ISH_CACHE_SUFFIX="-${ISH_PIN:0:12}-$ISH_OVERLAY_REV"
 ISH_BUILD_JOBS="${ISH_BUILD_JOBS:-2}"
 [[ "$ISH_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid ISH_BUILD_JOBS' >&2; exit 1; }

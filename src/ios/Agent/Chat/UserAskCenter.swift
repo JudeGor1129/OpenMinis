@@ -125,8 +125,13 @@ final class UserAskCenter: ObservableObject {
     /// recommended option — that must not restart the wall-clock countdown.
     func updateAnswer(requestId: String, index: Int, _ answer: UserAskAnswer, userAction: Bool = true) {
         mutate(requestId) { ask in
+            let now = Date()
+            guard ask.canAct(on: index, at: now) else { return }
+            var answer = answer
+            // A note edit is never an Allow button press.
+            answer.confirmChoice = nil
             ask.setAnswer(answer, at: index)
-            if userAction { ask.noteInteraction(at: Date()) }
+            if userAction { ask.noteInteraction(at: now) }
         }
     }
 
@@ -138,27 +143,41 @@ final class UserAskCenter: ObservableObject {
         mutate(requestId) { ask in ask.goTo(index, now: Date()) }
     }
 
-    /// "Next" / "Submit" on one question. When every question is settled
-    /// the ask resolves; otherwise the wizard moves to the next unsettled one.
     func submitQuestion(requestId: String, index: Int) {
-        var resolveNow = false
-        mutate(requestId) { ask in
-            switch ask.submit(index, now: Date()) {
-            case .rejected: break
-            case .advanced(let next): Self.preselectRecommended(&ask, at: next)
-            case .complete: resolveNow = true
-            }
+        settle(requestId, index: index) { ask, now in
+            guard ask.questions[index].type == .options else { return .rejected }
+            return ask.submit(index, now: now)
         }
-        if resolveNow { resolveAnswered(requestId: requestId, source: .app) }
     }
 
-    /// A confirm button: records the choice and submits that question.
+    func skipQuestion(requestId: String, index: Int) {
+        settle(requestId, index: index) { $0.skip(index, now: $1) }
+    }
+
     func confirm(requestId: String, index: Int, choice: UserAskConfirmChoice, note: String? = nil) {
-        guard var a = asks[requestId]?.answers[safe: index] else { return }
-        a.confirmChoice = choice
-        if choice == .deny, let note { a.note = note }
-        updateAnswer(requestId: requestId, index: index, a)
-        submitQuestion(requestId: requestId, index: index)
+        settle(requestId, index: index) { ask, now in
+            guard ask.questions[index].type == .confirm else { return .rejected }
+            ask.setAnswer(UserAskAnswer(note: choice == .deny ? note : nil, confirmChoice: choice), at: index)
+            return ask.submit(index, now: now)
+        }
+    }
+
+    /// One clock sample and one durable change, including the final answer.
+    /// Never publish a pending record with every question already submitted.
+    private func settle(_ requestId: String, index: Int,
+                        action: (inout PendingAsk, Date) -> UserAskSubmitOutcome) {
+        var finished = false
+        mutate(requestId) { ask in
+            let now = Date()
+            if ask.isExpired(at: now) { finished = ask.resolveTimedOut(); return }
+            guard ask.canAct(on: index, at: now) else { return }
+            switch action(&ask, now) {
+            case .rejected: return
+            case .advanced(let next): Self.preselectRecommended(&ask, at: next)
+            case .complete: finished = ask.resolveAnswered(source: .app)
+            }
+        }
+        if finished { finish(requestId) }
     }
 
     /// §9.5: the recommended (first) option starts selected so one tap on
@@ -167,7 +186,8 @@ final class UserAskCenter: ObservableObject {
     /// than in the card: a view's onChange can run with the previous
     /// question's values, which left question 2 of a wizard unselected.
     static func preselectRecommended(_ ask: inout PendingAsk, at index: Int) {
-        guard ask.questions.indices.contains(index) else { return }
+        guard ask.questions.indices.contains(index), ask.answers.indices.contains(index),
+              !ask.submitted.contains(index), !ask.answers[index].isSkipped else { return }
         let q = ask.questions[index]
         guard q.type == .options, !q.multiSelect, let options = q.options, !options.isEmpty else { return }
         let a = ask.answers[index]
@@ -198,15 +218,6 @@ final class UserAskCenter: ObservableObject {
     }
 
     // MARK: - Resolution
-
-    private func resolveAnswered(requestId: String, source: UserAskAnswerSource) {
-        var changed = false
-        mutate(requestId) { changed = $0.resolveAnswered(source: source) }
-        if changed {
-            logger.info("[UserAsk] ANSWERED req=\(requestId.prefix(8)) source=\(source.rawValue) statuses=\(self.asks[requestId]?.resultStatuses.map(\.rawValue) ?? [])")
-            finish(requestId)
-        }
-    }
 
     private func resolveTimedOut(requestId: String) {
         var changed = false
@@ -278,12 +289,14 @@ final class UserAskCenter: ObservableObject {
 
     private func mutate(_ requestId: String, _ body: (inout PendingAsk) -> Void) {
         guard var ask = asks[requestId] ?? records[requestId]?.ask ?? store.record(requestId)?.ask else { return }
+        let previous = ask
         body(&ask)
-        asks[requestId] = ask
-        requestIdByToolUse[ask.toolCallId] = requestId
+        guard ask != previous else { return }
         var r = records[requestId] ?? store.record(requestId) ?? UserAskRecord(ask: ask)
         r.ask = ask
         persist(r)
+        requestIdByToolUse[ask.toolCallId] = requestId
+        asks[requestId] = ask
     }
 
     private func persist(_ r: UserAskRecord) {
@@ -391,7 +404,10 @@ final class UserAskCenter: ObservableObject {
                 continue
             }
             let inStore = await Self.toolResultExists(sessionId: r.ask.sessionId, toolUseId: r.ask.toolCallId)
-            switch UserAskRecovery.action(for: r, now: now, toolResultInStore: inStore) {
+            // The user may have skipped, answered or timed out during either
+            // await. Never roll the wizard or the delivery outbox back.
+            guard !deliveryInFlight.contains(rid), store.record(rid) == r else { continue }
+            switch UserAskRecovery.action(for: r, now: Date(), toolResultInStore: inStore) {
             case .alreadyDelivered:
                 store.remove(rid)
                 records.removeValue(forKey: rid)
@@ -437,11 +453,13 @@ final class UserAskCenter: ObservableObject {
     /// Write the saved assistant row (with the user_ask tool_use) so a
     /// reopened session shows the card while it still waits.
     private func persistRecoveredAssistant(_ rid: String) async {
-        guard var r = records[rid], let data = r.assistantRawJSON,
+        guard let snapshot = records[rid], let data = snapshot.assistantRawJSON,
               let raw = try? JSONDecoder().decode(RawMessage.self, from: data) else { return }
-        if await !Self.toolUseExists(sessionId: raw.sessionId, toolUseId: r.ask.toolCallId) {
+        if await !Self.toolUseExists(sessionId: raw.sessionId, toolUseId: snapshot.ask.toolCallId) {
             await ChatStore.shared.appendMessages([raw])
         }
+        // Merge only this flag into the latest progress after suspension.
+        guard var r = records[rid], !r.ask.consumed else { return }
         r.assistantPersisted = true
         persist(r)
         ViewModelCache.shared.markStale(sessionId: r.ask.sessionId)
@@ -452,8 +470,11 @@ final class UserAskCenter: ObservableObject {
     /// Append the result (and the saved assistant row if needed) to the
     /// transcript, then resume the run. Exactly once per toolCallId.
     private func deliverRecovered(requestId: String) async {
+        guard deliveryInFlight.insert(requestId).inserted else { return }
+        defer { deliveryInFlight.remove(requestId) }
         guard let r = records[requestId] ?? store.record(requestId),
-              let ask = asks[requestId] ?? Optional(r.ask), ask.state.isTerminal, let json = ask.resultJSON else { return }
+              let ask = asks[requestId] ?? Optional(r.ask), ask.state.isTerminal,
+              !ask.consumed, let json = ask.resultJSON else { return }
         let sid = ask.sessionId
         if await Self.toolResultExists(sessionId: sid, toolUseId: ask.toolCallId) {
             markDelivered(toolUseIds: [ask.toolCallId])

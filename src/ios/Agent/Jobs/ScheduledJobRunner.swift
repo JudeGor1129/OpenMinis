@@ -153,7 +153,8 @@ enum ScheduledJobRunner {
             return session.id
 
         case .followUp(let sid):
-            guard await ChatStore.shared.getSession(sid) != nil else {
+            guard (job.origin != .manual || !SessionLockStore.shared.isLocked(sid)),
+                  await ChatStore.shared.getSession(sid) != nil else {
                 logger.warning("[Sched] fire \(job.id.prefix(8)): follow-up session \(sid.prefix(8)) is gone — abort")
                 registry.recordFire(job.id, sessionId: nil, ok: false)
                 return nil

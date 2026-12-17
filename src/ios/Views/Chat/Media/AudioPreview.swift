@@ -102,6 +102,7 @@ struct MinisAudioPreviewView: View {
             .buttonStyle(.plain)
 
             Spacer()
+            PreviewAddToInputButton(compact: true)
 
             Button {
                 showSavePicker = true

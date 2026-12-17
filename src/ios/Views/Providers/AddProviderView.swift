@@ -141,6 +141,7 @@ struct AddProviderView: View {
     @State private var selectedType: ProviderType?
     @State private var selectedCredential: ProviderCredential?
     @State private var apiKeyInput = ""
+    @State private var adapterDraft = ProviderAdapterDraft()
     @State private var showApiKeyPlaintext = false
     @State private var labelInput = ""
     /// True once the user has manually edited the label. We use this to
@@ -226,6 +227,7 @@ struct AddProviderView: View {
     // and appendV1Suffix / Responses-API toggles alone carry no secret.
     private var hasUnsavedInput: Bool {
         if pendingOAuthDone { return true }
+        if selectedType == .customAdapter && adapterDraft != ProviderAdapterDraft() { return true }
         if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         if !manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         if labelEdited && !labelInput.trimmingCharacters(in: .whitespaces).isEmpty { return true }
@@ -315,7 +317,8 @@ struct AddProviderView: View {
         }
         // Block the interactive pull-down while input would be lost; exits
         // then go through requestExit()'s confirmation.
-        .interactiveDismissDisabled(hasUnsavedInput)
+        .disabled(isSaving)
+        .interactiveDismissDisabled(hasUnsavedInput || isSaving)
         .confirmationDialog(
             AppLocalized("You have unsaved provider settings."),
             isPresented: $showUnsavedExitDialog,
@@ -495,6 +498,11 @@ struct AddProviderView: View {
         Section {
             ForEach(visibleProviderTypes, id: \.self) { type in
                 Button {
+                    if selectedType != type {
+                        apiKeyInput = ""
+                        showApiKeyPlaintext = false
+                        errorMessage = nil
+                    }
                     selectedType = type
                     // Only seed the label when the user hasn't typed
                     // their own. Without this guard, switching back and
@@ -814,10 +822,16 @@ struct AddProviderView: View {
                 } header: {
                     Text("API Key")
                 } footer: {
-                    Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
+                    if selectedType == .customAdapter {
+                        Text(AppLocalized("The key stays in this device’s Keychain and is sent only to the configured server."))
+                    } else {
+                        Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
+                    }
                 }
 
-            if selectedType != .antigravity {
+            if selectedType == .customAdapter {
+                ProviderAdapterFields(draft: $adapterDraft)
+            } else if selectedType != .antigravity {
                 customBaseURLSection
             }
 
@@ -1030,13 +1044,31 @@ struct AddProviderView: View {
     // MARK: - Actions
 
     private func saveApiKeyInstance() {
-        guard let type = selectedType else { return }
+        guard !isSaving, let type = selectedType else { return }
         let trimmedKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedLabel = labelInput.trimmingCharacters(in: .whitespaces)
         let trimmedBase = customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
         // [T-empty-key-compat-endpoints] Empty key is allowed for third-party
         // compatible endpoints (see emptyKeyAllowedForCurrentInput).
         guard !trimmedKey.isEmpty || emptyKeyAllowedForCurrentInput else { return }
+
+        if type == .customAdapter {
+            do {
+                let binding = try adapterDraft.makeBinding()
+                let label = trimmedLabel.isEmpty ? defaultLabel(for: type) : trimmedLabel
+                isSaving = true
+                errorMessage = nil
+                Task { @MainActor in
+                    defer { isSaving = false }
+                    do {
+                        try await store.addAdapter(label: label, binding: binding, apiKey: trimmedKey)
+                        apiKeyInput = ""
+                        dismiss()
+                    } catch { errorMessage = ProviderAdapterDraft.message(error) }
+                }
+            } catch { errorMessage = ProviderAdapterDraft.message(error) }
+            return
+        }
 
         // Map OpenAI + Responses API format to .openAIResponses provider type
         let effectiveType: ProviderType = (type == .openAI && useResponsesAPI) ? .openAIResponses : type
@@ -1113,7 +1145,7 @@ struct AddProviderView: View {
             case .workBuddy: break // Explicit browser sign-in sheet.
             case .workBuddyGlobal: break // Separate browser sign-in sheet, independently stored.
             case .githubCopilot: break
-            case .unsupported: break // free / unsupported — no OAuth
+            case .customAdapter, .unsupported: break // free / unsupported — no OAuth
             }
             oauthAuthTime = Date()
             oauthMaskedToken = loadMaskedToken(type: type)
@@ -1152,7 +1184,7 @@ struct AddProviderView: View {
             // The GitHub token is the credential worth showing; the session
             // token is derived and rotates every ~25 minutes.
             token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CopilotTokenStorage.self)?.githubToken
-        case .unsupported:
+        case .customAdapter, .unsupported:
             token = nil // free / unsupported — no token
         }
         guard let t = token, !t.isEmpty else { return nil }
@@ -1238,7 +1270,7 @@ struct AddProviderView: View {
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
         case .workBuddy: return AppLocalized("Sign in with WorkBuddy")
         case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI")
-        case .unsupported: return AppLocalized("Sign In")
+        case .customAdapter, .unsupported: return AppLocalized("Sign In")
         }
     }
 
@@ -1256,7 +1288,7 @@ struct AddProviderView: View {
         case .githubCopilot: return "" // OAuth only
         case .workBuddy: return "" // Browser authorization only
         case .workBuddyGlobal: return "" // Browser authorization only
-        case .unsupported: return ""
+        case .customAdapter, .unsupported: return ""
         }
     }
 
@@ -1273,6 +1305,7 @@ struct AddProviderView: View {
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy"
         case .workBuddyGlobal: return "WorkBuddy AI"
+        case .customAdapter: return type.displayName
         case .unsupported: return AppLocalized("Unsupported")
         }
     }
@@ -1303,7 +1336,7 @@ struct AddProviderView: View {
         // path and fails with no explanation.
         case .githubCopilot, .workBuddy, .workBuddyGlobal:
             return [.oauth]
-        case .openAIResponses, .gemini:
+        case .openAIResponses, .gemini, .customAdapter:
             return [.apiKey]
         default:
             return [.apiKey, .oauth]
@@ -1344,6 +1377,8 @@ struct AddProviderView: View {
             // [T-copilot-provider] The risk warning belongs where the user
             // decides, not only inside the sign-in sheet.
             return AppLocalized("Unofficial integration. Using it may get your GitHub Copilot account restricted — use at your own risk.")
+        case (.customAdapter, _):
+            return AppLocalized("Use a device-only API key with this adapter.")
         case (.unsupported, _):
             return AppLocalized("This provider isn't supported in this app version.")
         }
@@ -1383,6 +1418,8 @@ struct AddProviderView: View {
         case .githubCopilot:
             Image(systemName: "chevron.left.forwardslash.chevron.right")
                 .foregroundStyle(.primary)
+        case .customAdapter:
+            Image(systemName: "slider.horizontal.3").foregroundStyle(.indigo)
         case .unsupported:
             Image(systemName: "questionmark.circle")
                 .foregroundStyle(.gray)
@@ -1402,6 +1439,7 @@ struct AddProviderView: View {
         case .githubCopilot: return .primary
         case .workBuddy: return .blue
         case .workBuddyGlobal: return .teal
+        case .customAdapter: return .indigo
         case .unsupported: return .gray
         }
     }

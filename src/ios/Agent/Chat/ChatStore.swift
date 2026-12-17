@@ -17,6 +17,8 @@ struct SyncDevice: Identifiable {
     var zoneName: String
     var lastSeen: Date
     var osVersion: String
+    var platform: String = ""
+    var appVersion: String = ""
     /// Content types this device is uploading (e.g. ["Sessions", "Skills", "Providers"])
     var uploadTypes: [String]
 }
@@ -749,6 +751,8 @@ actor ChatStore {
         addColumnIfMissing(table: "sessions", column: "last_synced_at", definition: "REAL")
         addColumnIfMissing(table: "sessions", column: "remote_origin_device_id", definition: "TEXT")
         addColumnIfMissing(table: "sync_devices", column: "upload_types", definition: "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(table: "sync_devices", column: "platform", definition: "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(table: "sync_devices", column: "app_version", definition: "TEXT NOT NULL DEFAULT ''")
         addColumnIfMissing(table: "sessions", column: "pinned_at", definition: "REAL")
         // Folder membership. NULL = ungrouped. Intentionally NOT a declared FK:
         // a folder_id pointing at a folder that does not exist locally is a
@@ -987,7 +991,9 @@ actor ChatStore {
                 device_name TEXT NOT NULL,
                 zone_name   TEXT NOT NULL,
                 last_seen   REAL NOT NULL,
-                os_version  TEXT NOT NULL DEFAULT ''
+                os_version  TEXT NOT NULL DEFAULT '',
+                platform    TEXT NOT NULL DEFAULT '',
+                app_version TEXT NOT NULL DEFAULT ''
             )
         """)
         exec("""
@@ -2283,33 +2289,28 @@ actor ChatStore {
         return results
     }
 
-    /// Extract a snippet around the first keyword match, up to maxLength characters.
-    private static func keywordSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
-        guard !text.isEmpty else { return "" }
-        let lower = text.lowercased()
+    /// Extract up to maxLength characters around the earliest match, plus truncation marks.
+    static func keywordSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
+        guard maxLength > 0, !text.isEmpty else { return "" }
 
-        // Find earliest keyword match position
-        var earliest = text.count
-        for kw in keywords {
-            if let range = lower.range(of: kw.lowercased()) {
-                let pos = text.distance(from: text.startIndex, to: range.lowerBound)
-                earliest = min(earliest, pos)
-            }
+        // Case conversion can change encoded lengths. Keep all indices in the original text.
+        var earliest = text.endIndex
+        for keyword in keywords where !keyword.isEmpty {
+            guard let match = text.range(of: keyword, options: .caseInsensitive) else { continue }
+            earliest = min(earliest, match.lowerBound)
+            if earliest == text.startIndex { break }
         }
+        guard earliest != text.endIndex else { return String(text.prefix(maxLength)) }
 
-        if earliest == text.count {
-            // No match found in extracted text, return head
-            return String(text.prefix(maxLength))
+        // A match can start inside a ZWJ emoji. Back up only within that grapheme.
+        while earliest > text.startIndex, earliest.samePosition(in: text) == nil {
+            earliest = text.unicodeScalars.index(before: earliest)
         }
-
-        // Center snippet around the match
-        let halfWindow = maxLength / 2
-        let start = max(0, earliest - halfWindow)
-        let startIdx = text.index(text.startIndex, offsetBy: start)
-        let endIdx = text.index(startIdx, offsetBy: min(maxLength, text.distance(from: startIdx, to: text.endIndex)))
-        var snippet = String(text[startIdx..<endIdx])
-        if start > 0 { snippet = "…" + snippet }
-        if endIdx < text.endIndex { snippet += "…" }
+        let start = text.index(earliest, offsetBy: -(maxLength / 2), limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(start, offsetBy: maxLength, limitedBy: text.endIndex) ?? text.endIndex
+        var snippet = String(text[start..<end])
+        if start > text.startIndex { snippet = "…" + snippet }
+        if end < text.endIndex { snippet += "…" }
         return snippet
     }
 
@@ -6838,53 +6839,78 @@ extension ChatStore {
     }
 
     func loadDirtyRecords(v2Only: Bool = false) -> [DirtyRecord] {
-        // Order Sessions first so receiving device creates sessions before messages arrive
-        // Order:
-        //   1. priority ASC — user-driven writes (priority=0) before
-        //      migration backlog (priority=1). Critical so a freshly
-        //      typed message is never starved by 28k legacy rows.
-        //   2. parent type before child type — Session/SessionV2 before
-        //      Message/MessageV2, so a peer applying the inbound batch
-        //      sees parents before their children.
-        //   3. created_at ASC within the same priority/type — push the
-        //      oldest dirty first so the queue drains FIFO.
+        // Limit filesystem work to one FIFO send window. Reserve its oldest
+        // file so new small files cannot permanently starve an older large one.
         let whereClause = v2Only ? "WHERE record_type IN (\(Self.v2SyncRecordTypesSQL))" : ""
-        // [T-icloud-sync-tier2-fifo] Oldest first within each priority+type
-        // group, as the numbered comment above always said. The code had
-        // `created_at DESC`, which meant a backlog of N > 100 rows never
-        // drained its oldest entries: every send took the 100 newest, new
-        // writes kept arriving, and the tail aged forever. "What the user
-        // just touched" is already prioritised by priority=0 vs the
-        // migration backlog at priority=1; within one priority, FIFO is the
-        // only order that guarantees every row eventually ships.
         let sql = """
-            SELECT record_type, record_id, zone_name, operation FROM sync_dirty_records
-            \(whereClause)
-            ORDER BY priority ASC,
+            SELECT record_type, record_id, zone_name, operation, priority, created_at,
                 CASE record_type
-                    WHEN 'Session' THEN 0
-                    WHEN 'SessionV2' THEN 0
-                    WHEN 'Message' THEN 1
-                    WHEN 'MessageV2' THEN 1
-                    ELSE 2
-                END,
-                created_at ASC
-            LIMIT 100
+                    WHEN 'Session' THEN 0 WHEN 'SessionV2' THEN 0
+                    WHEN 'Message' THEN 1 WHEN 'MessageV2' THEN 1
+                    WHEN 'CompactMarkerV2' THEN 2
+                    WHEN 'SkillV2' THEN 4
+                    WHEN 'SessionFileV2' THEN 5 WHEN 'SessionFile' THEN 5
+                    ELSE 3
+                END AS tier
+            FROM sync_dirty_records
+            \(whereClause)
+            ORDER BY priority ASC, tier ASC, created_at ASC, record_id ASC
+            LIMIT 200
         """
+        var firstFile = true
         var stmt: OpaquePointer?
-        var records: [DirtyRecord] = []
+        var ranked: [(record: DirtyRecord, priority: Int, tier: Int, fileSize: Int64, createdAt: Double)] = []
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
-                records.append(DirtyRecord(
-                    recordType: String(cString: sqlite3_column_text(stmt, 0)),
-                    recordId: String(cString: sqlite3_column_text(stmt, 1)),
+                let recordType = String(cString: sqlite3_column_text(stmt, 0))
+                let recordId = String(cString: sqlite3_column_text(stmt, 1))
+                let record = DirtyRecord(
+                    recordType: recordType,
+                    recordId: recordId,
                     zoneName: String(cString: sqlite3_column_text(stmt, 2)),
                     operation: String(cString: sqlite3_column_text(stmt, 3))
+                )
+                let recordTier = Int(sqlite3_column_int(stmt, 6))
+                var fileSize = Int64(0)
+                if recordType == "SessionFile" || recordType == "SessionFileV2" {
+                    let parts = recordId.split(separator: ":", maxSplits: 1)
+                    if firstFile || record.operation == "delete" {
+                        fileSize = -1
+                        firstFile = false
+                    } else if parts.count == 2, !parts[1].hasPrefix("/"),
+                              parts[0] != ".", parts[0] != "..", !parts[0].contains("/") {
+                        let sessionRoot = ContainerLocator.libraryDirectory
+                            .appendingPathComponent("MinisChat/minis/\(parts[0])", isDirectory: true)
+                            .standardizedFileURL
+                        let fileURL = sessionRoot.appendingPathComponent(String(parts[1])).standardizedFileURL
+                        if fileURL.path.hasPrefix(sessionRoot.path + "/") {
+                            fileSize = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? Int.max)
+                        } else {
+                            fileSize = Int64.max
+                        }
+                    } else {
+                        fileSize = Int64.max
+                    }
+                }
+                ranked.append((
+                    record: record,
+                    priority: Int(sqlite3_column_int(stmt, 4)),
+                    tier: recordTier,
+                    fileSize: fileSize,
+                    createdAt: sqlite3_column_double(stmt, 5)
                 ))
             }
         }
         sqlite3_finalize(stmt)
-        return records
+        ranked.sort {
+            if $0.priority != $1.priority { return $0.priority < $1.priority }
+            if $0.tier != $1.tier { return $0.tier < $1.tier }
+            if $0.tier == 5, $0.fileSize != $1.fileSize { return $0.fileSize < $1.fileSize }
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            if $0.record.recordType != $1.record.recordType { return $0.record.recordType < $1.record.recordType }
+            return $0.record.recordId < $1.record.recordId
+        }
+        return ranked.prefix(100).map(\.record)
     }
 
     /// V2-only dirty counts split by priority. priority=0 → user writes,
@@ -7210,8 +7236,8 @@ extension ChatStore {
     func upsertSyncDevice(_ device: SyncDevice) {
         iCloudLogger.info("[iCloud] upsertSyncDevice: id=\(device.id) name=\(device.deviceName) zone=\(device.zoneName) upload=\(device.uploadTypes)")
         let sql = """
-            INSERT OR REPLACE INTO sync_devices (device_id, device_name, zone_name, last_seen, os_version, upload_types)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO sync_devices (device_id, device_name, zone_name, last_seen, os_version, upload_types, platform, app_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -7221,13 +7247,26 @@ extension ChatStore {
             sqlite3_bind_double(stmt, 4, device.lastSeen.timeIntervalSince1970)
             sqlite3_bind_text(stmt, 5, (device.osVersion as NSString).utf8String, -1, nil)
             sqlite3_bind_text(stmt, 6, (device.uploadTypes.joined(separator: ",") as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 7, (device.platform as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 8, (device.appVersion as NSString).utf8String, -1, nil)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
     }
 
+    /// Forget only the local discovery row. Never revoke credentials, delete a
+    /// remote iCloud zone, or remove the peer's conversations.
+    func forgetSyncPeer(_ peer: String, keeping localID: String) {
+        guard !peer.isEmpty, !localID.isEmpty, peer != localID else { return }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "DELETE FROM sync_devices WHERE device_id = ?", -1, &stmt, nil) == SQLITE_OK else { return }
+        sqlite3_bind_text(stmt, 1, (peer as NSString).utf8String, -1, nil)
+        _ = sqlite3_step(stmt)
+    }
+
     func listSyncDevices() -> [SyncDevice] {
-        let sql = "SELECT device_id, device_name, zone_name, last_seen, os_version, upload_types FROM sync_devices"
+        let sql = "SELECT device_id, device_name, zone_name, last_seen, os_version, upload_types, platform, app_version FROM sync_devices"
         var stmt: OpaquePointer?
         var devices: [SyncDevice] = []
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -7240,6 +7279,8 @@ extension ChatStore {
                     zoneName: String(cString: sqlite3_column_text(stmt, 2)),
                     lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
                     osVersion: String(cString: sqlite3_column_text(stmt, 4)),
+                    platform: sqlite3_column_text(stmt, 6).map { String(cString: $0) } ?? "",
+                    appVersion: sqlite3_column_text(stmt, 7).map { String(cString: $0) } ?? "",
                     uploadTypes: uploadTypes
                 ))
             }

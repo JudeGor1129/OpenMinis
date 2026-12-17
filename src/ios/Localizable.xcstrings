@@ -1,6 +1,129 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Adapter settings and key" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "适配器设置与密钥"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "轉接器設定與金鑰"}}}},
+    "Advanced request settings" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "高级请求设置"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "進階請求設定"}}}},
+    "Allow HTTP on loopback only" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "允许本机回环地址使用 HTTP"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "允許本機迴路位址使用 HTTP"}}}},
+    "Allow tool calls" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "允许工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "允許工具呼叫"}}}},
+    "Base path" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "基础路径"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "基礎路徑"}}}},
+    "Body defaults (JSON)" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请求体默认值（JSON）"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請求本文預設值（JSON）"}}}},
+    "Chat Completions or Responses with custom paths and request defaults" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "支持自定义路径和请求默认值的 Chat Completions 或 Responses"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "可自訂路徑和請求預設值的 Chat Completions 或 Responses"}}}},
+    "Check the server origin and paths. Use HTTPS without a query or embedded credentials." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请检查服务器地址和路径。使用 HTTPS，不要包含查询参数或凭据。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請檢查伺服器位址和路徑。使用 HTTPS，請勿包含查詢參數或憑證。"}}}},
+    "Custom Adapter" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义适配器"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂轉接器"}}}},
+    "Enter relative paths without a leading slash. With tools off, requests that include tools or tool history are rejected." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "推理和模型路径开头不加 /。关闭工具调用后，含工具或调用历史的请求将被拒绝。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "推論和模型路徑開頭不加 /。關閉工具呼叫後，含工具或呼叫記錄的請求將被拒絕。"}}}},
+    "Enter the scheme and host only. Saving makes no network request. Add models manually or refresh from the provider details." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "仅输入协议和主机。保存不会发起网络请求。可在提供商详情中手动添加或刷新模型。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "僅輸入協定和主機。儲存不會發出網路請求。可在提供商詳細資訊中手動新增或重新整理模型。"}}}},
+    "Inference path" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "推理路径"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "推論路徑"}}}},
+    "Key header" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "密钥请求头"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "金鑰標頭"}}}},
+    "Key updated" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "密钥已更新"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "金鑰已更新"}}}},
+    "Leave blank for manual models" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "留空以手动添加模型"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "留空以手動新增模型"}}}},
+    "Models path" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "模型列表路径"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "模型列表路徑"}}}},
+    "New API key" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "新 API 密钥"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "新 API 金鑰"}}}},
+    "Only enter public values. Keep secrets in the API key field. Header values must be strings." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "仅填写公开参数。密钥只填在 API 密钥栏中。请求头的值须为字符串。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "僅填寫公開參數。金鑰只填在 API 金鑰欄中。標頭的值須為字串。"}}}},
+    "Preview request locally" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "在本机预览请求"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "在本機預覽請求"}}}},
+    "Reduce the size or nesting of the adapter settings." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请减少配置内容或嵌套层级。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請減少設定內容或巢狀層級。"}}}},
+    "Reset request options" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重置请求选项"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "重設請求選項"}}}},
+    "Reset request options?" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重置请求选项？"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "重設請求選項？"}}}},
+    "Save adapter settings" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "保存适配器设置"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "儲存轉接器設定"}}}},
+    "Server origin" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "服务器地址"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "伺服器位址"}}}},
+    "Shared headers (JSON)" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "公共请求头（JSON）"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "共用標頭（JSON）"}}}},
+    "The adapter changed elsewhere. Reopen it before saving." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "适配器已在别处更改，请重新打开后再保存。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "轉接器已在別處變更，請重新開啟後再儲存。"}}}},
+    "The adapter key could not be saved on this device." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "无法将适配器密钥保存到本机。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "無法將轉接器金鑰儲存到本機。"}}}},
+    "The key is saved separately from the adapter settings." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "密钥和适配器设置需分别保存。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "金鑰與轉接器設定需分別儲存。"}}}},
+    "The key stays in this device’s Keychain and is sent only to the configured server." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "密钥保存在本机钥匙串中，仅发送至配置的服务器。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "金鑰儲存在本機鑰匙圈中，僅傳送至設定的伺服器。"}}}},
+    "The model list was empty or invalid. Existing models were kept." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "模型列表为空或无效，已保留现有模型。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "模型列表為空或無效，已保留現有模型。"}}}},
+    "The profile and key are local to this device. Other devices need their own settings." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "配置和密钥仅保存在本机。请在其他设备上单独设置。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "設定和金鑰僅儲存在本機。請在其他裝置上個別設定。"}}}},
+    "This device has no local profile. Save the settings, then reopen the adapter to add a key." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "本机未配置此适配器。保存设置后，重新打开适配器添加密钥。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "本機尚未設定此轉接器。儲存設定後，重新開啟轉接器新增金鑰。"}}}},
+    "To change servers, create a new adapter with its own key." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "如需更换服务器，请新建适配器并单独设置密钥。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "如需更換伺服器，請新增轉接器並單獨設定金鑰。"}}}},
+    "Update key on this device" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "更新本机密钥"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "更新本機金鑰"}}}},
+    "Use JSON objects. Header values must be strings." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请使用 JSON 对象，请求头的值须为字符串。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請使用 JSON 物件，標頭的值須為字串。"}}}},
+    "Use a device-only API key with this adapter." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此适配器使用仅保存在本机的 API 密钥。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此轉接器使用僅儲存在本機的 API 金鑰。"}}}},
+    "Skip this question" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "跳过此题"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "略過此題"}}}},
+    "Cancel all" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "全部取消"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "全部取消"}}}},
+    "Skipped" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "已跳过"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "已略過"}}}},
+    "Tool Calls in Chat" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "聊天中的工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "聊天中的工具呼叫"}}}},
+    "Show Tool Details" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "显示工具详情"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "顯示工具詳情"}}}},
+    "Turn off to show one live summary line per tool call. Tap a summary for details." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭后，每次工具调用只显示一行实时摘要。轻点摘要可查看详情。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "關閉後，每次工具呼叫只顯示一行即時摘要。點一下摘要可查看詳情。"}}}},
+    "Auto-Collapse Tool Calls" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自动折叠工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自動收合工具呼叫"}}}},
+    "Show only the last three calls while a reply is in progress. Collapse all calls when it ends. Tap to expand." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "回复时只显示最近三次调用，回复结束后收起本轮全部调用。轻点即可展开。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "回覆時只顯示最近三次呼叫，回覆結束後收合本輪所有呼叫。點一下即可展開。"}}}},
+    "Collapse tool calls" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "收起工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "收合工具呼叫"}}}},
+    "Expand tool calls" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "展开工具调用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "展開工具呼叫"}}}},
+    "Preparing tool" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "正在准备工具"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "正在準備工具"}}}},
+    "Shell command" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "终端命令"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "終端機指令"}}}},
+    "Browser action" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "浏览器操作"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "瀏覽器操作"}}}},
+    "Open tool details" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "查看工具详情"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "查看工具詳情"}}}},
+    "Last 12 Hours" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "最近 12 小时"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "最近 12 小時"}}}},
+    "Collapsed" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "已收起"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "已收合"}}}},
+    "Expanded" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "已展开"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "已展開"}}}},
+    "Retry compaction" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重试压缩"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "重試壓縮"}}}},
+    "Add to Input" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "添加到输入框"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "加入輸入框"}}}},
+    "My profile" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "个人资料"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "個人資料"}}}},
+    "Preferred name" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "希望如何称呼你"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "希望如何稱呼你"}}}},
+    "Avatar" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "头像"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "頭像"}}}},
+    "Use my name in replies" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "回复时使用我的称呼"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "回覆時使用我的稱呼"}}}},
+    "When enabled, your preferred name is sent to the chat model. Your avatar stays on this device." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "开启后，称呼会发送给聊天模型。头像仅保存在本机。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "開啟後，稱呼會傳送給聊天模型。頭像只儲存在本機。"}}}},
+    "Task instructions" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "任务指令"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "任務指令"}}}},
+    "Start time" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "开始时间"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "開始時間"}}}},
+    "Repeat daily" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "每天重复"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "每天重複"}}}},
+    "Schedule task" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "安排定时任务"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "安排定時任務"}}}},
+    "Run in a new chat" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "在新会话运行"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "在新對話執行"}}}},
+    "Run in this chat" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "在本会话运行"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "在此對話執行"}}}},
+    "Scheduled prompts can use model credits. Keep Minis running. If iOS stops the app, the task may not run." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "执行会消耗模型额度。请保持 Minis 运行。若 iOS 终止应用，任务可能无法运行。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "執行會消耗模型額度。請保持 Minis 執行。若 iOS 終止應用程式，任務可能無法執行。"}}}},
+    "Unlock this chat before scheduling a task." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请先解锁会话再创建定时任务。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請先解鎖對話再建立定時任務。"}}}},
+    "Scheduled tasks" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "定时任务"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "定時任務"}}}},
+    "Last used" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "上次使用"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "上次使用"}}}},
+    "Forget device" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "移除设备"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "移除裝置"}}}},
+    "Only removes this device from the local list. It may reappear when it syncs again." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "仅从本机列表中移除。该设备下次同步时可能重新出现。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "只從本機清單移除。該裝置下次同步時可能重新出現。"}}}},
+    "Import or export JSON" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "导入或导出 JSON"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "匯入或匯出 JSON"}}}},
+    "Add listed variables" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "添加所列变量"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "加入所列變數"}}}},
+    "Existing keys are skipped. Import only files you trust." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "已存在的变量会跳过。请仅导入可信文件。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "已存在的變數會略過。請只匯入可信的檔案。"}}}},
+    "Export selected variables" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "导出所选变量"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "匯出所選變數"}}}},
+    "This JSON file includes unencrypted values. Save it in a private location." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "JSON 文件包含未加密的变量值，请保存在安全位置。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "JSON 檔案包含未加密的變數值，請儲存在安全位置。"}}}},
+    "The selected provider no longer exists. Choose another provider." : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选提供商已不存在，请选择其他提供商。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所選提供商已不存在，請選擇其他提供商。"
+          }
+        }
+      }
+    },
+    "This provider type is not supported by this version of Minis." : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的 Minis 不支持该提供商类型。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的 Minis 不支援此提供商類型。"
+          }
+        }
+      }
+    },
+    "This custom provider protocol is not supported." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "不支持此自定义提供商协议。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "不支援此自訂提供商協定。"}}}},
+    "The custom provider endpoint is not safe to use." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此自定义提供商端点不安全，无法使用。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此自訂提供商端點不安全，無法使用。"}}}},
+    "Add an API key for this custom provider." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "请为此自定义提供商添加 API 密钥。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "請為此自訂提供商新增 API 金鑰。"}}}},
+    "The custom provider credential contains invalid characters." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商凭据包含无效字符。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商憑據包含無效字元。"}}}},
+    "A custom provider header conflicts with authentication or request routing." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商请求头与身份验证或请求路由冲突。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商標頭與身分驗證或請求路由衝突。"}}}},
+    "A custom provider default cannot replace a required request field." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商默认值不能替换必需的请求字段。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商預設值不能取代必要的請求欄位。"}}}},
+    "A custom provider header is invalid." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商请求头无效。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商標頭無效。"}}}},
+    "Custom provider adapters only support POST inference requests." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商适配器仅支持 POST 推理请求。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商轉接器僅支援 POST 推論請求。"}}}},
+    "This custom provider profile does not allow tool calls." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此自定义提供商配置不允许工具调用。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此自訂提供商設定不允許工具呼叫。"}}}},
+    "A per-request endpoint override cannot be combined with this custom provider profile." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "单次请求端点覆盖不能与此自定义提供商配置同时使用。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "單次請求端點覆寫不能與此自訂提供商設定同時使用。"}}}},
+    "Custom provider adapters require an API-key credential." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "自定义提供商适配器需要 API 密钥凭据。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "自訂提供商轉接器需要 API 金鑰憑據。"}}}},
+    "This custom provider adapter only supports text inference." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此自定义提供商适配器仅支持文本推理。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此自訂提供商轉接器僅支援文字推論。"}}}},
+    "This custom provider adapter configuration is invalid or unavailable." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此自定义提供商适配器配置无效或不可用。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此自訂提供商轉接器設定無效或無法使用。"}}}},
+    "This custom provider does not declare a models endpoint." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此自定义提供商未声明模型端点。"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "此自訂提供商未宣告模型端點。"}}}},
     "Runtime JIT on next launch" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated","value": "下次启动使用运行时 JIT"}},"zh-Hant": {"stringUnit": {"state": "translated","value": "下次啟動時使用執行階段 JIT"}}}},
     "Runtime JIT changes require restarting Minis after tasks finish." : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated","value": "完成运行中的任务后，重新启动 Minis 才会应用此设置。"}},"zh-Hant": {"stringUnit": {"state": "translated","value": "執行中的工作完成後，重新啟動 Minis 才會套用執行階段 JIT 設定。"}}}},
     "Current launch" : {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated","value": "本次启动状态"}},"zh-Hant": {"stringUnit": {"state": "translated","value": "本次啟動狀態"}}}},

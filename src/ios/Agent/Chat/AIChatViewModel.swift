@@ -1265,6 +1265,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Currently highlighted index in the slash menu (-1 = none selected).
     @Published var slashMenuSelectedIndex = -1
     /// Whether a compaction is in progress.
+    @Published var failedCompact: (session: String, boundary: UUID, includesBoundary: Bool)?
     @Published var isCompacting = false
     /// When true, shows a prompt asking user to compact before sending.
     @Published var showCompactBeforeSendPrompt = false
@@ -1554,7 +1555,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // [T-copilot-provider] Copilot's /models reports `supports.thinking`
         // per model, so an explicit false there is authoritative — it belongs
         // with the strict group, not the permissive one.
-        case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:
+        case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported:
             return false
         }
     }
@@ -1633,7 +1634,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 level = "budget: \(AnthropicAgentProvider.thinkingBudget(for: model, maxTokens: 64000, level: thinkLvl))"
             case .gemini:
                 level = thinkLvl.displayName
-            case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy, .workBuddyGlobal:
+            case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter:
                 level = OpenAIAgentProvider.reasoningEffort(for: model, level: thinkLvl) ?? "—"
             case .unsupported:
                 level = "—"
@@ -2440,6 +2441,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // the bullet above. Generated from the same list the tool schema's
             // enumValues use, so a name can never appear in one and not the other.
             + ((isHelper || !Self.toolEnabled(.agents)) ? "" : Self.subAgentRosterSection())
+            + MinisPersonalProfile.prompt()
             + (userAskExposed ? UserAskPromptText.systemPromptText(exposed: true) : "")
             + "- memory_write: Save a memory entry to today's daily log (YYYY-MM-DD.md). Use proactively to note user preferences, project patterns, and important context.\n"
             + "- memory_get: Recall memories with keyword search. Check memory at the start of new topics to leverage past knowledge.\n\n"

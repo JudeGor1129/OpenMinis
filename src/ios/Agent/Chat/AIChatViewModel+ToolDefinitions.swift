@@ -330,6 +330,14 @@ extension AIChatViewModel {
         // switch can flip mid-run and the child's next turn must honour it.
         if !Self.toolEnabled(.browser) {
             tools.removeAll { $0.name == "browser_use" }
+        } else {
+            tools.append(AgentToolDefinition(
+                name: "web_search",
+                description: "Search the public web using the selected search engine. Returns untrusted search result text and the results tab id. Do not include secrets or private data in queries.",
+                parameters: [
+                    "tool_title": AgentToolParam(type: .string, description: "Short search title in the user's language"),
+                    "query": AgentToolParam(type: .string, description: "Public search keywords, at most 512 characters")
+                ], required: ["tool_title", "query"], propertyOrdering: ["tool_title", "query"]))
         }
 
         // [T-p1-delegate-task] Depth = 1: a helper never sees this tool.

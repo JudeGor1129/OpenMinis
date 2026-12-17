@@ -19,8 +19,10 @@ ISH_UPGRADE_SHA={
     'deps/aot/images.lock.json': '76410bb20e28d00359989a32d10b1f734ab1d2ee8a1d22e4327eef5ac940e99b',
     'deps/ish-patches/apply-getcpu.py': 'd8f42a88f8ea35003adc278b004745f8b6e2175efda5fd2d7f1ab5b494a31cdc',
     'deps/ish-patches/apply-procfs.py': '69ca28da17c18b8f8e95619bcd6d29cc78007b0a4b144558208815e8d945c697',
-    'deps/ish-patches/apply-runtime-jit.py': '6b9ba75b21b8ed748bd2bcaf68d39e86a6bb2f286ebbd18dbda73869a1a6d00c',
+    'deps/ish-patches/apply-runtime-jit.py': 'fa9419f1651c3ab5c47fa28ef2678ff1ef48565790a9bed040b7dd5f4569b8bd',
     'deps/ish-patches/runtime-jit/minis_runtime_jit.inc': '3c2a1371a13e2ae68e4b507eb39844257002111cb465e175954cb461d0bd30f0',
+    'deps/ish-patches/runtime-jit/minis_jit_dispatch.inc': '52f2449ef860887c91ea29b0f38576675baaad721cb8f1f81b8ebe03da243171',
+    'deps/ish-patches/runtime-jit/minis_jit_recycle.inc': '37358562849eb4ad53c90cecbb6da4529eb970f605bf99411daaabcce937773e',
     'deps/ish-patches/runtime-jit/minis_runtime_jit.h': 'd0743965f665a0339a4f8c34d76dce00d27f50fe1c9dc5385ebad06afea422e6',
     'scripts/ios15/check-ish-procfs.py': '80c2866a15fdb4337fdab8873e6db3ba0105671ff48995d5c0d1ea5995875796',
 }
@@ -40,8 +42,8 @@ def upgrade_checks(source=None):
         # hashes; read-only. No PIN override or skipped upstream guards.
         result=overlay.apply(source,check=True)
         assert result['pin']==ISH_UPGRADE_PIN and result['changed_files']==0
-        assert len(result['verified_files'])==21
-        print('PASS: 21 exact upstream/support source locks verified read-only')
+        assert len(result['verified_files'])==25
+        print('PASS: 25 exact upstream/support source locks verified read-only')
     else:
         print('NOT RUN: real iSH upgrade source locks (pass --ish-source); reviewed recipe hashes verified')
 

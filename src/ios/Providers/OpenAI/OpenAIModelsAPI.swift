@@ -37,6 +37,56 @@ enum OpenAIModelsAPI {
         return models
     }
 
+    /// Local adapters do not share the legacy cache keyed only by credential.
+    /// Bound the response before decoding and never include server payloads in errors.
+    static func fetchAdapterModels(runtime: ProviderAdapterRuntime, credential: String) async throws -> [LLMModel] {
+        let request = try runtime.modelsRequest(credential: credential)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        let session = NetworkSessionFactory.makeSession(tag: NetworkSessionFactory.ambientTag,
+            config: config, delegate: ProviderAdapterRedirectBlocker())
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status) else {
+            if status == 401 || status == 403 { throw LLMError.invalidAPIKey(detail: "HTTP \(status)") }
+            throw LLMError.providerError(message: "HTTP \(status)")
+        }
+        var data = Data()
+        let limit = 4 * 1024 * 1024
+        guard response.expectedContentLength <= Int64(limit) else { throw ProviderAdapterRuntimeError.invalidCatalog }
+        for try await byte in bytes {
+            guard data.count < limit else { throw ProviderAdapterRuntimeError.invalidCatalog }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return try parseAdapterModels(data)
+    }
+
+    static func parseAdapterModels(_ data: Data) throws -> [LLMModel] {
+        struct Item: Decodable { let id: String; let name: String? }
+        struct Catalog: Decodable { let data: [Item] }
+        guard let items = try? JSONDecoder().decode(Catalog.self, from: data).data,
+              !items.isEmpty, items.count <= 10_000 else { throw ProviderAdapterRuntimeError.invalidCatalog }
+        var seen = Set<String>()
+        var models: [LLMModel] = []
+        for item in items {
+            let id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, id.utf8.count <= 512, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                throw ProviderAdapterRuntimeError.invalidCatalog
+            }
+            guard seen.insert(id).inserted else { continue }
+            let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            models.append(LLMModel(id: id, displayName: name.isEmpty ? id : String(name.prefix(256)),
+                                   provider: "Custom Adapter", modalityOverride: .textOnly))
+        }
+        return models
+    }
+
     // MARK: - [T-codex-model-discovery] Codex OAuth model discovery (issue #319)
 
     /// Codex OAuth model discovery, with the same three-tier degradation the

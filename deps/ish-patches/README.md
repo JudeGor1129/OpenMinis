@@ -41,7 +41,7 @@ python3 scripts/ios15/check-ish-getcpu.py
 python3 scripts/ios15/check-ish-procfs.py --ish-source /path/to/exact/ish
 ```
 
-`deps/build_ish.sh` pins this source and isolates Meson directories by pin, overlay revision (`runtime-procfs-v2-code10`), SDK and emitter mode. Published library identities contain the pin/revision/code version. A changed or absent source marker quarantines both SDKs' iSH archives, without deleting unrelated libraries, even when emitter mode is unchanged.
+`deps/build_ish.sh` pins this source and isolates Meson directories by pin, overlay revision (`runtime-procfs-v3-recycle-code10`), SDK and emitter mode. Published library identities contain the pin/revision/code version. A changed or absent source marker quarantines both SDKs' iSH archives, without deleting unrelated libraries, even when emitter mode is unchanged.
 
 ## Validation scope
 

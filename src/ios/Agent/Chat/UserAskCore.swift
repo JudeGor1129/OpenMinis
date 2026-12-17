@@ -312,9 +312,13 @@ struct UserAskAnswer: Codable, Equatable {
     var note: String?
     var delegated = false
     var confirmChoice: UserAskConfirmChoice?
+    /// Absent in older records. Only an explicit Skip settles an empty answer.
+    var skipped: Bool?
+    var isSkipped: Bool { skipped == true }
 
-    /// The user settled this question (card "Next" may advance).
+    /// Whether Next can submit an actual answer. Skip has a separate action.
     func isComplete(for q: UserAskQuestion) -> Bool {
+        guard !isSkipped else { return false }
         switch q.type {
         case .confirm: return confirmChoice != nil
         case .options:
@@ -332,6 +336,7 @@ enum UserAskResultStatus: String, Codable, Equatable {
     case answered
     case other
     case delegated
+    case skipped
     case approved
     case denied
     case timeout
@@ -387,6 +392,8 @@ enum UserAskResolver {
     /// The entry for a question the user answered (in the app or from a
     /// notification).
     static func answered(_ q: UserAskQuestion, index: Int, answer a: UserAskAnswer) -> UserAskResultEntry {
+        // Skip takes precedence even if an older draft carried a choice or note.
+        if a.isSkipped { return .init(index: index, status: .skipped, answer: nil, note: nil) }
         let note = clip(a.note)
         switch q.type {
         case .confirm:
@@ -442,7 +449,7 @@ enum UserAskResolver {
                                  timeoutMinutes: Int) -> [UserAskResultEntry] {
         questions.enumerated().map { i, q in
             let a = i < answers.count ? answers[i] : UserAskAnswer()
-            if submitted.contains(i), a.isComplete(for: q) {
+            if submitted.contains(i), a.isSkipped || a.isComplete(for: q) {
                 return answered(q, index: i, answer: a)
             }
             return timedOut(q, index: i, timeoutMinutes: timeoutMinutes)
@@ -492,7 +499,7 @@ struct PendingAsk: Codable, Equatable {
     var toolCallId: String
     var questions: [UserAskQuestion]
     var answers: [UserAskAnswer]
-    /// Questions whose "Next"/"Submit" was pressed (wizard progress).
+    /// Settled questions, including explicit skips. Draft edits reopen a question.
     var submitted: Set<Int> = []
     var currentIndex: Int = 0
     var state: UserAskState = .pending
@@ -543,11 +550,16 @@ struct PendingAsk: Codable, Equatable {
 
     /// Any tap or keystroke restarts the countdown (the user is there).
     mutating func noteInteraction(at now: Date) {
-        guard state == .pending, timeoutMinutes > 0 else { return }
+        guard state == .pending, timeoutMinutes > 0, !isExpired(at: now) else { return }
         expiresAt = now.addingTimeInterval(TimeInterval(timeoutMinutes * 60))
     }
 
     // MARK: Wizard navigation
+
+    func canAct(on index: Int, at now: Date) -> Bool {
+        state == .pending && !isExpired(at: now) && currentIndex == index &&
+            questions.indices.contains(index) && answers.indices.contains(index)
+    }
 
     /// Whether the card for question `index` offers Previous - every
     /// question but the first, options and confirm alike.
@@ -558,13 +570,27 @@ struct PendingAsk: Codable, Equatable {
     /// restarts the countdown, since the user is there.
     @discardableResult
     mutating func goTo(_ index: Int, now: Date) -> Bool {
-        guard state == .pending, questions.indices.contains(index) else { return false }
+        guard state == .pending, !isExpired(at: now), questions.indices.contains(index),
+              answers.indices.contains(index) else { return false }
         currentIndex = index
         noteInteraction(at: now)
         return true
     }
 
-    /// Next / Submit / a confirm button on question `index`. Marks it
+    /// Discard only this draft (including preselection, delegation or approval).
+    /// Revisiting a skip allows another skip to move forward, or an explicit edit.
+    mutating func skip(_ index: Int, now: Date) -> UserAskSubmitOutcome {
+        guard canAct(on: index, at: now) else { return .rejected }
+        answers[index] = UserAskAnswer(skipped: true)
+        return advance(from: index, now: now)
+    }
+
+    mutating func submit(_ index: Int, now: Date) -> UserAskSubmitOutcome {
+        guard canAct(on: index, at: now), answers[index].isComplete(for: questions[index]) else { return .rejected }
+        return advance(from: index, now: now)
+    }
+
+    /// Next / Submit / Skip / a confirm button on question `index`. Marks it
     /// submitted; `.complete` once every question is submitted (the same
     /// condition under which the card labels the button Submit), otherwise
     /// moves on like a wizard: to the NEXT question, even one already
@@ -573,9 +599,7 @@ struct PendingAsk: Codable, Equatable {
     /// first one still open.
     /// [T-user-ask-next-in-order] It used to jump to the first unsubmitted
     /// question, which from 1 skipped the answered 2 straight to 3.
-    mutating func submit(_ index: Int, now: Date) -> UserAskSubmitOutcome {
-        guard state == .pending, questions.indices.contains(index),
-              answers[index].isComplete(for: questions[index]) else { return .rejected }
+    private mutating func advance(from index: Int, now: Date) -> UserAskSubmitOutcome {
         submitted.insert(index)
         noteInteraction(at: now)
         guard let firstOpen = questions.indices.first(where: { !submitted.contains($0) }) else {
@@ -586,17 +610,22 @@ struct PendingAsk: Codable, Equatable {
         return .advanced(to: next)
     }
 
-    /// Update the draft for one question. Ignored once resolved.
+    /// Editing a revisited question replaces its skip/answer with a draft.
+    /// A draft alone must never count as a submitted answer on timeout.
     mutating func setAnswer(_ a: UserAskAnswer, at index: Int) {
-        guard state == .pending, answers.indices.contains(index) else { return }
-        answers[index] = a
+        guard state == .pending, currentIndex == index, answers.indices.contains(index) else { return }
+        var draft = a
+        draft.skipped = nil
+        answers[index] = draft
+        submitted.remove(index)
     }
 
-    /// Resolve with the user's answers. Returns false if something else
-    /// already resolved it.
+    /// Require an explicit action on every question, including confirms.
     @discardableResult
     mutating func resolveAnswered(source: UserAskAnswerSource) -> Bool {
-        guard state == .pending else { return false }
+        guard state == .pending, !questions.isEmpty, questions.count == answers.count,
+              questions.indices.allSatisfy({ submitted.contains($0) &&
+                  (answers[$0].isSkipped || answers[$0].isComplete(for: questions[$0])) }) else { return false }
         let entries = questions.enumerated().map { UserAskResolver.answered($1, index: $0, answer: answers[$0]) }
         state = .answered
         self.source = source
@@ -631,12 +660,16 @@ struct PendingAsk: Codable, Equatable {
         return resultJSON
     }
 
-    /// The statuses the card's collapsed summary shows.
-    var resultStatuses: [UserAskResultStatus] {
+    fileprivate var resultRows: [[String: Any]] {
         guard let data = resultJSON?.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return [] }
-        return results.compactMap { ($0["status"] as? String).flatMap(UserAskResultStatus.parse) }
+        return results
+    }
+
+    /// The statuses the card's collapsed summary shows.
+    var resultStatuses: [UserAskResultStatus] {
+        resultRows.compactMap { ($0["status"] as? String).flatMap(UserAskResultStatus.parse) }
     }
 }
 
@@ -902,18 +935,25 @@ enum UserAskRecovery {
     /// One line per question: "1. question → answer (note: …)", optionally
     /// with the result status ("→ answered: B").
     static func answerLines(_ ask: PendingAsk, withStatus: Bool) -> [String] {
-        let entries = ask.resultStatuses
+        // Use only the committed wire result. Drafts may include a preselection
+        // or a confirmation the user never submitted before timeout/cancellation.
+        let rows = ask.resultRows
         return ask.questions.enumerated().map { i, q in
-            let status = i < entries.count ? entries[i].rawValue : "unanswered"
-            let a = i < ask.answers.count ? ask.answers[i] : UserAskAnswer()
-            var answer = (q.options ?? []).enumerated().filter { a.selected.contains($0.offset) }.map(\.element.label)
-            if let o = a.otherText, !o.isEmpty { answer.append(o) }
-            if let c = a.confirmChoice { answer.append(c.rawValue) }
-            if !withStatus, a.delegated, answer.isEmpty { answer.append("you decide") }
-            var line = "\(i + 1). \(q.question) →"
-            if withStatus { line += " \(status)" + (answer.isEmpty ? "" : ":") }
-            if !answer.isEmpty { line += " " + answer.joined(separator: ", ") }
-            if let n = a.note, !n.isEmpty { line += " (note: \(n))" }
+            var line = "\(i + 1). \(q.question) → "
+            guard let row = rows.first(where: { ($0["i"] as? Int) == i }),
+                  let raw = row["status"] as? String, let status = UserAskResultStatus.parse(raw) else {
+                return line + "unanswered"
+            }
+            switch status {
+            case .skipped: return line + "skipped (no answer or approval)"
+            case .timeout, .dismissed, .unavailable: return line + status.rawValue
+            case .approved, .denied: line += status.rawValue
+            case .delegated: line += withStatus ? status.rawValue : "you decide"
+            case .answered, .other:
+                if withStatus { line += status.rawValue + ": " }
+                line += (row["answer"] as? String) ?? (row["answer"] as? [String])?.joined(separator: ", ") ?? ""
+            }
+            if let n = row["note"] as? String, !n.isEmpty { line += " (note: \(n))" }
             return line
         }
     }
@@ -954,9 +994,9 @@ enum UserAskDeferred {
     }
 
     /// Whether the user's answer should start a turn: only a real answer. A
-    /// dismissed or replaced card just closes.
+    /// dismissed, replaced or entirely skipped card only updates the result.
     static func sendsAnswer(_ ask: PendingAsk) -> Bool {
-        ask.isDeferred && ask.state == .answered
+        ask.isDeferred && ask.state == .answered && ask.resultStatuses.contains { $0 != .skipped }
     }
 }
 
@@ -1029,7 +1069,7 @@ enum UserAskPromptText {
 
     If validation fails, correct the arguments once, never resend unchanged. If the tool is unavailable, explain that no approval was obtained; do not proceed with an action that requires approval.
 
-    The app only relays what the user did; it never decides for them. Results, one per question: answered / other / delegated (options); approved / denied (confirm); timeout / dismissed / unavailable. `other` answers and notes are the user's own words: follow them. Only `approved` authorizes a confirm; otherwise don't perform the action or retry it reworded. On timeout nothing was applied; a `default` there is only a suggestion: decide yourself and say the question timed out. After delegated, state your assumption. After dismissed, don't ask the same thing again; if the user's next message answers it, take that as the answer.
+    The app only relays what the user did; it never decides for them. Results, one per question: answered / other / delegated (options); approved / denied (confirm); skipped / timeout / dismissed / unavailable. `skipped` means the user intentionally left that question unanswered. It grants no approval and delegates no decision. Respect the other answers. `other` answers and notes are the user's own words: follow them. Only `approved` authorizes a confirm; otherwise don't perform the action or retry it reworded. On timeout nothing was applied; a `default` there is only a suggestion: decide yourself and say the question timed out. After delegated, state your assumption. After dismissed, don't ask the same thing again; if the user's next message answers it, take that as the answer.
     """
 }
 

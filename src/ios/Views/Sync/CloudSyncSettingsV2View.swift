@@ -15,6 +15,7 @@ struct CloudSyncSettingsV2View: View {
     @State private var showDeviceNameEditor: Bool = false
     @State private var categoriesEnabled: [UploadPolicy.Category: Bool] = [:]
     @State private var maxFileSizeMB: Int = 1
+    @State private var forgettingPeer: SyncDevice?
     @State private var remoteDevices: [SyncDevice] = []
     @State private var statusText: String = ""
     // [T-ios-migration-timer-sessionlist-uaf-crash] 5s refresh cadence is driven by
@@ -136,6 +137,11 @@ struct CloudSyncSettingsV2View: View {
                                     Spacer()
                                     Text(relativeDate(d.lastSeen)).font(.caption2).foregroundStyle(.secondary)
                                 }
+                                Text([d.platform, d.osVersion, d.appVersion.isEmpty ? "" : "Minis #\(d.appVersion)"]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundColor(.secondary)
+                                Button(AppLocalized("Forget device"), role: .destructive) { forgettingPeer = d }
+                                    .buttonStyle(.borderless)
                                 if !d.uploadTypes.isEmpty {
                                     Text(uploadTypesSummary(d.uploadTypes))
                                         .font(.caption)
@@ -162,6 +168,18 @@ struct CloudSyncSettingsV2View: View {
         // there is no graph-bound Combine sink to be released mid-transaction (the crash
         // that pattern caused — see refreshIntervalSeconds). SwiftUI cancels this Task
         // on teardown.
+        .alert(item: $forgettingPeer) { peer in
+            Alert(title: Text(AppLocalized("Forget device")),
+                  message: Text(AppLocalized("Only removes this device from the local list. It may reappear when it syncs again.")),
+                  primaryButton: .destructive(Text(AppLocalized("Remove"))) {
+                      let localID = DeviceIdentity.deviceId
+                      guard peer.id != localID else { return }
+                      Task {
+                          await ChatStore.shared.forgetSyncPeer(peer.id, keeping: localID)
+                          await refresh()
+                      }
+                  }, secondaryButton: .cancel())
+        }
         .task { await refreshLoop() }
         .minisTextPrompt(AppLocalized("Device Name"), isPresented: $showDeviceNameEditor,
                          text: $deviceNameDraft, placeholder: AppLocalized("Device name"),

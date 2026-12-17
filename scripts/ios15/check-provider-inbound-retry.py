@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Static source gates for inbound retry; not Swift/XCTest execution."""
+from pathlib import Path
+R=Path(__file__).resolve().parents[2]
+J=(R/'src/ios/Providers/ProviderInboundRetryJournal.swift').read_text()
+B=(R/'src/ios/Providers/ProviderAdapterBindingStorage.swift').read_text()
+D=(R/'src/ios/Providers/ProviderConfigDB.swift').read_text()
+C=(R/'src/ios/Agent/Sync/V2/SyncCore.swift').read_text()
+H=(R/'src/ios/Agent/Sync/V2/SyncCoreHydrators.swift').read_text()
+A=(R/'src/ios/Agent/Sync/V2/ChatStoreSyncHydrators.swift').read_text()
+P=(R/'src/ios/Agent/Sync/V2/PortableRecord.swift').read_text()
+T=(R/'src/ios/Agent/Sync/V2/ICloudSharedZoneTransport.swift').read_text()
+checks=[]
+def check(name, ok):
+    checks.append((name, bool(ok)))
+check('journal commits before apply', J.index('journal.receive(instanceID: instanceID') < J.index('return await self.apply(entry, using: applier)'))
+check('new intent replaces same-ID queued intent', 'entries.filter { $0.instanceID != instanceID }' in J)
+check('unknown/corrupt journal is preserved', 'Corruption/unknown schema is preserved; never reset to an empty queue.' in J and 'return false' in J[J.index('private func reloadJournalIfNeeded'):])
+check('failed journal writes do not advance memory', 'try bytes.write(to: url, options: .atomic)' in J and 'entries = next' in J)
+check('retry remains disabled until sync starts', 'private var executionEnabled = false' in J and 'guard executionEnabled else { return }' in J)
+check('retry timer requires active lifecycle', 'guard executionEnabled, retryTask == nil' in J)
+check('stop/start toggle retry lifecycle', 'setExecutionEnabled(false)' in C and 'setExecutionEnabled(true)' in C)
+check('inactive retry cannot complete journal entry', 'guard await applier(entry), executionEnabled else { return .deferred }' in J)
+check('journal applier rechecks provider scope', 'guard UploadPolicy.allowsRecordType("ProviderInstanceV3") else { return false }' in A)
+check('SQLite actor rechecks provider scope before apply/delete', D.count('UploadPolicy.allowsRecordType("ProviderInstanceV3")') >= 2)
+check('delete pins fingerprint and compare-and-delete', 'pinDeletion(entry, revision: revision)' in A and 'expectedFingerprint: revision' in A)
+check('ignored parent DELETE is not treated as success', 'sqlite3_changes(db) == 1' in B and 'SELECT 1 FROM provider_instances WHERE id = ?1' in B)
+check('orphan bindings are postcondition-checked', 'SELECT 1 FROM provider_adapter_bindings WHERE instance_id = ?1' in B)
+check('inbound durable failures reject cursor callback', 'case .retryRequired:' in C and 'batch.onRejected?()' in C)
+check('stateUpdate is queued behind durable fence', 'self.queueStatePersistence(stateUpdate.stateSerialization)' in T and 'self?.persistState(stateUpdate.stateSerialization)' not in T)
+check('CK event state tied to engine identity', 'activeEngineIdentity == eventEngineIdentity' in T and 'activeEngineIdentity == engineIdentity' in T)
+check('CK reject rebuilds from persisted checkpoint', 'rejectEngineInboundApplication(engineIdentity:' in T and 'recreating CKSyncEngine from last safe checkpoint' in T)
+check('state bytes land before memory checkpoint changes', T.index('try data.write(to: stateURL, options: .atomic)') < T.index('self.stateSerialization = state'))
+check('poll chunks report rejection before cursor commit', 'onRejected: {' in T and 'if !earlierChunkRejected { commitFetchedState() }' in T)
+check('rejected history type is unanchored and count-bounded', 'configTypeAnchorRequiredCountKey(type)' in T and 'fetchedThisRun >= requiredCount' in T)
+check('empty poll without observer cannot commit', 'checkpoint withheld — SyncCore observer is unavailable' in T)
+fail=[name for name,ok in checks if not ok]
+for name,ok in checks: print(('PASS' if ok else 'FAIL')+': '+name)
+print(f'RESULT: {len(checks)-len(fail)}/{len(checks)} source gates passed; static checks only, no Swift type-check or runtime execution.')
+raise SystemExit(bool(fail))

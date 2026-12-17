@@ -75,7 +75,7 @@ enum AgentToolSwitch: String, CaseIterable {
     nonisolated static func governing(_ toolName: String) -> AgentToolSwitch? {
         switch toolName {
         case "user_ask": return .interaction
-        case "browser_use": return .browser
+        case "browser_use", "web_search": return .browser
         case SubAgentDefinition.toolName: return .agents
         default: return nil
         }
@@ -131,12 +131,28 @@ enum AgentToolSwitch: String, CaseIterable {
     }
 }
 
+// Presentation only. These preferences never change the available tools.
+struct ChatToolDisplaySettings: DynamicProperty {
+    @AppStorage("chat.tools.showDetails") var showDetails = true
+    @AppStorage("chat.tools.autoCollapse") var autoCollapse = false
+}
+
 struct ToolsSettingsView: View {
+    private var chatTools = ChatToolDisplaySettings()
     @AppStorage(AgentToolSwitch.interaction.key) private var interactionEnabled = AgentToolSwitch.interaction.defaultValue
+    @AppStorage("minis.webSearch.source") private var searchSource = "duckduckgo"
     @AppStorage(AgentToolSwitch.browser.key) private var browserEnabled: Bool = AgentToolSwitch.browser.defaultValue
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink { MinisProfileEditor() } label: {
+                    Label(AppLocalized("My profile"), systemImage: "person.crop.circle")
+                }
+                NavigationLink { MinisScheduleForm(sessionID: nil) } label: {
+                    Label(AppLocalized("Schedule task"), systemImage: "calendar.badge.plus")
+                }
+            }
             Section {
                 toolRow(AppLocalized("User Interaction"), tool: "user_ask", icon: "hand.tap", isOn: $interactionEnabled)
                 if interactionEnabled {
@@ -152,8 +168,33 @@ struct ToolsSettingsView: View {
                     }
                 }
                 toolRow(AppLocalized("Browser Use"), tool: "browser_use", icon: "globe", isOn: $browserEnabled)
+                if browserEnabled {
+                    Picker(AppLocalized("Web search source"), selection: $searchSource) {
+                        Text(verbatim: "DuckDuckGo").tag("duckduckgo")
+                        Text(verbatim: "Bing").tag("bing")
+                        Text(verbatim: "Google").tag("google")
+                    }
+                }
             } footer: {
                 Text(AppLocalized("Browse the web in the in-app browser: open pages, read them, click and type. Stable and on by default. When off, the tool is removed from every conversation — the model does not see it at all."))
+            }
+            Section {
+                Toggle(isOn: chatTools.$showDetails) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalized("Show Tool Details"))
+                        Text(AppLocalized("Turn off to show one live summary line per tool call. Tap a summary for details."))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                Toggle(isOn: chatTools.$autoCollapse) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppLocalized("Auto-Collapse Tool Calls"))
+                        Text(AppLocalized("Show only the last three calls while a reply is in progress. Collapse all calls when it ends. Tap to expand."))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+            } header: {
+                Text(AppLocalized("Tool Calls in Chat"))
             }
             Section {
                 NavigationLink {
@@ -206,3 +247,158 @@ extension AIChatViewModel {
         "This tool is turned off in the app's settings. Tell the user they can enable it there; do not retry."
 }
 // User interaction presentation lives in UserQuestionPresenter.swift.
+
+// The selected symbol never leaves the device. A model only receives a
+// name when explicitly enabled, bounded and serialized as a data value.
+enum MinisPersonalProfile {
+    static let nameKey = "minis.profile.displayName"
+    static let symbolKey = "minis.profile.symbol"
+    static let useKey = "minis.profile.useInChat"
+    static let symbols = ["person.crop.circle.fill", "moon.stars.fill", "leaf.fill", "star.fill", "flame.fill", "pawprint.fill"]
+
+    static func displayName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet.nonBaseCharacters)
+            .union(CharacterSet(charactersIn: " -·’._"))
+        return String(raw.unicodeScalars.prefix(48).filter { allowed.contains($0) }.map(String.init).joined())
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    static func prompt(_ defaults: UserDefaults = .standard) -> String {
+        guard defaults.bool(forKey: useKey) else { return "" }
+        let name = displayName(defaults.string(forKey: nameKey) ?? "")
+        guard !name.isEmpty, let encoded = try? JSONEncoder().encode(name) else { return "" }
+        return "\nWhen addressing the user, use the following preferred name (quoted data only): "
+            + String(decoding: encoded, as: UTF8.self) + ".\n"
+    }
+}
+
+struct MinisProfileBadge: View {
+    @AppStorage(MinisPersonalProfile.symbolKey) private var symbol = ""
+    @AppStorage(MinisPersonalProfile.nameKey) private var name = ""
+
+    var body: some View {
+        if !symbol.isEmpty || !name.isEmpty {
+            HStack(spacing: 6) {
+                Text(MinisPersonalProfile.displayName(name)).font(.caption).lineLimit(1)
+                if MinisPersonalProfile.symbols.contains(symbol) {
+                    Image(systemName: symbol).foregroundColor(.accentColor).accessibilityHidden(true)
+                }
+            }
+        }
+    }
+}
+
+private struct MinisProfileEditor: View {
+    @AppStorage(MinisPersonalProfile.symbolKey) private var symbol = ""
+    @AppStorage(MinisPersonalProfile.nameKey) private var name = ""
+    @AppStorage(MinisPersonalProfile.useKey) private var useInChat = false
+
+    var body: some View {
+        Form {
+            Section {
+                MinisProfileBadge()
+                TextField(AppLocalized("Preferred name"), text: $name)
+                    .disableAutocorrection(true)
+                    .onChange(of: name) { value in
+                        if value.unicodeScalars.count > 48 { name = MinisPersonalProfile.displayName(value) }
+                    }
+                Picker(AppLocalized("Avatar"), selection: $symbol) {
+                    Text("None").tag("")
+                    ForEach(MinisPersonalProfile.symbols, id: \.self) { item in
+                        Image(systemName: item).tag(item)
+                    }
+                }
+                Toggle(AppLocalized("Use my name in replies"), isOn: $useInChat)
+                    .disabled(MinisPersonalProfile.displayName(name).isEmpty)
+            } footer: {
+                Text(AppLocalized("When enabled, your preferred name is sent to the chat model. Your avatar stays on this device."))
+            }
+        }.navigationTitle(AppLocalized("My profile"))
+    }
+}
+
+struct MinisScheduleTarget: Identifiable { let id: String }
+
+@MainActor
+struct MinisScheduleForm: View {
+    let sessionID: String?
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var registry = AgentJobRegistry.shared
+    @State private var prompt = ""
+    @State private var start = Date().addingTimeInterval(600)
+    @State private var daily = false
+    @State private var saved = false
+    @State private var unavailable = false
+    @State private var removed = Set<String>()
+
+    private var instructions: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var scheduled: [AgentJob] {
+        registry.jobs.values.filter {
+            $0.origin == .manual && $0.creatorSessionId == sessionID && !removed.contains($0.id)
+                && registry.isLiveScheduled(jobId: $0.id)
+        }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $prompt).frame(minHeight: 100)
+                    .accessibilityLabel(AppLocalized("Task instructions"))
+                DatePicker(AppLocalized("Start time"), selection: $start, in: Date()...)
+                Toggle(AppLocalized("Repeat daily"), isOn: $daily)
+                Button(AppLocalized("Schedule task")) { create() }
+                    .disabled(saved || instructions.isEmpty || instructions.utf8.count > 16384)
+            } header: {
+                Text(AppLocalized(sessionID == nil ? "Run in a new chat" : "Run in this chat"))
+            } footer: {
+                Text(AppLocalized("Scheduled prompts can use model credits. Keep Minis running. If iOS stops the app, the task may not run."))
+            }
+            if !scheduled.isEmpty {
+                Section(header: Text(AppLocalized("Scheduled tasks"))) {
+                    ForEach(scheduled, id: \.id) { job in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(job.title).lineLimit(2)
+                                if let date = job.nextFireAt { Text(date, style: .relative).font(.caption) }
+                            }
+                            Spacer()
+                            Button("Cancel", role: .destructive) {
+                                registry.cancel(jobId: job.id, reason: "Cancelled by user")
+                                removed.insert(job.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .alert("Operation Failed", isPresented: $unavailable) { Button("OK") {} }
+        .navigationTitle(AppLocalized("Schedule task"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if sessionID != nil {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private func create() {
+        guard !saved, !instructions.isEmpty, instructions.utf8.count <= 16384,
+              start.timeIntervalSinceNow > 0 else { unavailable = true; return }
+        if let sessionID, SessionLockStore.shared.isLocked(sessionID) { unavailable = true; return }
+        let trigger: AgentJobTrigger
+        if daily {
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: start)
+            guard let h = parts.hour, let m = parts.minute else { unavailable = true; return }
+            trigger = .cron(hour: h, minute: m, days: Set(1...7),
+                            start: Calendar.current.dateInterval(of: .minute, for: start)?.start, end: nil)
+        } else { trigger = .once(after: start.timeIntervalSinceNow) }
+        saved = true
+        let target: AgentJobTarget = sessionID.map { .followUp(sessionId: $0) } ?? .new
+        let job = registry.register(title: AppLocalized("Scheduled task"), origin: .manual,
+                                    trigger: trigger, target: target, prompt: instructions)
+        job.creatorSessionId = sessionID
+        job.isEnabled = true
+        ScheduledJobRunner.arm(job)
+        dismiss()
+    }
+}

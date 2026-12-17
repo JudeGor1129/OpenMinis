@@ -1200,6 +1200,26 @@ extension CollectionViewMessageListV3 {
         private weak var vm: AIChatViewModel?
         private var dataSource: UICollectionViewDiffableDataSource<Section, MessageListItem>!
         private var subscriptions = Set<AnyCancellable>()
+        private var pausedReplyID: UUID?
+        private func stopForLongReply(_ cv: UICollectionView, height: CGFloat) -> Bool {
+            guard let vm, vm.isProcessing, !vm.isLoadingSession, !isAnimatingScrollToBottom,
+                  !cv.isDragging, !cv.isDecelerating, cv.bounds.height > 0,
+                  let reply = vm.messages.last, reply.role == .assistant,
+                  pausedReplyID != reply.id,
+                  let path = dataSource?.indexPath(for: .assistantHeader(reply.id)),
+                  let start = cv.collectionViewLayout.layoutAttributesForItem(at: path)?.frame.minY else { return false }
+            let anchor = start - cv.adjustedContentInset.top
+            let bottom = height - cv.bounds.height + cv.adjustedContentInset.bottom
+            guard anchor >= -cv.adjustedContentInset.top, bottom >= anchor else { return false }
+            pausedReplyID = reply.id
+            scrollMode = .userBrowsing
+            cv.contentOffset.y = anchor
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scrollMode == .userBrowsing, self.pausedReplyID == reply.id else { return }
+                self.vm?.isNearBottom = false
+            }
+            return true
+        }
         private var contentSizeObservation: NSKeyValueObservation?
 
         // MARK: - Setup
@@ -1298,6 +1318,10 @@ extension CollectionViewMessageListV3 {
                 }
 
                 if delta > 0 && self.scrollMode == .autoScrolling {
+                    if self.stopForLongReply(cv, height: newH) {
+                        self.vm?.contentSizeDeltaSignal.send(delta)
+                        return
+                    }
                     // Pin to bottom — but if an animated scroll is in flight, directly
                     // mutating contentOffset corrupts UIKit's animation interpolation.
                     // Defer to a coalesced scroll that fires after the animation ends.

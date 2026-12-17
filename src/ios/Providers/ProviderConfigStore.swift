@@ -201,6 +201,11 @@ final class ProviderConfigStore: ObservableObject {
     /// against the current `config` for per-record v3 markDirty emission.
     /// `nil` until the first save() runs after init.
     private var lastSavedSnapshot: ProviderConfig?
+    private let snapshotPersistence = ProviderSnapshotPersistence()
+    private var pendingAdapter: ProviderInstance?
+    /// Optimistic UI changes are NOT proof of a successful on-disk save.
+    @Published private(set) var persistenceFailed = false
+    @Published private(set) var downgradeMirrorFailed = false
 
     /// [T-provider-entry-composite-key] legacyUuid → compositeKey map.
     /// Populated by migration (every old entry's uuid → its composite key) and
@@ -269,6 +274,7 @@ final class ProviderConfigStore: ObservableObject {
     /// verbatim from init's completion closure so degraded-load recovery can
     /// re-run the same adoption after protected data becomes available.
     private func adoptDB(_ db: ProviderConfigDB?) async {
+        await snapshotPersistence.drain()
                 self.db = db
                 guard let db else { return }
                 // [T-thinking-rules-phase2] Prime the synchronous thinking-rule cache the
@@ -315,7 +321,7 @@ final class ProviderConfigStore: ObservableObject {
                 // deleted + tombstoned so they don't resurrect.
                 let (deduped, prunedAtLoad) = Self.dedupeEntriesByModel(fresh)
                 self.config = deduped
-                self.lastSavedSnapshot = deduped
+                self.lastSavedSnapshot = fresh
                 // [T-provider-entry-composite-key] Build the legacyUuid map from
                 // the local entries (each entry's random uuid → its composite
                 // key), then normalize any group/binding/agent-loop reference
@@ -335,7 +341,6 @@ final class ProviderConfigStore: ObservableObject {
                     self.legacyUuidToCompositeKey[u] = ck
                 }
                 if self.normalizeReferences() {
-                    self.lastSavedSnapshot = self.config
                     self.save()
                     let danglingAfter = self.config.modelGroups.reduce(0) { acc, g in
                         acc + g.memberEntryIds.filter { ref in !self.config.modelEntries.contains { $0.id == ref || $0.uuid == ref } }.count
@@ -348,15 +353,7 @@ final class ProviderConfigStore: ObservableObject {
                 self.ensureVoiceTemplateModels()
                 self.objectWillChange.send()
                 if !prunedAtLoad.isEmpty {
-                    let snapshot = deduped
-                    let toDelete = prunedAtLoad
-                    Task.detached {
-                        await db.bulkReplace(from: snapshot)
-                        for eid in toDelete { await db.deleteEntryRow(id: eid) }
-                    }
-                    for eid in prunedAtLoad {
-                        Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: eid, operation: "delete") }
-                    }
+                    self.enqueuePersistence(snapshot: self.config, emitsDirty: false, prunedEntryIds: prunedAtLoad)
                 }
     }
 
@@ -625,30 +622,7 @@ final class ProviderConfigStore: ObservableObject {
         // resolveCurrentEntry re-resolves. [T-new-session-hang-credential-cache]
         configRevision &+= 1
 
-        // 1. Downgrade-safety mirror: keep provider-config.json fully
-        //    current so a user reverting to a v2 build sees a complete
-        //    snapshot. v2 builds ignore unknown SQLite files; the JSON
-        //    remains the cross-version source.
-        do {
-            let data = try JSONEncoder().encode(config)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            logger.error("Failed to save provider config: \(error)")
-        }
-
-        // 2. v3 SQLite mirror — bulk-replace the whole DB from the
-        //    current ProviderConfig. At single-instance-per-row sizes
-        //    (< 1MB total) full-replace per mutate is < 1ms inside a
-        //    single transaction; not a hot path.
-        let snapshot = config
-        let prior = lastSavedSnapshot
-        lastSavedSnapshot = snapshot
-        if let db {
-            Task.detached {
-                await db.bulkReplace(from: snapshot)
-                await Self.emitV3MarkDirty(prior: prior, current: snapshot)
-            }
-        }
+        enqueuePersistence(snapshot: config, emitsDirty: true)
 
         // [T-icloud-drop-wholefile-producers] The legacy whole-file
         // ProviderConfigV2 record is no longer emitted here. Every v3 device
@@ -657,6 +631,92 @@ final class ProviderConfigStore: ObservableObject {
         // the record behind "You can't save the same record twice" (CKError
         // 12) whenever two saves raced. The inbound merger stays so a
         // not-yet-upgraded peer's snapshot can still be read.
+    }
+
+    /// A single queue orders local saves, inbound snapshots and load repairs.
+    /// DB failure cannot advance JSON, the diff baseline, or cloud deletes.
+    /// JSON-only mode uses the atomic file write itself as its commit gate.
+    private func enqueuePersistence(
+        snapshot: ProviderConfig,
+        emitsDirty: Bool,
+        preserveLocalOnlyStateIfEmpty: Bool = false,
+        prunedEntryIds: [String] = [],
+        newAdapter: (id: String, binding: ProviderAdapterBinding)? = nil,
+        completion: ((Bool) -> Void)? = nil
+    ) {
+        // Before DB adoption, retain the synchronous JSON-only contract. This
+        // also ensures initial migration sees built-in templates just saved.
+        guard let database = db else {
+            do {
+                try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
+                lastSavedSnapshot = snapshot
+                persistenceFailed = false
+                downgradeMirrorFailed = false
+            } catch {
+                persistenceFailed = true
+                logger.error("[v3] JSON-only save failed; baseline preserved")
+            }
+            return
+        }
+        let diskURL = fileURL
+        let pendingAtEnqueue = pendingAdapter
+        var committedSnapshot = snapshot
+        snapshotPersistence.enqueue(commit: { [weak self] in
+            // Another edit may have queued while the add was committing. Its
+            // old snapshot must neither delete a successful add nor revive a failed one.
+            var staged = snapshot
+            if newAdapter == nil, let pending = pendingAtEnqueue,
+               let added = self?.instance(for: pending.id),
+               !staged.instances.contains(where: { $0.id == pending.id }) {
+                staged.instances.append(added)
+            }
+            let snapshot = staged
+            committedSnapshot = snapshot
+            guard let bytes = await Task.detached(priority: .utility, operation: {
+                try? JSONEncoder().encode(snapshot)
+            }).value else {
+                logger.error("[v3] snapshot encoding failed; no DB or mirror change")
+                return false
+            }
+            guard await database.bulkReplace(from: snapshot, preserveLocalOnlyStateIfEmpty: preserveLocalOnlyStateIfEmpty,
+                                             newAdapter: newAdapter) else {
+                return false
+            }
+            let mirrored = await Task.detached(priority: .utility) {
+                do { try bytes.write(to: diskURL, options: .atomic); return true }
+                catch { return false }
+            }.value
+            self?.downgradeMirrorFailed = !mirrored
+            if !mirrored {
+                logger.error("[v3] downgrade mirror write failed; committed SQLite remains authoritative")
+            }
+            return true
+        }, afterCommit: { [weak self] in
+            guard let self else { return }
+            let snapshot = committedSnapshot
+            if let addition = newAdapter, let pending = self.pendingAdapter, pending.id == addition.id {
+                self.pendingAdapter = nil
+                self.config.instances.append(pending)
+                self.configRevision &+= 1
+            }
+            let prior = self.lastSavedSnapshot
+            self.lastSavedSnapshot = snapshot
+            self.persistenceFailed = false
+            completion?(true)
+            if emitsDirty {
+                await Self.emitV3MarkDirty(prior: prior, current: snapshot)
+            }
+            // Pruning is part of the committed snapshot; never issue a cloud
+            // deletion merely because the optimistic in-memory fold happened.
+            for eid in prunedEntryIds {
+                await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: eid, operation: "delete")
+            }
+        }, onFailure: { [weak self] in
+            self?.persistenceFailed = true
+            if newAdapter != nil { self?.pendingAdapter = nil }
+            completion?(false)
+            logger.error("[v3] provider save failed; mirror/baseline/dirty emission not advanced")
+        })
     }
 
     /// Diff `prior` vs `current` and emit per-record V3 markDirty calls
@@ -780,6 +840,9 @@ final class ProviderConfigStore: ObservableObject {
     /// deletions. The JSON branch remains for pre-migration / kill-switched
     /// devices.
     func reloadFromDisk() async {
+        let revision = configRevision
+        await snapshotPersistence.drain()
+        guard configRevision == revision else { return }
         // [T-icloud-fresh-restore-provider-groups] Mirror the init gate: the V3
         // DB is authoritative when V3 is on AND (migration ran OR the DB is
         // non-empty). On a fresh iCloud-restore device the migrationCompleted
@@ -798,6 +861,7 @@ final class ProviderConfigStore: ObservableObject {
         if let db, dbAuthoritative {
             let priorMembers = config.modelGroups.reduce(0) { $0 + $1.memberEntryIds.count }
             let fresh = await db.dumpProviderConfig()
+            guard configRevision == revision else { return }
             let freshMembers = fresh.modelGroups.reduce(0) { $0 + $1.memberEntryIds.count }
             config = fresh
             lastSavedSnapshot = fresh
@@ -829,7 +893,38 @@ final class ProviderConfigStore: ObservableObject {
 
     var instances: [ProviderInstance] { config.instances }
 
+    /// Do not publish the new UUID or fetch a catalog until its profile is durable.
+    /// Keychain is outside SQLite. Compensate a failed commit for this fresh UUID only.
+    func addAdapter(label: String, binding: ProviderAdapterBinding, apiKey: String) async throws {
+        guard loadDegradation == .none, db != nil, pendingAdapter == nil else {
+            throw ProviderAdapterRuntimeError.invalidConfiguration
+        }
+        _ = try ProviderAdapterRuntime(compiled: binding.resolve())
+        try ProviderAdapterRuntime.validateCredential(apiKey)
+        let instance = ProviderInstance(label: label, providerType: .customAdapter, credentialType: .apiKey,
+                                        appendV1Suffix: false)
+        guard ProviderKeychainHelper.storeNewAdapterKey(apiKey, instanceId: instance.id) else {
+            throw ProviderAdapterRuntimeError.credentialSaveFailed
+        }
+        var staged = config
+        staged.instances.append(instance)
+        pendingAdapter = instance
+        let saved: Bool = await withCheckedContinuation { continuation in
+            enqueuePersistence(snapshot: staged, emitsDirty: true, newAdapter: (instance.id, binding)) { succeeded in
+                if !succeeded { ProviderKeychainHelper.deleteAdapterKey(instanceId: instance.id) }
+                continuation.resume(returning: succeeded)
+            }
+        }
+        guard saved else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+    }
+
+    func adapterSettingsChanged() {
+        configRevision &+= 1
+        objectWillChange.send()
+    }
+
     func addInstance(_ instance: ProviderInstance) {
+        guard instance.providerType != .customAdapter else { return }
         config.instances.append(instance)
         if instance.credentialType == .oauth {
             // OAuth instances: pre-populate with static built-in list, enriched with models.dev data.
@@ -1030,6 +1125,9 @@ final class ProviderConfigStore: ObservableObject {
     }
 
     func removeInstance(_ instanceId: String) {
+        if instance(for: instanceId)?.providerType == .customAdapter {
+            ProviderKeychainHelper.deleteAdapterKey(instanceId: instanceId)
+        }
         if let type = instance(for: instanceId)?.providerType,
            type == .workBuddy || type == .workBuddyGlobal {
             if type == .workBuddy {
@@ -1123,7 +1221,7 @@ final class ProviderConfigStore: ObservableObject {
 
     /// Export an instance as shareable JSON (includes API key if present).
     func exportInstanceJSON(_ instanceId: String) -> String? {
-        guard let instance = instance(for: instanceId) else { return nil }
+        guard let instance = instance(for: instanceId), instance.providerType != .customAdapter else { return nil }
         let entries = entries(for: instanceId)
         var dict: [String: Any] = [
             "providerType": instance.providerType.rawValue,
@@ -1268,7 +1366,7 @@ final class ProviderConfigStore: ObservableObject {
         guard let data = json.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let providerTypeRaw = dict["providerType"] as? String,
-              let providerType = ProviderType(rawValue: providerTypeRaw),
+              let providerType = ProviderType(rawValue: providerTypeRaw), providerType != .customAdapter,
               let label = dict["label"] as? String else {
             return nil
         }
@@ -2311,64 +2409,18 @@ final class ProviderConfigStore: ObservableObject {
         }
 
         config = deduped
+        configRevision &+= 1
         // [T-icloud-fresh-restore-provider-groups] Summary of what this device
         // holds after an inbound merge — the single most useful triage line for
         // "fresh restore is missing providers/groups": shows instance / entry /
         // group counts plus total group members actually present.
         let groupMembers = deduped.modelGroups.reduce(0) { $0 + $1.memberEntryIds.count }
         logger.info("[v3sync] applyMergedConfigFromSync: instances=\(deduped.instances.count) entries=\(deduped.modelEntries.count) groups=\(deduped.modelGroups.count) groupMembers=\(groupMembers) prunedDup=\(prunedEntryIds.count)")
-        // [T-icloud-provider-sync-apply-offmain] Persist to disk WITHOUT going
-        // through `save()` (which would markDirty) — and do the encode + atomic
-        // write OFF the main thread. Encoding the full provider config (hundreds
-        // of model entries) + a synchronous file write was a measurable chunk of
-        // the per-apply main-thread cost behind the scroll stalls. The in-memory
-        // `config` (@Published) is already assigned above, so the disk mirror is
-        // a fire-and-forget snapshot write with no ordering dependency; a later
-        // apply simply overwrites it atomically. The SQLite mirror below is
-        // likewise already off-main.
-        let snapshotForDisk = config
-        let diskURL = fileURL
-        Task.detached(priority: .utility) {
-            do {
-                let data = try JSONEncoder().encode(snapshotForDisk)
-                try data.write(to: diskURL, options: .atomic)
-            } catch {
-                AppLogger(category: "ProviderConfigStore").error("Failed to persist merged provider config: \(error)")
-            }
-        }
-        // Mirror the merged config into SQLite too — but suppress v3
-        // markDirty emission since this update originated INBOUND from
-        // sync (re-emitting it would round-trip the same payload back
-        // to cloud, exactly the v2 ping-pong we're trying to escape).
-        // The lastSavedSnapshot is also updated so the next mutate's
-        // diff is correctly anchored against the freshly-merged state.
-        lastSavedSnapshot = config
-        if let db {
-            let snapshot = config
-            let toDelete = prunedEntryIds
-            Task.detached {
-                // [T-icloud-agentloop-wipe] INBOUND path — turn on the
-                // local-only preserve guard. agentLoopModelEntryIds is
-                // per-device state that a peer's config knows nothing about, so
-                // an inbound snapshot legitimately carries `[]` for it; without
-                // this the replace below would erase the user's agent-loop
-                // selection on every merge (OpenMinis#98 defect 2). The
-                // user-initiated save() path deliberately does NOT set this —
-                // there, an empty list really does mean "clear it".
-                await db.bulkReplace(from: snapshot, preserveLocalOnlyStateIfEmpty: true)
-                // Physically remove the pruned duplicate entry rows so they
-                // don't reappear from the DB, and tombstone them so the
-                // deletion propagates instead of resurrecting from a peer.
-                for eid in toDelete { await db.deleteEntryRow(id: eid) }
-            }
-        }
-        if !prunedEntryIds.isEmpty {
-            logger.info("[ModelList] applyMergedConfigFromSync: collapsed \(prunedEntryIds.count) cross-device duplicate entry/entries; rewrote group refs to representatives")
-            // Tombstone the pruned uuids so the fold propagates to peers.
-            for eid in prunedEntryIds {
-                Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: eid, operation: "delete") }
-            }
-        }
+        // Inbound and local snapshots share one ordered commit chain. A
+        // failed replace cannot update the mirror/diff anchor or prune peers.
+        enqueuePersistence(snapshot: config, emitsDirty: false,
+                           preserveLocalOnlyStateIfEmpty: true,
+                           prunedEntryIds: prunedEntryIds)
 
         // Fire-and-forget model refreshes for instances left empty.
         // refreshModels handles errors internally and writes back via
@@ -2376,7 +2428,7 @@ final class ProviderConfigStore: ObservableObject {
         // (idempotent if the picker is genuinely empty).
         if !instancesNeedingRefresh.isEmpty {
             logger.info("[ModelList] applyMergedConfigFromSync: \(instancesNeedingRefresh.count) instance(s) have empty model lists, scheduling refresh")
-            for inst in instancesNeedingRefresh {
+            for inst in instancesNeedingRefresh where inst.providerType != .customAdapter {
                 Task { await refreshModels(for: inst) }
             }
         }
@@ -3048,6 +3100,14 @@ final class ProviderConfigStore: ObservableObject {
             // refresh right after sign-in works without any extra priming.
             let token = try await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
             return try await CopilotModelsAPI.fetchModels(sessionToken: token)
+        case (.customAdapter, _):
+            let runtime = try await LLMProviderFactory.adapterRuntime(for: instance)
+            guard runtime.compiled.modelsURL != nil else { throw ProviderAdapterRuntimeError.modelsEndpointNotConfigured }
+            guard let key = ProviderKeychainHelper.adapterKey(instanceId: instance.id) else { throw ProviderAdapterRuntimeError.missingCredential }
+            let models = try await OpenAIModelsAPI.fetchAdapterModels(runtime: runtime, credential: key)
+            let current = try await LLMProviderFactory.adapterRuntime(for: instance)
+            guard current.compiled == runtime.compiled else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+            return models
         case (.unsupported, _):
             // Synced from a newer build — can't fetch; keep whatever's stored.
             return []
@@ -3148,6 +3208,10 @@ final class ProviderConfigStore: ObservableObject {
     /// Fetch models from the provider API, falling back to models.dev when the API
     /// returns an empty list or fails (e.g. custom base URL without /v1/models support).
     static func fetchModelsWithFallback(_ instance: ProviderInstance, forceRefresh: Bool = false) async throws -> ModelFetchResult {
+        if instance.providerType == .customAdapter {
+            let models = try await fetchModelsForInstance(instance, forceRefresh: forceRefresh)
+            return ModelFetchResult(models: models, source: "api", warnings: [])
+        }
         if instance.providerType == .workBuddyGlobal {
             let models = try await WorkBuddyModelsAPI.fetchGlobalModels(instanceId: instance.id)
             return ModelFetchResult(models: models, source: "api", warnings: [])
@@ -3243,7 +3307,7 @@ final class ProviderConfigStore: ObservableObject {
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .openRouter: return "https://openrouter.ai/api"
         case .antigravity: return nil // No public base URL
-        case .unsupported: return nil // synced from newer build
+        case .customAdapter, .unsupported: return nil // No implicit fallback address.
         }
     }
 
@@ -3371,6 +3435,45 @@ enum ProviderKeychainHelper {
     /// won and was applied locally.
     static func stampAPIKeySavedAt(_ date: Date, instanceId: String) {
         UserDefaults.standard.set(date, forKey: apiKeySavedAtUDKey(instanceId: instanceId))
+    }
+
+    // Local adapters use a separate device-only slot. Generic export, backup,
+    // and credential sync only know the normal api-key account.
+    private static func adapterQuery(_ id: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.openminis.app.provider.\(id)",
+         kSecAttrAccount as String: "local-adapter-v1",
+         kSecAttrSynchronizable as String: false]
+    }
+
+    static func storeNewAdapterKey(_ key: String, instanceId: String, replace: Bool = false) -> Bool {
+        let query = adapterQuery(instanceId)
+        let value = [kSecValueData as String: Data(key.utf8)]
+        var status = replace ? SecItemUpdate(query as CFDictionary, value as CFDictionary) : errSecItemNotFound
+        if status == errSecItemNotFound {
+            var add = query
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecValueData as String] = Data(key.utf8)
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { return false }
+        notifyAuthChanged(instanceId: instanceId)
+        return true
+    }
+
+    static func adapterKey(instanceId: String) -> String? {
+        var query = adapterQuery(instanceId)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func deleteAdapterKey(instanceId: String) {
+        SecItemDelete(adapterQuery(instanceId) as CFDictionary)
+        notifyAuthChanged(instanceId: instanceId)
     }
 
     static func saveAPIKey(_ key: String, instanceId: String, caller: String = #function) {

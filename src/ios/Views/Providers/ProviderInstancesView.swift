@@ -430,7 +430,7 @@ private struct InstanceRow: View {
             return WorkBuddyOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .workBuddyGlobal:
             return WorkBuddyGlobalOAuthManager.shared.isAuthenticated(instanceId: instance.id)
-        case .unsupported: return false // synced from newer build
+        case .customAdapter, .unsupported: return false // synced from newer build
         }
     }
 
