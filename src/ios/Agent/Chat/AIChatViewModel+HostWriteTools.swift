@@ -98,8 +98,7 @@ enum ProtectedFileTrash {
     }
 
     private static var root: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
+        let base = ContainerLocator.applicationSupportDirectory
         return base.appendingPathComponent("Minis/ProtectedFileTrash", isDirectory: true)
     }
 
