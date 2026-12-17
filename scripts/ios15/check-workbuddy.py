@@ -58,7 +58,7 @@ def quota_errors(text):
         errors.append('both WorkBuddy kinds must exit before channel or relay detection')
     return errors
 require(not quota_errors(quota), 'real quota descriptor recognizes WorkBuddy before generic host detection')
-require(bool(quota_errors(quota.replace('githubCopilot, workBuddy, workBuddyGlobal, unsupported', 'githubCopilot, workBuddyGlobal, unsupported', 1))), 'negative quota fixture rejects the exact #436 missing-enum defect')
+require(bool(quota_errors(quota.replace('githubCopilot, workBuddy, workBuddyGlobal, customAdapter, unsupported', 'githubCopilot, workBuddyGlobal, customAdapter, unsupported', 1))), 'negative quota fixture rejects the exact #436 missing-enum defect')
 require(bool(quota_errors(quota.replace(' || d.providerKind == .workBuddyGlobal {', ' {', 1))), 'negative quota fixture rejects WorkBuddy global relay fallthrough')
 require(bool(quota_errors(quota.replace('d.providerKind == .workBuddy || ', '', 1))), 'negative quota fixture rejects WorkBuddy relay fallthrough')
 swift_checks = (ROOT/'scripts/ios15/check-workbuddy-swift.py').read_text()
