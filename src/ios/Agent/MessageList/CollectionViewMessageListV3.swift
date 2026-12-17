@@ -729,6 +729,7 @@ private struct BridgedWholeMessageV3: View {
             onResume: nil,
             onCompact: bridge.onCompact,
             onCopyScreenshot: bridge.onCopyScreenshot,
+            onAddToTodo: bridge.onAddToTodo,
             onShowCompactSummary: bridge.onShowCompactSummary,
             browserPool: nil,
             toolSnapshots: []
@@ -1761,6 +1762,12 @@ extension CollectionViewMessageListV3 {
             // selection menu — speaks the selected snippet via the Minis TTS
             // stack (sanitizer + provider voices + fail-over).
             bridge.onSpeakText = { [weak vm] text in vm?.speakText(text) }
+            bridge.onAddToTodo = message.role == .user && !message.isQueued && !message.isCompactedHistory
+                ? { [weak vm, weak message] text in
+                    guard let vm, let message, let sid = vm.sessionId,
+                          !SessionLockStore.shared.appIsLocked, !SessionLockStore.shared.isLocked(sid) else { return }
+                    MinisTodoRouter.shared.capture(text, session: sid)
+                } : nil
             bridge.onCopyScreenshot = { [weak self, weak vm] in
                 guard let self, let vm else { return }
                 let msgs = vm.messages

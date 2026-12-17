@@ -140,6 +140,10 @@ final class SessionLockStore: ObservableObject {
         lockedSessionIds.contains(sessionId)
     }
 
+    func widgetMayShowChat(_ sessionId: String) -> Bool {
+        !appLockEnabled && !appIsLocked && !isLocked(sessionId)
+    }
+
     /// True when the user has unlocked this session AND the idle timeout
     /// has not yet elapsed. A locked session that has never been unlocked
     /// in this app run reports `false`. Used by the chat screen to decide
@@ -176,6 +180,7 @@ final class SessionLockStore: ObservableObject {
     /// Lock a session. Idempotent.
     func lock(_ sessionId: String) {
         guard !sessionId.isEmpty else { return }
+        WidgetHomeDataStore.clearChatSnapshot()
         if lockedSessionIds.insert(sessionId).inserted {
             unlockedAt.removeValue(forKey: sessionId)
             persistLocked()
@@ -280,6 +285,7 @@ final class SessionLockStore: ObservableObject {
     var appLockEnabled: Bool {
         get { defaults.object(forKey: SessionLockDefaultsKey.appLockEnabled) as? Bool ?? false }
         set {
+            if newValue { WidgetHomeDataStore.clearChatSnapshot() }
             defaults.set(newValue, forKey: SessionLockDefaultsKey.appLockEnabled)
             objectWillChange.send()
         }
@@ -333,6 +339,7 @@ final class SessionLockStore: ObservableObject {
         guard let stamp = appUnlockedAt else {
             // Never unlocked this run (cold launch / unlock was dropped) → lock.
             appIsLocked = true
+            WidgetHomeDataStore.clearChatSnapshot()
             return
         }
         let idle = appLockIdleSeconds
@@ -346,6 +353,7 @@ final class SessionLockStore: ObservableObject {
             if let bg = backgroundedFor, bg >= Self.lockOnExitGraceSeconds {
                 appUnlockedAt = nil
                 appIsLocked = true
+                WidgetHomeDataStore.clearChatSnapshot()
             } else {
                 appIsLocked = false
             }

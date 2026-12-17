@@ -94,6 +94,7 @@ struct MinisApp: App {
     /// opened from outside the app.
     @ObservedObject private var openRouter = BackupOpenRouter.shared
     /// Observed so the restore sheet re-evaluates when the app locks/unlocks.
+    @ObservedObject private var todoRouter = MinisTodoRouter.shared
     @ObservedObject private var sessionLockStore = SessionLockStore.shared
     @Environment(\.scenePhase) private var scenePhase
     /// Set by the OpenWebAppIntent notification observer; drives a fullScreenCover
@@ -315,6 +316,12 @@ struct MinisApp: App {
                                 }
                             }
                     }
+                }
+                .sheet(item: Binding(
+                    get: { sessionLockStore.appIsLocked ? nil : todoRouter.presented },
+                    set: { todoRouter.presented = $0 }
+                )) { route in
+                    NavigationView { MinisTodoPage(focus: route.focus, modal: true, proposedTitle: route.proposedTitle) }.navigationViewStyle(.stack)
                 }
                 .sheet(item: Binding(
                     get: { sessionLockStore.appIsLocked ? nil : openRouter.pendingHandoff },

@@ -1,6 +1,7 @@
-import ActivityKit
 import SwiftUI
 import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
 
 @available(iOSApplicationExtension 16.2, *)
 struct AgentLiveActivityWidget: Widget {
@@ -452,3 +453,4 @@ private func doingSummary(_ count: Int) -> String {
            defaultValue: "\(count) doing",
            comment: "Lock Screen Live Activity badge: how many agent tasks are still running. The number may be placed wherever the language needs it.")
 }
+#endif

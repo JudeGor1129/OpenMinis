@@ -177,7 +177,8 @@ enum ProviderAdapterBindingStorage {
                     // A BEFORE DELETE trigger may use RAISE(IGNORE), which
                     // returns SQLITE_DONE without removing the parent. Never
                     // proceed to binding cleanup or report success in that case.
-                    guard sqlite3_changes(db) == 1 else {
+                    let removedParent = sqlite3_changes(db) == 1
+                    if !removedParent {
                         let probe = try prepare(db, "SELECT 1 FROM provider_instances WHERE id = ?1")
                         defer { sqlite3_finalize(probe) }
                         try bind(instanceID, at: 1, to: probe)

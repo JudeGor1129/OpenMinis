@@ -146,6 +146,12 @@ struct ToolsSettingsView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink { MinisTrashPage() } label: {
+                    Label("废纸篓", systemImage: "trash")
+                }
+                NavigationLink { MinisTodoPage() } label: {
+                    Label("待办与小组件", systemImage: "checklist")
+                }
                 NavigationLink { MinisProfileEditor() } label: {
                     Label(AppLocalized("My profile"), systemImage: "person.crop.circle")
                 }
@@ -400,5 +406,168 @@ struct MinisScheduleForm: View {
         job.isEnabled = true
         ScheduledJobRunner.arm(job)
         dismiss()
+    }
+}
+
+struct MinisTodoRoute: Identifiable {
+    let id = UUID()
+    var focus: String?
+    var proposedTitle = ""
+}
+
+@MainActor final class MinisTodoRouter: ObservableObject {
+    static let shared = MinisTodoRouter()
+    @Published var presented: MinisTodoRoute?
+    func capture(_ text: String, session: String?) {
+        let locks = SessionLockStore.shared
+        guard !locks.appIsLocked, session.map({ !locks.isLocked($0) }) ?? true else { return }
+        let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+        guard !value.isEmpty else { return }
+        presented = MinisTodoRoute(focus: nil, proposedTitle: value)
+    }
+}
+
+@MainActor enum MinisWidgetPublisher {
+    static let sharingKey = "minis.widgets.shareChatData"
+    static var enabled: Bool {
+        let locks = SessionLockStore.shared
+        return UserDefaults.standard.bool(forKey: sharingKey) && !locks.appLockEnabled && !locks.appIsLocked
+    }
+    static func refresh() async {
+        guard enabled else { return }
+        let sessions = await ChatStore.shared.listSessions(limit: 25)
+        guard enabled, !Task.isCancelled else { return }
+        let eligible = sessions.filter { !$0.isChild && !$0.isRemote && !SessionLockStore.shared.isLocked($0.id) }
+        let snapshot = eligible.sorted { $0.updatedAt > $1.updatedAt }.prefix(8).map {
+            WidgetHomeSession(id: $0.id, title: String(($0.title ?? "").prefix(72)), preview: "", updatedAt: $0.updatedAt)
+        }
+        if snapshot != WidgetHomeDataStore.sessions() { WidgetHomeDataStore.saveSessions(snapshot) }
+    }
+    static func publishUsage(_ usage: ContextUsage, sessionID: String) {
+        guard enabled, !SessionLockStore.shared.isLocked(sessionID), usage.windowTokens > 0 else { return }
+        if let old = WidgetHomeDataStore.usage(), old.usedTokens == usage.usedTokens,
+           old.windowTokens == usage.windowTokens { return }
+        WidgetHomeDataStore.saveUsage(usedTokens: usage.usedTokens, windowTokens: usage.windowTokens)
+    }
+}
+
+@MainActor struct MinisTodoPage: View {
+    var focus: String? = nil
+    var modal = false
+    var proposedTitle = ""
+    @AppStorage("minis.widgets.shareChatData") private var shareChats = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var items = [WidgetTodo]()
+    @State private var title = ""
+    @State private var didLoad = false
+    @State private var failed = false
+    @State private var clearing = false
+    @ObservedObject private var locks = SessionLockStore.shared
+    private func refresh() {
+        items = WidgetHomeDataStore.todos()
+        if let focus, let index = items.firstIndex(where: { $0.id == focus }) {
+            let item = items.remove(at: index)
+            items.insert(item, at: 0)
+        }
+    }
+    var body: some View {
+        Form {
+            Section {
+                TextField("新增待办", text: $title)
+                Button("添加到待办") {
+                    if WidgetHomeDataStore.addTodo(title: title) != nil {
+                        title = ""
+                        refresh()
+                    } else { failed = true }
+                }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.count > 240)
+            } footer: {
+                Text("待办标题会显示在主屏幕小组件。请勿在标题中填写敏感信息。")
+            }
+            Section {
+                ForEach(items) { item in
+                    Button {
+                        _ = WidgetHomeDataStore.toggleTodo(id: item.id)
+                        refresh()
+                    } label: {
+                        HStack {
+                            Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
+                            Text(item.title).strikethrough(item.isDone).foregroundColor(.primary)
+                        }.frame(minHeight: 44)
+                    }.accessibilityValue(item.isDone ? Text("已完成") : Text("待完成"))
+                }
+                if items.contains(where: { $0.isDone }) {
+                    Button("移除已完成项", role: .destructive) { clearing = true }
+                }
+            }
+            Section {
+                Toggle("在小组件显示会话标题和用量", isOn: $shareChats)
+                    .disabled(locks.appLockEnabled)
+                    .onChange(of: shareChats) { enabled in
+                        if enabled { Task { await MinisWidgetPublisher.refresh() } }
+                        else { WidgetHomeDataStore.clearChatSnapshot() }
+                    }
+            } footer: { Text("仅显示未锁定的本机会话标题。开启应用锁后停止共享。") }
+        }
+        .navigationTitle("待办与小组件")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !didLoad { title = proposedTitle; didLoad = true }
+            refresh()
+        }
+        .onChange(of: phase) { if $0 == .active { refresh() } }
+        .alert("无法添加待办", isPresented: $failed) { Button("好") {} } message: {
+            Text("最多保留 200 条。请清理已完成项，或检查应用共享容器。")
+        }
+        .confirmationDialog("移除所有已完成项？", isPresented: $clearing, titleVisibility: .visible) {
+            Button("移除", role: .destructive) { WidgetHomeDataStore.removeCompleted(); refresh() }
+        }
+        .toolbar {
+            if modal { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+
+@MainActor private struct MinisTrashPage: View {
+    @State private var items = [ProtectedFileTrash.Entry]()
+    @State private var restoring: ProtectedFileTrash.Entry?
+    @State private var failure = false
+    @State private var busy = false
+
+    var body: some View {
+        List {
+            if items.isEmpty { Text("废纸篓为空").foregroundColor(.secondary) }
+            ForEach(items) { entry in
+                Button { restoring = entry } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(entry.name, systemImage: entry.isDirectory ? "folder" : "doc")
+                        Text(entry.originalPath).font(.caption).foregroundColor(.secondary)
+                        Text(entry.trashedAt, style: .date).font(.caption)
+                    }
+                }.disabled(busy)
+            }
+        }
+        .navigationTitle("废纸篓")
+        .task { await reload() }
+        .alert(item: $restoring) { entry in
+            Alert(title: Text("恢复到原位置？"), message: Text(entry.originalPath),
+                  primaryButton: .default(Text("恢复")) {
+                      guard !busy, !SessionLockStore.shared.appIsLocked else { return }
+                      busy = true
+                      Task {
+                          do { try await Task.detached { try ProtectedFileTrash.restore(entry) }.value }
+                          catch { failure = true }
+                          await reload()
+                          busy = false
+                      }
+                  }, secondaryButton: .cancel())
+        }
+        .alert("恢复失败", isPresented: $failure) { Button("好") {} } message: {
+            Text("请检查原目录、写入权限和同名文件。不会覆盖已有内容。")
+        }
+    }
+    private func reload() async {
+        items = await Task.detached { ProtectedFileTrash.entries() }.value
     }
 }

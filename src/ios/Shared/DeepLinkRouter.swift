@@ -53,7 +53,7 @@ enum DeepLinkRouter {
     static func isAppLevelRoute(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "minis", let host = url.host else { return false }
         switch host {
-        case "settings", "views", "open_terminal", "session", "sessions", "share":
+        case "settings", "views", "open_terminal", "session", "sessions", "share", "todo":
             return true
         default:
             return false
@@ -80,6 +80,14 @@ enum DeepLinkRouter {
             if url.path == "/alarm" {
                 coord.showAlarmList = true
             }
+
+        case "todo":
+            guard !SessionLockStore.shared.appIsLocked else { return }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let id = items?.first(where: { $0.name == "id" })?.value
+            guard url.path.isEmpty || url.path == "/" || (url.path == "/check" && UUID(uuidString: id ?? "") != nil) else { return }
+            // An external URL can open the list, but cannot mutate a task.
+            MinisTodoRouter.shared.presented = MinisTodoRoute(focus: id)
 
         case "open_terminal":
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)

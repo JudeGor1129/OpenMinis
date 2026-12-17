@@ -1868,7 +1868,12 @@ struct AIChatView: View {
             if vm.errorMessage != nil { return .failed }
             return .finished
         }
+        .onChange(of: vm.contextUsage) { usage in
+            guard let usage, !isReadOnly, let sid = vm.sessionId else { return }
+            MinisWidgetPublisher.publishUsage(usage, sessionID: sid)
+        }
         .onChange(of: vm.isProcessing) { processing in
+            if !processing && !isReadOnly { Task { await MinisWidgetPublisher.refresh() } }
             if !processing {
                 // Reply reading is handled INCREMENTALLY during streaming (the
                 // SSE loop splits into sentences/titles + tool announcements and
@@ -7934,6 +7939,10 @@ private struct MinisLegacyUserMessageActions: ViewModifier {
                 .overlay {
                     MinisInvertedContextMenuBridge(
                         actions: [
+                            MinisContextMenuAction(title: "添加到待办", image: "checklist",
+                                isEnabled: !readOnly && !text.isEmpty) {
+                                MinisTodoRouter.shared.capture(text, session: vm.sessionId)
+                            },
                             MinisContextMenuAction(
                                 title: "编辑并重发（替换后续记录）",
                                 image: "pencil",
@@ -7970,6 +7979,11 @@ private struct MinisLegacyUserMessageActions: ViewModifier {
 
     @ViewBuilder
     private var messageButtons: some View {
+        if !readOnly && !text.isEmpty {
+            Button { MinisTodoRouter.shared.capture(text, session: vm.sessionId) } label: {
+                Label("添加到待办", systemImage: "checklist")
+            }
+        }
         Button {
             vm.editMessage(messageID)
         } label: {

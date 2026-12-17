@@ -1175,6 +1175,7 @@ final class CellStateBridgeV2: ObservableObject {
     @Published var onCompact: (() -> Void)?
     @Published var onForceSync: (() -> Void)?
     @Published var onCopyScreenshot: (() -> Void)?
+    @Published var onAddToTodo: ((String) -> Void)?
     /// Read this whole reply aloud from the start (clears in-progress TTS).
     @Published var onReadAloud: (() -> Void)?
     /// [T-selection-menu-minis-tts] Speak an arbitrary text snippet (the

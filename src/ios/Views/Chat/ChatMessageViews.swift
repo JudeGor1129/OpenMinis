@@ -213,6 +213,7 @@ struct ChatMessageRow: View {
     var onResume: (() -> Void)?
     var onCompact: (() -> Void)?
     var onCopyScreenshot: (() -> Void)?
+    var onAddToTodo: ((String) -> Void)?
     /// Read this whole reply aloud from the start (clears any in-progress TTS).
     /// Wired from AIChatView (which owns the view model). Disabled while the
     /// message is still streaming to avoid fighting the live streaming TTS.
@@ -448,6 +449,11 @@ struct ChatMessageRow: View {
             // preview clip shape independently from the interaction shape.
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
             .minisContextMenu {
+                if let onAddToTodo, message.role == .user, !message.isQueued, !message.content.isEmpty {
+                    Button { onAddToTodo(message.content) } label: {
+                        Label("添加到待办", systemImage: "checklist")
+                    }
+                }
                 Button {
                     UIPasteboard.general.string = message.content
                 } label: {

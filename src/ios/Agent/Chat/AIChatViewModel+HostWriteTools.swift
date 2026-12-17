@@ -1,31 +1,69 @@
 import Foundation
 import UIKit
 
+enum ProtectedFileMutationDecision {
+    case cancel
+    case confirm
+    case moveToTrash
+}
+
 @MainActor
-private enum ProtectedFileMutationPrompt {
-    private static var inFlight = Set<String>()
+enum ProtectedFileMutationPrompt {
+    private static var pending: [String: [CheckedContinuation<ProtectedFileMutationDecision, Never>]] = [:]
 
     static func confirm(action: String, path: String) async -> Bool {
-        let key = action + "|" + URL(fileURLWithPath: path).standardizedFileURL.path
-        guard inFlight.insert(key).inserted else { return false }
-        defer { inFlight.remove(key) }
-        guard UIApplication.shared.applicationState == .active,
-              let presenter = visiblePresenter() else { return false }
+        await request(action: action, path: path, offersTrash: false) == .confirm
+    }
 
-        return await withCheckedContinuation { continuation in
+    static func delete(path: String) async -> ProtectedFileMutationDecision {
+        await request(action: "删除", path: path, offersTrash: true)
+    }
+
+    private static func request(action: String, path: String, offersTrash: Bool) async -> ProtectedFileMutationDecision {
+        let key = UUID().uuidString
+        let decision: ProtectedFileMutationDecision = await withCheckedContinuation { continuation in
+            if !pending.isEmpty || SessionLockStore.shared.appIsLocked || Task.isCancelled {
+                // A single decision must never authorize a second mutation.
+                continuation.resume(returning: .cancel)
+                return
+            }
+            pending[key] = [continuation]
+            guard UIApplication.shared.applicationState == .active,
+                  let presenter = visiblePresenter() else {
+                resolve(key, decision: .cancel)
+                return
+            }
             let alert = UIAlertController(
                 title: "确认文件操作",
                 message: "即将\(action)：\n\(path)\n\n取消不会更改文件。",
                 preferredStyle: .alert
             )
             alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
-                continuation.resume(returning: false)
+                resolve(key, decision: .cancel)
             })
+            if offersTrash {
+                alert.addAction(UIAlertAction(title: "移至废纸篓", style: .default) { _ in
+                    resolve(key, decision: .moveToTrash)
+                })
+            }
             alert.addAction(UIAlertAction(title: action, style: .destructive) { _ in
-                continuation.resume(returning: true)
+                resolve(key, decision: .confirm)
             })
             presenter.present(alert, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak alert] in
+                guard pending[key] != nil else { return }
+                alert?.dismiss(animated: true)
+                resolve(key, decision: .cancel)
+            }
         }
+        guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
+              !SessionLockStore.shared.appIsLocked else { return .cancel }
+        return decision
+    }
+
+    private static func resolve(_ key: String, decision: ProtectedFileMutationDecision) {
+        let continuations = pending.removeValue(forKey: key) ?? []
+        continuations.forEach { $0.resume(returning: decision) }
     }
 
     private static func visiblePresenter() -> UIViewController? {
@@ -45,6 +83,84 @@ private enum ProtectedFileMutationPrompt {
         }
         let presenter = top(root)
         return presenter.viewIfLoaded?.window == nil ? nil : presenter
+    }
+}
+
+enum ProtectedFileTrash {
+    struct Entry: Codable, Identifiable {
+        let id: String
+        let originalPath: String
+        let destination: String
+        let wasMounted: Bool
+        let trashedAt: Date
+        let isDirectory: Bool
+        var name: String { URL(fileURLWithPath: originalPath).lastPathComponent }
+    }
+
+    private static var root: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Minis/ProtectedFileTrash", isDirectory: true)
+    }
+
+    static func entries() -> [Entry] {
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
+        return folders.compactMap { folder in
+            guard UUID(uuidString: folder.lastPathComponent) != nil,
+                  let data = try? Data(contentsOf: folder.appendingPathComponent("record.json")),
+                  let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.id == folder.lastPathComponent,
+                  FileManager.default.fileExists(atPath: folder.appendingPathComponent("payload").path) else { return nil }
+            return entry
+        }.sorted { $0.trashedAt > $1.trashedAt }
+    }
+
+    @discardableResult
+    static func moveToTrash(url: URL, originalPath: String) throws -> Entry {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else {
+            throw NSError(domain: "ProtectedFileTrash", code: 1, userInfo: [NSLocalizedDescriptionKey: "The source no longer exists."])
+        }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        var isDirectory: ObjCBool = false
+        _ = fm.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        let entry = Entry(id: UUID().uuidString, originalPath: URL(fileURLWithPath: originalPath).standardizedFileURL.path,
+                          destination: url.resolvingSymlinksInPath().standardizedFileURL.path,
+                          wasMounted: MountedFolderCoordinator.isUnderMount(url),
+                          trashedAt: Date(), isDirectory: isDirectory.boolValue)
+        let folder = root.appendingPathComponent(entry.id, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        do {
+            try JSONEncoder().encode(entry).write(to: folder.appendingPathComponent("record.json"), options: .atomic)
+            try MountedFolderCoordinator.move(from: url, to: folder.appendingPathComponent("payload"))
+            return entry
+        } catch {
+            if !fm.fileExists(atPath: folder.appendingPathComponent("payload").path) { try? fm.removeItem(at: folder) }
+            throw error
+        }
+    }
+
+    static func restore(_ entry: Entry) throws {
+        let fm = FileManager.default
+        guard UUID(uuidString: entry.id) != nil else { throw CocoaError(.fileReadCorruptFile) }
+        let folder = root.appendingPathComponent(entry.id, isDirectory: true)
+        let payload = folder.appendingPathComponent("payload")
+        let destination = URL(fileURLWithPath: entry.destination).standardizedFileURL
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().standardizedFileURL.path
+        let parent = destination.deletingLastPathComponent()
+        let current = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: folder.appendingPathComponent("record.json")))
+        guard current.id == entry.id, current.destination == entry.destination, current.wasMounted == entry.wasMounted,
+              current.originalPath == entry.originalPath,
+              payload.resolvingSymlinksInPath().path == canonicalRoot + "/" + entry.id + "/payload",
+              entry.destination == destination.resolvingSymlinksInPath().path,
+              !entry.destination.hasPrefix(canonicalRoot + "/"),
+              (entry.wasMounted ? MountedFolderCoordinator.isUnderMount(destination) : entry.destination.hasPrefix(home + "/")),
+              AIChatViewModel.hostWriteDenial(for: entry.destination, allowSystem: false) == nil,
+              fm.fileExists(atPath: parent.path), !fm.fileExists(atPath: destination.path) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try MountedFolderCoordinator.move(from: payload, to: destination)
+        try? fm.removeItem(at: folder)
     }
 }
 
@@ -237,7 +353,7 @@ extension AIChatViewModel {
             }
             // Never clobber by surprise: an existing file needs overwrite=true,
             // so a mistaken path fails loudly instead of destroying data.
-            if exists && !overwrite {
+            if exists && (!overwrite || !targetExists) {
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
                 return ("Error: \(url.path) already exists (\(Self.hostByteSize(size))). "
                         + "Pass overwrite=true to replace it, or use host_edit_file to change it in place.", false)
@@ -281,6 +397,10 @@ extension AIChatViewModel {
         }
         let createDirs = Self.hostBool(dict["create_dirs"]) ?? true
         let url = target.url
+        if FileManager.default.fileExists(atPath: url.path),
+           !(await confirmProtectedFileMutation(action: "追加写入", logicalPath: (dict["path"] as? String) ?? url.path, url: url)) {
+            return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+        }
 
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default
@@ -347,6 +467,10 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error: Missing required 'new_text' parameter (pass \"\" to delete the block).", success: false)
         }
         let url = target.url
+        if FileManager.default.fileExists(atPath: url.path),
+           !(await confirmProtectedFileMutation(action: "编辑写入", logicalPath: (dict["path"] as? String) ?? url.path, url: url)) {
+            return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+        }
 
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default
@@ -399,6 +523,18 @@ extension AIChatViewModel {
         if let error = target.error { return error }
         let recursive = Self.hostBool(dict["recursive"]) ?? false
         let url = target.url
+        let logicalPath = (dict["path"] as? String) ?? url.path
+        let useTrash: Bool
+        if isProtectedFileMutationTarget(logicalPath: logicalPath, url: url) {
+            switch await ProtectedFileMutationPrompt.delete(path: logicalPath) {
+            case .cancel:
+                return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+            case .confirm:
+                useTrash = false
+            case .moveToTrash:
+                useTrash = true
+            }
+        } else { useTrash = false }
 
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default
@@ -423,8 +559,16 @@ extension AIChatViewModel {
                     return ("Error: Refused to recursively delete \(url.path) — it is a container root.", false)
                 }
             }
+            if useTrash {
+                do {
+                    try ProtectedFileTrash.moveToTrash(url: url, originalPath: logicalPath)
+                    return ("Moved to protected-file trash: \(url.path)", true)
+                } catch {
+                    return ("Error: Cannot move \(url.path) to trash: \(error.localizedDescription). Original file was not intentionally removed.", false)
+                }
+            }
             do {
-                try fm.removeItem(at: url)
+                try MountedFolderCoordinator.remove(at: url)
             } catch {
                 return ("Error: Cannot delete \(url.path): \(error.localizedDescription)", false)
             }
@@ -476,13 +620,31 @@ extension AIChatViewModel {
         guard let fromURL = fromResolution.url, let toURL = toResolution.url else {
             return FileToolResult(output: "Error: Unresolved \(move ? "move" : "copy") path.", success: false)
         }
+        let fm = FileManager.default
+        let source = fromURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let destination = toURL.resolvingSymlinksInPath().standardizedFileURL.path
+        guard source != destination, !source.hasPrefix(destination + "/"), !destination.hasPrefix(source + "/"),
+              !MountedFolderCoordinator.isUnderReadOnlyMount(toURL),
+              !(move && MountedFolderCoordinator.isUnderReadOnlyMount(fromURL)) else {
+            return FileToolResult(output: "Refused overlapping paths or a read-only mount.", success: false)
+        }
+        let sourceExists = fm.fileExists(atPath: fromURL.path)
+        let destinationExists = fm.fileExists(atPath: toURL.path)
+        if move && sourceExists && isProtectedFileMutationTarget(logicalPath: rawFrom, url: fromURL),
+           !(await confirmProtectedFileMutation(action: "移动并移除源文件", logicalPath: rawFrom, url: fromURL)) {
+            return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+        }
+        if destinationExists && overwrite && isProtectedFileMutationTarget(logicalPath: rawTo, url: toURL),
+           !(await confirmProtectedFileMutation(action: "覆盖目标文件", logicalPath: rawTo, url: toURL)) {
+            return FileToolResult(output: "Cancelled: no file was changed because confirmation was declined or unavailable.", success: false)
+        }
 
         let result: (String, Bool) = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
             let fm = FileManager.default
             guard fm.fileExists(atPath: fromURL.path) else {
                 return ("Error: Source does not exist: \(fromURL.path)", false)
             }
-            if fm.fileExists(atPath: toURL.path) && !overwrite {
+            if fm.fileExists(atPath: toURL.path) && (!overwrite || !destinationExists) {
                 return ("Error: Destination already exists: \(toURL.path). Pass overwrite=true to replace it.", false)
             }
             let parent = toURL.deletingLastPathComponent()

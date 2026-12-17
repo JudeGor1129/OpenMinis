@@ -142,6 +142,15 @@ def source_checks():
             assert b'Agent/ISH/AOJITCatalog.swift' in current and b'recorder source and ABI' in current and b'default on' in current
             original=current
         elif p=='scripts/ios15/package-trollstore.sh':
+            # Only the reviewed home-widget entitlement, packaging rule and install note may change.
+            widget_deltas = [
+                (b'      MinisShare.appex) ent=src/ios/ShareExtension/ShareExtension.entitlements ;;\n', b'      MinisShare.appex) ent=src/ios/ShareExtension/ShareExtension.entitlements ;;\n      AgentWidgetExtension.appex) ent=src/ios/AgentWidget/AgentWidget.entitlements ;;\n'),
+                (b'The iOS 16.2 Live Activity extension is excluded. Apple Weather needs iOS 16+.', b'Home widgets require iOS 15. Live Activities require iOS 16.2+. Apple Weather needs iOS 16+.'),
+                (b'find "$APP" -name embedded.mobileprovision -delete\n', b'find "$APP" -name embedded.mobileprovision -delete\nWIDGET="$APP/PlugIns/AgentWidgetExtension.appex"\n[[ -d "$WIDGET" && "$("$PLIST" -c \'Print :MinimumOSVersion\' "$WIDGET/Info.plist")" == 15.0 ]] || {\n  echo "error: missing iOS 15 home widget extension" >&2; exit 1;\n}\nfor bundle in "$APP" "$WIDGET"; do\n  executable="$bundle/$("$PLIST" -c \'Print :CFBundleExecutable\' "$bundle/Info.plist")"\n  xcrun otool -l "$executable" | awk \'\n    $1 == "cmd" { cmd = $2 }\n    $1 == "name" && $2 ~ /\\/(AppIntents|ActivityKit)\\.framework\\// && cmd != "LC_LOAD_WEAK_DYLIB" {\n      print "error: incompatible iOS 15 load command", cmd, $2; bad = 1\n    }\n    END { exit bad ? 1 : 0 }\'\ndone\n'),
+            ]
+            for prior, reviewed in widget_deltas:
+                assert current.count(reviewed) == 1, 'widget packaging gate changed'
+                current = current.replace(reviewed, prior, 1)
             head=b'cd "$(dirname "$0")/../.."\nRUNTIME_JIT="${MINIS_EXPERIMENTAL_RUNTIME_JIT:-0}"\ncase "$RUNTIME_JIT" in\n  0|1) ;;\n  *) echo \'error: MINIS_EXPERIMENTAL_RUNTIME_JIT must be 0 or 1\' >&2; exit 1 ;;\nesac\nJIT_SUFFIX=\'\'\nif [[ "$RUNTIME_JIT" == 1 ]]; then JIT_SUFFIX=\'-runtime-jit\'; fi\n'
             assert current.count(head)==1, 'unexpected JIT package mode block'
             current=current.replace(head,b'cd "$(dirname "$0")/../.."\n',1)

@@ -217,6 +217,9 @@ def main():
         lock_source = (IOS / 'Agent/Session/SessionLockStore.swift').read_text().split('/// Thin LAContext wrapper.', 1)[0]
         (t/'LockProbe.swift').write_text(lock_source + '''
 enum BiometricAuth { static let isAvailable = true }
+// Never write the real shared widget container from a standalone test.
+enum WidgetHomeDataStore { static func clearChatSnapshot() {} }
+enum WidgetHomeDataStore { static func clearChatSnapshot() {} }
 @main enum LockProbe {
     @MainActor static func main() { SessionLockStore.checkDraftNotifications() }
 }

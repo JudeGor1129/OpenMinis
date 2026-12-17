@@ -15,6 +15,7 @@
 #include "kernel/native_offload.h"
 #include <unistd.h>
 #include <pthread.h>
+#include <math.h>
 
 static NSString *const TOOL_NAME = @"apple-healthkit";
 static const NSUInteger DEFAULT_LIMIT = 100;
@@ -74,12 +75,13 @@ static NSString *const HELP_TEXT =
      "                single envelope. Cumulative metrics (steps, distance,\n"
      "                energy, water, ...) are summed; others return latest N\n"
      "                samples. Prefer this over multiple subcommand calls.\n"
-     "  log           Write a sample to HealthKit\n"
-     "  log-blood-pressure  Write a blood-pressure reading (systolic + diastolic).\n"
+     "  log           Write one sample to HealthKit (requires --confirm)\n"
+     "  log-blood-pressure  Write systolic + diastolic together (requires --confirm).\n"
      "                Required because the Health app only renders blood pressure as\n"
-     "                a correlation; isolated systolic/diastolic writes via `log`\n"
-     "                save successfully but never appear in the Blood Pressure card.\n"
-     "  delete        Delete samples written by this app (by UUID or date range)\n"
+     "                a correlation; isolated systolic/diastolic samples stay hidden.\n"
+     "  batch-write   Write 1–50 quantity/category samples in one authorization call\n"
+     "  workout       Write one workout record; swimming supports --stroke and --location\n"
+     "  delete        Delete samples written by this app (requires --confirm)\n"
      "\n"
      "COMMON OPTIONS:\n"
      "  --help, -h           Show this help message\n"
@@ -107,6 +109,7 @@ static NSString *const HELP_TEXT =
      "  --date <datetime>    Date for point-in-time samples (default: now)\n"
      "  --start <datetime>   Start time (for duration-based category types)\n"
      "  --end <datetime>     End time (for duration-based category types)\n"
+     "  --confirm            Required; obtain explicit user consent before writing\n"
      "  NOTE: blood-pressure-systolic / blood-pressure-diastolic are rejected\n"
      "        here; use `log-blood-pressure` instead so the entry shows up in\n"
      "        the Health app.\n"
@@ -115,7 +118,24 @@ static NSString *const HELP_TEXT =
      "  --systolic <mmHg>    Systolic value (top number, required)\n"
      "  --diastolic <mmHg>   Diastolic value (bottom number, required)\n"
      "  --date <datetime>    Measurement time (default: now)\n"
-     "  Example: apple-healthkit log-blood-pressure --systolic 120 --diastolic 80\n"
+     "  --confirm            Required; obtain explicit user consent before writing\n"
+     "  Example: apple-healthkit log-blood-pressure --systolic 120 --diastolic 80 --confirm\n"
+     "\n"
+     "BATCH-WRITE OPTIONS:\n"
+     "  --records-json <json> JSON array of 1–50 {type,value,date|start,end} records\n"
+     "  stdin                If omitted, read the JSON array from stdin\n"
+     "  --confirm            Required; validate all records before any save\n"
+     "  Example: apple-healthkit batch-write --records-json '[{\"type\":\"weight\",\"value\":72.5}]' --confirm\n"
+     "\n"
+     "WORKOUT OPTIONS:\n"
+     "  --activity <type>    running, walking, cycling, swimming, hiking, yoga, strength-training, other\n"
+     "  --start <datetime>   Required workout start (ISO 8601 or relative)\n"
+     "  --end <datetime>     Required end; must be after start\n"
+     "  --energy-kcal <n>    Optional total active energy (kcal)\n"
+     "  --distance <n>       Optional distance; --distance-unit m|km|mi (default m)\n"
+     "  --stroke <style>     Swimming only: freestyle, backstroke, breaststroke, butterfly, mixed, kickboard\n"
+     "  --location <place>   Swimming only: pool or open-water\n"
+     "  --confirm            Required; obtain explicit user consent before writing\n"
      "\n"
      "DELETE OPTIONS:\n"
      "  --type <type>        Type name (required; same names as log)\n"
@@ -123,6 +143,7 @@ static NSString *const HELP_TEXT =
      "  --today              Delete all matching samples from today\n"
      "  --days <N>           Delete matching samples from the last N days\n"
      "  --start/--end        Explicit date range\n"
+     "  --confirm            Required; obtain explicit user consent before deleting\n"
      "  Note: only samples written by this app can be deleted.\n"
      "\n"
      "DISCOVERING TYPES (recommended for LLMs):\n"
@@ -2778,6 +2799,11 @@ static NSString *findClosestMatch(NSString *input, NSArray<NSString *> *candidat
 //
 //   apple-healthkit log-blood-pressure --systolic 120 --diastolic 80 [--date <iso>]
 static int cmd_log_blood_pressure(int argc, char **argv, int stdout_fd, BOOL compact, BOOL quiet) {
+    if (!noff_has_flag(argc, argv, "--confirm")) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"log-blood-pressure", NOFF_ERR_INVALID_ARGS,
+            @"--confirm is required; obtain explicit user consent before writing a blood-pressure reading."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
     NSString *sysStr = noff_find_arg(argc, argv, "--systolic");
     NSString *diaStr = noff_find_arg(argc, argv, "--diastolic");
 
@@ -2880,6 +2906,11 @@ static int cmd_log_blood_pressure(int argc, char **argv, int stdout_fd, BOOL com
 #pragma mark - log
 
 static int cmd_log(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL compact, BOOL quiet) {
+    if (!noff_has_flag(argc, argv, "--confirm")) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"log", NOFF_ERR_INVALID_ARGS,
+            @"--confirm is required; obtain explicit user consent before writing a health sample."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
     NSString *typeName = noff_find_arg(argc, argv, "--type");
     NSString *valueStr = noff_find_arg(argc, argv, "--value");
 
@@ -3101,6 +3132,11 @@ static int cmd_log(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL com
 // such sample is included. We filter the query to HKSource.default (this app)
 // before deleting to avoid that and report accurately.
 static int cmd_delete(int argc, char **argv, int stdout_fd, int stderr_fd, BOOL compact, BOOL quiet) {
+    if (!noff_has_flag(argc, argv, "--confirm")) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"delete", NOFF_ERR_INVALID_ARGS,
+            @"--confirm is required; obtain explicit user consent before deleting HealthKit samples."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
     NSString *typeName = noff_find_arg(argc, argv, "--type");
     if (!typeName) {
         noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"delete",
@@ -3789,6 +3825,329 @@ static int cmd_state_of_mind(int argc, char **argv, int stdout_fd, BOOL compact,
     }
 }
 
+// Parse a JSON number without accepting NaN, infinity, trailing junk, or
+// NSString's permissive "abc" -> 0 conversion.
+static BOOL hk_parse_finite_number(id raw, double *outValue) {
+    NSString *text = nil;
+    if ([raw isKindOfClass:[NSString class]]) text = raw;
+    else if ([raw isKindOfClass:[NSNumber class]]) text = [raw stringValue];
+    if (!text || text.length == 0) return NO;
+    NSScanner *scanner = [NSScanner scannerWithString:text];
+    double value = 0;
+    if (![scanner scanDouble:&value] || !scanner.isAtEnd || !isfinite(value)) return NO;
+    if (outValue) *outValue = value;
+    return YES;
+}
+
+static int cmd_batch_write(int argc, char **argv, int stdin_fd, int stdout_fd,
+                           BOOL compact, BOOL quiet) {
+    if (!noff_has_flag(argc, argv, "--confirm")) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write",
+            NOFF_ERR_INVALID_ARGS, @"--confirm is required; obtain explicit user consent before writing health records."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSString *jsonText = noff_find_arg(argc, argv, "--records-json");
+    if (!jsonText) jsonText = noff_read_stdin(stdin_fd);
+    NSData *jsonData = [jsonText dataUsingEncoding:NSUTF8StringEncoding];
+    NSError *parseError = nil;
+    id parsed = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:NSJSONReadingFragmentsAllowed error:&parseError] : nil;
+    if (![parsed isKindOfClass:[NSArray class]] || [(NSArray *)parsed count] == 0 || [(NSArray *)parsed count] > 50) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+            @"Provide a JSON array containing 1–50 records using --records-json or stdin."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+
+    NSArray *allowedKeys = @[@"type", @"value", @"date", @"start", @"end"];
+    NSMutableArray<HKObject *> *samples = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *descriptions = [NSMutableArray array];
+    NSMutableSet<HKObjectType *> *shareTypes = [NSMutableSet set];
+    for (NSUInteger index = 0; index < [(NSArray *)parsed count]; index++) {
+        id rawRecord = parsed[index];
+        if (![rawRecord isKindOfClass:[NSDictionary class]]) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                [NSString stringWithFormat:@"Record %lu must be an object.", (unsigned long)(index + 1)]), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+        NSDictionary *record = rawRecord;
+        for (id key in record) {
+            if (![key isKindOfClass:[NSString class]] || ![allowedKeys containsObject:key]) {
+                noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                    [NSString stringWithFormat:@"Record %lu has an unsupported field.", (unsigned long)(index + 1)]), compact, quiet);
+                return NOFF_EXIT_INVALID_ARGS;
+            }
+        }
+        NSString *typeName = [record[@"type"] isKindOfClass:[NSString class]] ? record[@"type"] : nil;
+        id rawValue = record[@"value"];
+        if (!typeName.length || !rawValue || rawValue == [NSNull null]) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                [NSString stringWithFormat:@"Record %lu requires string type and value fields.", (unsigned long)(index + 1)]), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+        NSString *dateText = [record[@"date"] isKindOfClass:[NSString class]] ? record[@"date"] : nil;
+        NSString *startText = [record[@"start"] isKindOfClass:[NSString class]] ? record[@"start"] : nil;
+        NSString *endText = [record[@"end"] isKindOfClass:[NSString class]] ? record[@"end"] : nil;
+        BOOL hasRange = startText.length || endText.length;
+        if ((startText.length == 0) != (endText.length == 0) || (hasRange && dateText.length)) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                [NSString stringWithFormat:@"Record %lu must use either date or both start and end.", (unsigned long)(index + 1)]), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+        NSDate *startDate = nil, *endDate = nil;
+        if (hasRange) {
+            startDate = noff_parse_date(startText);
+            endDate = noff_parse_date(endText);
+            if (!startDate || !endDate || [startDate compare:endDate] == NSOrderedDescending) {
+                noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                    [NSString stringWithFormat:@"Record %lu has an invalid date range.", (unsigned long)(index + 1)]), compact, quiet);
+                return NOFF_EXIT_INVALID_ARGS;
+            }
+        } else {
+            startDate = dateText.length ? noff_parse_date(dateText) : [NSDate date];
+            if (!startDate) {
+                noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                    [NSString stringWithFormat:@"Record %lu has an invalid date.", (unsigned long)(index + 1)]), compact, quiet);
+                return NOFF_EXIT_INVALID_ARGS;
+            }
+            endDate = startDate;
+        }
+
+        NSDictionary *qInfo = logQuantityTypeInfo(typeName);
+        NSDictionary *cInfo = logCategoryTypeInfo(typeName);
+        HKObject *sample = nil;
+        NSString *valueLabel = nil;
+        @try {
+            if (qInfo) {
+                HKQuantityTypeIdentifier ident = qInfo[@"id"];
+                // Blood pressure only renders as a paired correlation.
+                if ([ident isEqualToString:HKQuantityTypeIdentifierBloodPressureSystolic]
+                    || [ident isEqualToString:HKQuantityTypeIdentifierBloodPressureDiastolic]) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                        @"Blood pressure must be written with log-blood-pressure as one confirmed correlation."), compact, quiet);
+                    return NOFF_EXIT_INVALID_ARGS;
+                }
+                double inputValue = 0;
+                if (!hk_parse_finite_number(rawValue, &inputValue)) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                        [NSString stringWithFormat:@"Record %lu value must be a finite number.", (unsigned long)(index + 1)]), compact, quiet);
+                    return NOFF_EXIT_INVALID_ARGS;
+                }
+                HKQuantityType *qType = [HKQuantityType quantityTypeForIdentifier:ident];
+                HKUnit *unit = qInfo[@"unit"];
+                if (!qType || !unit) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_NOT_AVAILABLE,
+                        [NSString stringWithFormat:@"HealthKit type '%@' is unavailable on this iOS version.", typeName]), compact, quiet);
+                    return NOFF_EXIT_NOT_AVAILABLE;
+                }
+                double scale = [qInfo[@"scale"] doubleValue];
+                double normalized = (scale != 1.0 && scale != 0.0) ? inputValue / scale : inputValue;
+                HKQuantity *quantity = [HKQuantity quantityWithUnit:unit doubleValue:normalized];
+                sample = [HKQuantitySample quantitySampleWithType:qType quantity:quantity startDate:startDate endDate:endDate];
+                [shareTypes addObject:qType];
+                valueLabel = [NSString stringWithFormat:@"%@ %@", @(noff_round4(inputValue)), qInfo[@"label"] ?: @""];
+            } else if (cInfo) {
+                BOOL durationBased = [cInfo[@"duration"] boolValue];
+                if (durationBased && !hasRange) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                        [NSString stringWithFormat:@"Record %lu category '%@' requires start and end.", (unsigned long)(index + 1), typeName]), compact, quiet);
+                    return NOFF_EXIT_INVALID_ARGS;
+                }
+                if (!durationBased && hasRange) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                        [NSString stringWithFormat:@"Record %lu category '%@' is a point sample; use date.", (unsigned long)(index + 1), typeName]), compact, quiet);
+                    return NOFF_EXIT_INVALID_ARGS;
+                }
+                NSInteger categoryValue = 0;
+                NSString *categoryText = [rawValue isKindOfClass:[NSString class]] ? rawValue : [rawValue stringValue];
+                NSString *valueError = nil;
+                if (![categoryText isKindOfClass:[NSString class]] || !resolveCategoryValue(cInfo, categoryText, &categoryValue, &valueError)) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                        valueError ?: [NSString stringWithFormat:@"Record %lu has an invalid category value.", (unsigned long)(index + 1)]), compact, quiet);
+                    return NOFF_EXIT_INVALID_ARGS;
+                }
+                HKCategoryType *categoryType = [HKCategoryType categoryTypeForIdentifier:cInfo[@"id"]];
+                if (!categoryType) {
+                    noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_NOT_AVAILABLE,
+                        [NSString stringWithFormat:@"HealthKit type '%@' is unavailable on this iOS version.", typeName]), compact, quiet);
+                    return NOFF_EXIT_NOT_AVAILABLE;
+                }
+                sample = [HKCategorySample categorySampleWithType:categoryType value:categoryValue startDate:startDate endDate:endDate];
+                [shareTypes addObject:categoryType];
+                valueLabel = categoryText;
+            } else {
+                NSString *suggestion = findClosestMatch(typeName, [allQuantityTypeNames() arrayByAddingObjectsFromArray:allCategoryTypeNames()]);
+                NSString *message = suggestion ? [NSString stringWithFormat:@"Unknown type '%@'. Did you mean '%@'?", typeName, suggestion]
+                                               : [NSString stringWithFormat:@"Unknown HealthKit type '%@'.", typeName];
+                noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS, message), compact, quiet);
+                return NOFF_EXIT_INVALID_ARGS;
+            }
+        } @catch (NSException *ex) {
+            noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INVALID_ARGS,
+                [NSString stringWithFormat:@"Record %lu is invalid: %@", (unsigned long)(index + 1), ex.reason ?: ex.name]), compact, quiet);
+            return NOFF_EXIT_INVALID_ARGS;
+        }
+        [samples addObject:sample];
+        [descriptions addObject:@{@"type": typeName, @"value": valueLabel ?: @"", @"start": noff_format_date(startDate), @"end": noff_format_date(endDate)}];
+    }
+
+    // The complete payload is validated before asking HealthKit or writing any
+    // record. One auth request and one saveObjects call bound the operation.
+    NSString *authError = nil;
+    if (!requestHealthKitAccess([NSSet set], shareTypes, &authError)) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_AUTHORIZATION_DENIED, authError ?: @"HealthKit write access was not granted."), compact, quiet);
+        return NOFF_EXIT_AUTH_DENIED;
+    }
+    __block BOOL saved = NO;
+    __block NSError *saveError = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [healthStore() saveObjects:samples withCompletion:^(BOOL success, NSError *error) {
+        saved = success;
+        saveError = error;
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) != 0) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", NOFF_ERR_INTERNAL_ERROR,
+            @"HealthKit batch save timed out; check the Health app before retrying to avoid duplicates."), compact, quiet);
+        return NOFF_EXIT_ERROR;
+    }
+    if (!saved) {
+        BOOL denied = isHealthKitAuthError(saveError);
+        NSString *message = saveError.localizedDescription ?: @"HealthKit rejected the batch save.";
+        if (denied) message = [message stringByAppendingString:@" Check Minis write access in Settings > Health > Data Access & Devices."];
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"batch-write", denied ? NOFF_ERR_AUTHORIZATION_DENIED : NOFF_ERR_INTERNAL_ERROR, message), compact, quiet);
+        return denied ? NOFF_EXIT_AUTH_DENIED : NOFF_EXIT_ERROR;
+    }
+    NSMutableArray *results = [NSMutableArray arrayWithCapacity:samples.count];
+    for (NSUInteger i = 0; i < samples.count; i++) {
+        NSMutableDictionary *row = [descriptions[i] mutableCopy];
+        row[@"uuid"] = samples[i].UUID.UUIDString ?: @"";
+        row[@"saved"] = @YES;
+        [results addObject:row];
+    }
+    noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, @"batch-write", @{@"count": @(results.count), @"records": results}), compact, quiet);
+    return NOFF_EXIT_SUCCESS;
+}
+
+static int cmd_workout(int argc, char **argv, int stdout_fd, BOOL compact, BOOL quiet) {
+    NSString *activityName = [[noff_find_arg(argc, argv, "--activity") lowercaseString] copy];
+    NSString *startText = noff_find_arg(argc, argv, "--start");
+    NSString *endText = noff_find_arg(argc, argv, "--end");
+    if (!noff_has_flag(argc, argv, "--confirm")) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"--confirm is required; obtain explicit user consent before writing a workout."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    if (!activityName.length || !startText || !endText) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"Required: --activity <type> --start <datetime> --end <datetime> --confirm."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSDictionary<NSString *, NSNumber *> *activities = @{
+        @"running": @(HKWorkoutActivityTypeRunning), @"walking": @(HKWorkoutActivityTypeWalking),
+        @"cycling": @(HKWorkoutActivityTypeCycling), @"swimming": @(HKWorkoutActivityTypeSwimming),
+        @"hiking": @(HKWorkoutActivityTypeHiking), @"yoga": @(HKWorkoutActivityTypeYoga),
+        @"strength-training": @(HKWorkoutActivityTypeTraditionalStrengthTraining),
+        @"other": @(HKWorkoutActivityTypeOther),
+    };
+    NSNumber *activityNumber = activities[activityName];
+    NSDate *startDate = noff_parse_date(startText), *endDate = noff_parse_date(endText);
+    if (!activityNumber || !startDate || !endDate || [endDate compare:startDate] != NSOrderedDescending) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"Use a supported --activity and a valid range with end after start."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    BOOL swimming = [activityName isEqualToString:@"swimming"];
+    NSString *strokeText = [[noff_find_arg(argc, argv, "--stroke") lowercaseString] copy];
+    NSString *locationText = [[noff_find_arg(argc, argv, "--location") lowercaseString] copy];
+    if ((!swimming && (strokeText.length || locationText.length))
+        || (locationText.length && ![@[@"pool", @"open-water"] containsObject:locationText])) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"--stroke/--location are swimming-only; --location must be pool or open-water."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSDictionary<NSString *, NSNumber *> *strokes = @{
+        @"freestyle": @(HKWorkoutSwimmingStrokeStyleFreestyle),
+        @"backstroke": @(HKWorkoutSwimmingStrokeStyleBackstroke),
+        @"breaststroke": @(HKWorkoutSwimmingStrokeStyleBreaststroke),
+        @"butterfly": @(HKWorkoutSwimmingStrokeStyleButterfly),
+        @"mixed": @(HKWorkoutSwimmingStrokeStyleMixed),
+        @"kickboard": @(HKWorkoutSwimmingStrokeStyleKickboard),
+    };
+    if (strokeText.length && !strokes[strokeText]) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"Unsupported --stroke; use freestyle, backstroke, breaststroke, butterfly, mixed, or kickboard."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    double energyValue = 0, distanceValue = 0;
+    NSString *energyText = noff_find_arg(argc, argv, "--energy-kcal");
+    NSString *distanceText = noff_find_arg(argc, argv, "--distance");
+    if ((energyText && (!hk_parse_finite_number(energyText, &energyValue) || energyValue < 0))
+        || (distanceText && (!hk_parse_finite_number(distanceText, &distanceValue) || distanceValue < 0))) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"Energy and distance must be finite non-negative numbers."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSString *distanceUnitText = [[noff_find_arg(argc, argv, "--distance-unit") lowercaseString] copy];
+    if (!distanceUnitText.length) distanceUnitText = @"m";
+    double distanceMeters = distanceValue;
+    if ([distanceUnitText isEqualToString:@"km"]) distanceMeters *= 1000.0;
+    else if ([distanceUnitText isEqualToString:@"mi"]) distanceMeters *= 1609.344;
+    else if (![distanceUnitText isEqualToString:@"m"]) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"--distance-unit must be m, km, or mi."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    if (!isfinite(distanceMeters)) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            @"Converted distance is outside the supported range."), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSMutableDictionary *metadata = [NSMutableDictionary dictionary];
+    if (swimming && strokeText.length) metadata[HKMetadataKeySwimmingStrokeStyle] = strokes[strokeText];
+    if (swimming && locationText.length) metadata[HKMetadataKeySwimmingLocationType] =
+        [locationText isEqualToString:@"pool"] ? @(HKWorkoutSwimmingLocationTypePool) : @(HKWorkoutSwimmingLocationTypeOpenWater);
+    HKQuantity *energy = energyText ? [HKQuantity quantityWithUnit:[HKUnit kilocalorieUnit] doubleValue:energyValue] : nil;
+    HKQuantity *distance = distanceText ? [HKQuantity quantityWithUnit:[HKUnit meterUnit] doubleValue:distanceMeters] : nil;
+    HKWorkoutType *workoutType = [HKObjectType workoutType];
+    HKWorkout *workout = nil;
+    @try {
+        workout = [HKWorkout workoutWithActivityType:(HKWorkoutActivityType)activityNumber.integerValue
+                                           startDate:startDate endDate:endDate workoutEvents:nil
+                                  totalEnergyBurned:energy totalDistance:distance metadata:metadata.count ? metadata : nil];
+    } @catch (NSException *ex) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
+            [NSString stringWithFormat:@"Invalid workout: %@", ex.reason ?: ex.name]), compact, quiet);
+        return NOFF_EXIT_INVALID_ARGS;
+    }
+    NSMutableSet<HKSampleType *> *writeTypes = [NSMutableSet setWithObject:workoutType];
+    if (energyText) [writeTypes addObject:[HKQuantityType quantityTypeForIdentifier:HKQuantityTypeIdentifierActiveEnergyBurned]];
+    if (distanceText) {
+        HKQuantityTypeIdentifier distId = swimming ? HKQuantityTypeIdentifierDistanceSwimming
+            : ([activityName isEqualToString:@"cycling"] ? HKQuantityTypeIdentifierDistanceCycling : HKQuantityTypeIdentifierDistanceWalkingRunning);
+        HKQuantityType *distType = [HKQuantityType quantityTypeForIdentifier:distId];
+        if (distType) [writeTypes addObject:distType];
+    }
+    NSString *authError = nil;
+    if (!requestHealthKitAccess([NSSet set], writeTypes, &authError)) {
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_AUTHORIZATION_DENIED, authError ?: @"HealthKit workout write access was not granted."), compact, quiet);
+        return NOFF_EXIT_AUTH_DENIED;
+    }
+    NSError *saveError = nil;
+    if (!saveWithAuthRetry(workout, workoutType, &saveError)) {
+        BOOL denied = isHealthKitAuthError(saveError);
+        noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", denied ? NOFF_ERR_AUTHORIZATION_DENIED : NOFF_ERR_INTERNAL_ERROR,
+            saveError.localizedDescription ?: @"HealthKit rejected the workout."), compact, quiet);
+        return denied ? NOFF_EXIT_AUTH_DENIED : NOFF_EXIT_ERROR;
+    }
+    NSMutableDictionary *data = [@{@"uuid": workout.UUID.UUIDString ?: @"", @"activity": activityName,
+        @"start": noff_format_date(startDate), @"end": noff_format_date(endDate), @"saved": @YES} mutableCopy];
+    if (energyText) data[@"energy_kcal"] = @(energyValue);
+    if (distanceText) { data[@"distance_m"] = @(noff_round4(distanceMeters)); data[@"distance_unit_input"] = distanceUnitText; }
+    if (swimming && strokeText.length) data[@"stroke"] = strokeText;
+    if (swimming && locationText.length) data[@"location"] = locationText;
+    noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, @"workout", data), compact, quiet);
+    return NOFF_EXIT_SUCCESS;
+}
+
 #pragma mark - batch (multi-metric read)
 
 // Helper: per-metric quantity reader used by `batch`.
@@ -4229,6 +4588,8 @@ static int healthkit_handler(int argc, char **argv,
         return NOFF_EXIT_INVALID_ARGS;
     }
 
+    if ([subcmd isEqualToString:@"batch-write"]) return cmd_batch_write(argc, argv, stdin_fd, stdout_fd, compact, quiet);
+    if ([subcmd isEqualToString:@"workout"])      return cmd_workout(argc, argv, stdout_fd, compact, quiet);
     if ([subcmd isEqualToString:@"steps"])        return cmd_steps(argc, argv, stdout_fd, compact, quiet);
     if ([subcmd isEqualToString:@"basal-energy"]) return cmd_basal_energy(argc, argv, stdout_fd, compact, quiet);
     if ([subcmd isEqualToString:@"heart-rate"])    return cmd_heart_rate(argc, argv, stdout_fd, compact, quiet);

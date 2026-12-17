@@ -46,6 +46,19 @@ if [[ -d "$APP/PlugIns" ]]; then
   done < <(find "$APP/PlugIns" -maxdepth 1 -type d -name '*.appex' -print0)
 fi
 find "$APP" -name embedded.mobileprovision -delete
+WIDGET="$APP/PlugIns/AgentWidgetExtension.appex"
+[[ -d "$WIDGET" && "$("$PLIST" -c 'Print :MinimumOSVersion' "$WIDGET/Info.plist")" == 15.0 ]] || {
+  echo "error: missing iOS 15 home widget extension" >&2; exit 1;
+}
+for bundle in "$APP" "$WIDGET"; do
+  executable="$bundle/$("$PLIST" -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+  xcrun otool -l "$executable" | awk '
+    $1 == "cmd" { cmd = $2 }
+    $1 == "name" && $2 ~ /\/(AppIntents|ActivityKit)\.framework\// && cmd != "LC_LOAD_WEAK_DYLIB" {
+      print "error: incompatible iOS 15 load command", cmd, $2; bad = 1
+    }
+    END { exit bad ? 1 : 0 }'
+done
 # Sign nested Mach-O code first; bundle signing below seals resources last.
 while IFS= read -r -d '' binary; do
   if file -b "$binary" | grep -q 'Mach-O'; then
@@ -59,6 +72,7 @@ if [[ -d "$APP/PlugIns" ]]; then
   while IFS= read -r -d '' ext; do
     case "$(basename "$ext")" in
       MinisShare.appex) ent=src/ios/ShareExtension/ShareExtension.entitlements ;;
+      AgentWidgetExtension.appex) ent=src/ios/AgentWidget/AgentWidget.entitlements ;;
       MinisFileProvider.appex) ent=src/ios/FileProvider/FileProvider.entitlements ;;
       *) echo "error: no reviewed entitlements for $ext" >&2; exit 1 ;;
     esac
@@ -85,7 +99,7 @@ cat > "$OUT/INSTALL-NOTES.txt" <<'NOTES'
 Minis iOS 15 TrollStore TEST build (optimized Release configuration).
 Install the .ipa through TrollStore, not ordinary certificate sideloading.
 The package uses ad-hoc signatures; successful CI signing is not an install test.
-The iOS 16.2 Live Activity extension is excluded. Apple Weather needs iOS 16+.
+Home widgets require iOS 15. Live Activities require iOS 16.2+. Apple Weather needs iOS 16+.
 Apple-hosted capabilities (push/iCloud/WeatherKit) are not guaranteed by TrollStore.
 WARNING: dedicated TrollStore privileged package. The GUI requires platform,
 persona, no-sandbox, AppDataContainers and AppBundles because a sandboxed GUI
