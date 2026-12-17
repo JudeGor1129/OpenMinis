@@ -219,7 +219,6 @@ def main():
 enum BiometricAuth { static let isAvailable = true }
 // Never write the real shared widget container from a standalone test.
 enum WidgetHomeDataStore { static func clearChatSnapshot() {} }
-enum WidgetHomeDataStore { static func clearChatSnapshot() {} }
 @main enum LockProbe {
     @MainActor static func main() { SessionLockStore.checkDraftNotifications() }
 }
