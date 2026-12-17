@@ -4064,14 +4064,16 @@ static int cmd_workout(int argc, char **argv, int stdout_fd, BOOL compact, BOOL 
             @"--stroke/--location are swimming-only; --location must be pool or open-water."), compact, quiet);
         return NOFF_EXIT_INVALID_ARGS;
     }
-    NSDictionary<NSString *, NSNumber *> *strokes = @{
-        @"freestyle": @(HKWorkoutSwimmingStrokeStyleFreestyle),
-        @"backstroke": @(HKWorkoutSwimmingStrokeStyleBackstroke),
-        @"breaststroke": @(HKWorkoutSwimmingStrokeStyleBreaststroke),
-        @"butterfly": @(HKWorkoutSwimmingStrokeStyleButterfly),
-        @"mixed": @(HKWorkoutSwimmingStrokeStyleMixed),
-        @"kickboard": @(HKWorkoutSwimmingStrokeStyleKickboard),
-    };
+    NSMutableDictionary<NSString *, NSNumber *> *strokes = [@{
+        @"freestyle": @(HKSwimmingStrokeStyleFreestyle),
+        @"backstroke": @(HKSwimmingStrokeStyleBackstroke),
+        @"breaststroke": @(HKSwimmingStrokeStyleBreaststroke),
+        @"butterfly": @(HKSwimmingStrokeStyleButterfly),
+        @"mixed": @(HKSwimmingStrokeStyleMixed),
+    } mutableCopy];
+    if (@available(iOS 16.0, *)) {
+        strokes[@"kickboard"] = @(HKSwimmingStrokeStyleKickboard);
+    }
     if (strokeText.length && !strokes[strokeText]) {
         noff_emit_json(stdout_fd, noff_json_error(TOOL_NAME, @"workout", NOFF_ERR_INVALID_ARGS,
             @"Unsupported --stroke; use freestyle, backstroke, breaststroke, butterfly, mixed, or kickboard."), compact, quiet);
