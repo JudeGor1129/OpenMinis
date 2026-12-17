@@ -1024,27 +1024,27 @@ final class ICloudSharedZoneTransport: NSObject, SyncTransport {
                 let end = min(i + chunk, portables.count)
                 let isLast = end >= portables.count
                 let slice = Array(portables[i..<end])
-                let sliceTypes = Set(slice.map { $0.id.type })
-                h(SyncInboundBatch(
-                    records: slice, deletes: [], sourceDeviceId: nil,
-                    onApplied: isLast ? {
-                        if !earlierChunkRejected { commitFetchedState() }
-                    } : nil,
-                    onRejected: {
-                        earlierChunkRejected = true
-                        // A previously anchored config type with a non-durable
-                        // record must return to full-history mode before any later
-                        // empty poll can move the general timestamp cursor.
-                        for type in sliceTypes where Self.fullHistoryConfigTypes.contains(type) {
-                            UserDefaults.standard.removeObject(forKey: Self.configTypeAnchoredKey(type))
-                            UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorPendingCountKey(type))
-                            let requiredKey = Self.configTypeAnchorRequiredCountKey(type)
-                            let observedCount = byType[type] ?? 0
-                            let previousMinimum = UserDefaults.standard.integer(forKey: requiredKey)
-                            UserDefaults.standard.set(max(previousMinimum, observedCount), forKey: requiredKey)
-                        }
+                let sliceTypes: Set<String> = Set(slice.map { $0.id.type })
+                let applied: (@MainActor () -> Void)? = isLast ? {
+                    if !earlierChunkRejected { commitFetchedState() }
+                } : nil
+                let rejected: (@MainActor () -> Void)? = {
+                    earlierChunkRejected = true
+                    // A previously anchored config type with a non-durable
+                    // record must return to full-history mode before any later
+                    // empty poll can move the general timestamp cursor.
+                    for type in sliceTypes where Self.fullHistoryConfigTypes.contains(type) {
+                        UserDefaults.standard.removeObject(forKey: Self.configTypeAnchoredKey(type))
+                        UserDefaults.standard.removeObject(forKey: Self.configTypeAnchorPendingCountKey(type))
+                        let requiredKey = Self.configTypeAnchorRequiredCountKey(type)
+                        let observedCount = byType[type] ?? 0
+                        let previousMinimum = UserDefaults.standard.integer(forKey: requiredKey)
+                        UserDefaults.standard.set(max(previousMinimum, observedCount), forKey: requiredKey)
                     }
-                ))
+                }
+                let batch = SyncInboundBatch(records: slice, deletes: [], sourceDeviceId: nil,
+                                             onApplied: applied, onRejected: rejected)
+                h(batch)
                 i = end
             }
             if !commitAllowed {

@@ -381,9 +381,7 @@ struct MinisScheduleForm: View {
         .navigationTitle(AppLocalized("Schedule task"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if sessionID != nil {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
         }
     }
 
@@ -523,7 +521,12 @@ struct MinisTodoRoute: Identifiable {
             Button("移除", role: .destructive) { WidgetHomeDataStore.removeCompleted(); refresh() }
         }
         .toolbar {
-            if modal { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { dismiss() }
+                    .disabled(!modal)
+                    .opacity(modal ? 1 : 0)
+                    .accessibilityHidden(!modal)
+            }
         }
     }
 }

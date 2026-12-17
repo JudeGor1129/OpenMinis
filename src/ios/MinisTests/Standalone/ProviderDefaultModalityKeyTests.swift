@@ -58,7 +58,7 @@ struct Modality: OptionSet, Equatable {
 
 enum ProviderType: String, CaseIterable {
     case anthropic, gemini, openAI, openAIResponses, antigravity
-    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported
+    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, customAdapter, unsupported
 
     /// Verbatim from ProviderTypes.swift:42.
     var displayName: String {
@@ -74,6 +74,7 @@ enum ProviderType: String, CaseIterable {
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy China"
         case .workBuddyGlobal: return "WorkBuddy AI"
+        case .customAdapter: return "Custom Adapter"
         case .unsupported: return "Unsupported"
         }
     }
@@ -91,7 +92,7 @@ enum ProviderType: String, CaseIterable {
         case .kimiCode: return .vision
         case .githubCopilot: return .vision
         case .workBuddy: return .textOnly
-        case .workBuddyGlobal: return .textOnly
+        case .workBuddyGlobal, .customAdapter: return .textOnly
         case .unsupported: return .vision
         }
     }
@@ -114,7 +115,7 @@ enum ProviderType: String, CaseIterable {
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy"
         case .workBuddyGlobal: return "WorkBuddy AI"
-        case .unsupported: return nil
+        case .customAdapter, .unsupported: return nil
         }
     }
 }
@@ -177,7 +178,7 @@ var answered = 0
 for t in ProviderType.allCases {
     answered += 1
     check("\(t.rawValue) has a default modality that is not the textOnly fallthrough",
-          t.defaultModality != .textOnly || t == .workBuddy || t == .workBuddyGlobal)
+          t.defaultModality != .textOnly || t == .workBuddy || t == .workBuddyGlobal || t == .customAdapter)
 }
 checkEq("every provider type answers", answered, ProviderType.allCases.count)
 checkEq("Gemini's default is fullMultimodal", ProviderType.gemini.defaultModality, .fullMultimodal)
@@ -185,13 +186,13 @@ checkEq("Antigravity's default is fullMultimodal", ProviderType.antigravity.defa
 for t in [ProviderType.anthropic, .openAI, .openRouter, .openAIResponses, .xAI, .kimiCode, .githubCopilot] {
     checkEq("\(t.rawValue)'s default is vision", t.defaultModality, .vision)
 }
-for t in [ProviderType.workBuddy, .workBuddyGlobal] {
+for t in [ProviderType.workBuddy, .workBuddyGlobal, .customAdapter] {
     checkEq("\(t.rawValue)'s default is textOnly", t.defaultModality, .textOnly)
 }
 // Every default must at least allow image input, or the Vision-Group /
 // image-preflight paths see a provider-default that is worse than useless.
 for t in ProviderType.allCases {
-    let expectsImage = t != .workBuddy && t != .workBuddyGlobal
+    let expectsImage = t != .workBuddy && t != .workBuddyGlobal && t != .customAdapter
     check("\(t.rawValue)'s default imageInput is \(expectsImage)",
           t.defaultModality.contains(.imageInput), expectsImage)
 }
@@ -332,13 +333,13 @@ check("ModelEntry read", !entrySrc.isEmpty)
 // The enum-keyed table stays enum-keyed.
 check("defaultModality switches over the enum, not a string",
       types.contains("var defaultModality: ModelModality {") && types.contains("switch self {"))
-checkEq("it still answers all twelve cases",
+checkEq("it still answers all thirteen cases",
         ["anthropic", "gemini", "openAI", "antigravity", "openRouter",
          "openAIResponses", "xAI", "kimiCode", "githubCopilot", "workBuddy",
-         "workBuddyGlobal", "unsupported"]
-            .filter { types.contains("case .\($0): return .") || types.contains("case .\($0):    return .") }
+         "workBuddyGlobal", "customAdapter", "unsupported"]
+            .filter { types.contains("case .\($0): return .") || types.contains("case .\($0):    return .") || ( $0 == "customAdapter" && types.contains("case .workBuddyGlobal, .customAdapter: return .textOnly")) }
             .count,
-        12)
+        13)
 check("the display names this test mirrors are unchanged",
       types.contains("case .gemini: return \"Google Gemini\"")
         && types.contains("case .xAI: return \"xAI (Grok)\""))

@@ -141,6 +141,68 @@ def source_checks():
                 assert any(start>=lo and end<=hi for lo,hi in allowed), f'unexpected AOJIT test edit lines {start}-{end}'
             assert b'Agent/ISH/AOJITCatalog.swift' in current and b'recorder source and ABI' in current and b'default on' in current
             original=current
+        elif p=='src/ios/MinisTests/Standalone/SupportsReasoningDefaultsTests.swift':
+            # Pin only the exact customAdapter mirror, switch, strict-list and
+            # source-guard updates; every other inherited byte remains frozen.
+            deltas = [
+                (b'workBuddyGlobal, unsupported }', b'workBuddyGlobal, customAdapter, unsupported }', 1),
+                (b'workBuddyGlobal, .unsupported:', b'workBuddyGlobal, .customAdapter, .unsupported:', 2),
+                (b'.workBuddyGlobal, .unsupported]', b'.workBuddyGlobal, .customAdapter, .unsupported]', 1),
+                (b'the strict group includes Anthropic, Gemini, Antigravity, Copilot', b'the strict group includes Anthropic, Gemini, Antigravity, Copilot and customAdapter', 1),
+            ]
+            expected = original
+            for prior, reviewed, count in deltas:
+                assert expected.count(prior) == count, 'reasoning fixture baseline drift'
+                expected = expected.replace(prior, reviewed)
+            assert expected == current, 'unreviewed reasoning fixture change'
+            original = current
+        elif p=='src/ios/MinisTests/Standalone/VoiceCapabilityProbeTests.swift':
+            # Pin the provider enum, non-voice switch, negatives and source guard.
+            deltas = [
+                (b'workBuddyGlobal, antigravity, unsupported', b'workBuddyGlobal, customAdapter, antigravity, unsupported', 1),
+                (b'workBuddyGlobal, .unsupported:', b'workBuddyGlobal, .customAdapter, .unsupported:', 2),
+                (b'.workBuddyGlobal, .unsupported]', b'.workBuddyGlobal, .customAdapter, .unsupported]', 1),
+                (b'it rejects the five no-voice types together', b'it rejects the six no-voice types together', 1),
+            ]
+            expected = original
+            for prior, reviewed, count in deltas:
+                assert expected.count(prior) == count, 'voice fixture baseline drift'
+                expected = expected.replace(prior, reviewed)
+            assert expected == current, 'unreviewed voice fixture change'
+            original = current
+        elif p=='src/ios/MinisTests/Standalone/CatalogRefreshTriggerTests.swift':
+            deltas = [
+                (b'workBuddyGlobal, unsupported', b'workBuddyGlobal, customAdapter, unsupported', 1),
+                (b'case .unsupported: return false', b'case .unsupported, .customAdapter: return false', 1),
+                ('/// Whether `builtInModels` is non-empty — only Copilot is deliberately empty.\n    var hasBuiltInModels: Bool { self != .githubCopilot && self != .workBuddy && self != .workBuddyGlobal && self != .unsupported }'.encode(), '/// `customAdapter` discovers models from its immutable local profile, not OAuth.\n    var hasBuiltInModels: Bool { self != .githubCopilot && self != .workBuddy && self != .workBuddyGlobal && self != .customAdapter && self != .unsupported }'.encode(), 1),
+                (b'exactly three types answer false (openAI, openAIResponses, unsupported)', b'exactly four types answer false (openAI, openAIResponses, customAdapter, unsupported)', 1),
+                (b'["openAI", "openAIResponses", "unsupported"])// A type with NO built-in list must be able to discover, or its picker is empty.\nfor t in ProviderType.allCases where !t.hasBuiltInModels && t != .unsupported {', b'["customAdapter", "openAI", "openAIResponses", "unsupported"])\n// A network-backed type with NO built-in list must support OAuth discovery.\n// customAdapter is deliberately local-profile/API-key backed, not OAuth-backed.\nfor t in ProviderType.allCases where !t.hasBuiltInModels && t != .unsupported && t != .customAdapter {', 1),
+            ]
+            expected = original
+            for prior, reviewed, count in deltas:
+                assert expected.count(prior) == count, 'catalog fixture baseline drift'
+                expected = expected.replace(prior, reviewed, count)
+            assert expected == current, 'unreviewed catalog fixture change'
+            original = current
+        elif p=='src/ios/MinisTests/Standalone/ProviderDefaultModalityKeyTests.swift':
+            deltas = [
+                (b'workBuddyGlobal, unsupported', b'workBuddyGlobal, customAdapter, unsupported', 1),
+                (b'        case .unsupported: return "Unsupported"', b'        case .customAdapter: return "Custom Adapter"\n        case .unsupported: return "Unsupported"', 1),
+                (b'case .workBuddyGlobal: return .textOnly', b'case .workBuddyGlobal, .customAdapter: return .textOnly', 1),
+                (b'case .unsupported: return nil', b'case .customAdapter, .unsupported: return nil', 1),
+                (b't.defaultModality != .textOnly || t == .workBuddy || t == .workBuddyGlobal)', b't.defaultModality != .textOnly || t == .workBuddy || t == .workBuddyGlobal || t == .customAdapter)', 1),
+                (b'[ProviderType.workBuddy, .workBuddyGlobal]', b'[ProviderType.workBuddy, .workBuddyGlobal, .customAdapter]', 1),
+                (b'let expectsImage = t != .workBuddy && t != .workBuddyGlobal', b'let expectsImage = t != .workBuddy && t != .workBuddyGlobal && t != .customAdapter', 1),
+                (b'"workBuddyGlobal", "unsupported"]\n            .filter { types.contains("case .\\($0): return .") || types.contains("case .\\($0):    return .") }', b'"workBuddyGlobal", "customAdapter", "unsupported"]\n            .filter { types.contains("case .\\($0): return .") || types.contains("case .\\($0):    return .") || ( $0 == "customAdapter" && types.contains("case .workBuddyGlobal, .customAdapter: return .textOnly")) }', 1),
+                (b'it still answers all twelve cases', b'it still answers all thirteen cases', 1),
+                (b'        12)\ncheck("the display names this test mirrors are unchanged"', b'        13)\ncheck("the display names this test mirrors are unchanged"', 1),
+            ]
+            expected = original
+            for prior, reviewed, count in deltas:
+                assert expected.count(prior) == count, 'modality fixture baseline drift'
+                expected = expected.replace(prior, reviewed, count)
+            assert expected == current, 'unreviewed modality fixture change'
+            original = current
         elif p=='scripts/ios15/package-trollstore.sh':
             # Only the reviewed home-widget entitlement, packaging rule and install note may change.
             widget_deltas = [

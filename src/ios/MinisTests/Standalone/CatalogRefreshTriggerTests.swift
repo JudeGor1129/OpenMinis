@@ -39,7 +39,7 @@ func checkEq<T: Equatable>(_ l: String, _ a: T, _ b: T) {
 
 enum ProviderType: String, CaseIterable {
     case anthropic, gemini, openAI, openAIResponses, antigravity
-    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported
+    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, customAdapter, unsupported
 
     /// Verbatim from ProviderTypes.swift:76.
     var oauthSupportsModelDiscovery: Bool {
@@ -48,12 +48,12 @@ enum ProviderType: String, CaseIterable {
             return true
         case .openAI:      return false   // fetchModelsOAuth() is compiled-in
         case .openAIResponses: return false
-        case .unsupported: return false
+        case .unsupported, .customAdapter: return false
         }
     }
 
-    /// Whether `builtInModels` is non-empty — only Copilot is deliberately empty.
-    var hasBuiltInModels: Bool { self != .githubCopilot && self != .workBuddy && self != .workBuddyGlobal && self != .unsupported }
+    /// `customAdapter` discovers models from its immutable local profile, not OAuth.
+    var hasBuiltInModels: Bool { self != .githubCopilot && self != .workBuddy && self != .workBuddyGlobal && self != .customAdapter && self != .unsupported }
 }
 
 enum CredentialType { case apiKey, oauth }
@@ -153,10 +153,12 @@ print("\n[2] The capability bit is declarative — every type must answer it")
 var discovery: [String: Bool] = [:]
 for t in ProviderType.allCases { discovery[t.rawValue] = t.oauthSupportsModelDiscovery }
 checkEq("every provider type has an explicit answer", discovery.count, ProviderType.allCases.count)
-checkEq("exactly three types answer false (openAI, openAIResponses, unsupported)",
+checkEq("exactly four types answer false (openAI, openAIResponses, customAdapter, unsupported)",
         discovery.filter { !$0.value }.keys.sorted(),
-        ["openAI", "openAIResponses", "unsupported"])// A type with NO built-in list must be able to discover, or its picker is empty.
-for t in ProviderType.allCases where !t.hasBuiltInModels && t != .unsupported {
+        ["customAdapter", "openAI", "openAIResponses", "unsupported"])
+// A network-backed type with NO built-in list must support OAuth discovery.
+// customAdapter is deliberately local-profile/API-key backed, not OAuth-backed.
+for t in ProviderType.allCases where !t.hasBuiltInModels && t != .unsupported && t != .customAdapter {
     check("\(t.rawValue) has no built-in list, so it MUST support discovery",
           t.oauthSupportsModelDiscovery)
 }

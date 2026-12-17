@@ -142,7 +142,7 @@ final class ProviderInboundRetryCoordinator {
     func submit(instanceID: String, record: PortableRecord?, using applier: @escaping EntryApplier) async -> ProviderInboundApplyDisposition {
         lastApplier = applier
         let result = await serialized {
-            guard self.reloadJournalIfNeeded(), var journal = self.journal else { return .notDurable }
+            guard self.reloadJournalIfNeeded(), var journal = self.journal else { return ProviderInboundApplyDisposition.notDurable }
             let entry: ProviderInboundRetryJournal.Entry
             do {
                 entry = try journal.receive(instanceID: instanceID, record: record)

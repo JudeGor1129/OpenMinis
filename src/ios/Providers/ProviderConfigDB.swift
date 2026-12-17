@@ -1194,7 +1194,8 @@ actor ProviderConfigDB {
         guard rc == SQLITE_ROW else { throw SnapshotCommitError.sqlite(rc) }
         var material = Data()
         for column in 0..<18 {
-            let type = sqlite3_column_type(stmt, column)
+            let sqliteColumn = Int32(column)
+            let type = sqlite3_column_type(stmt, sqliteColumn)
             var payload = Data()
             let tag: UInt8
             switch type {
@@ -1202,24 +1203,24 @@ actor ProviderConfigDB {
                 tag = 0
             case SQLITE_INTEGER:
                 tag = 1
-                var value = UInt64(bitPattern: sqlite3_column_int64(stmt, column)).bigEndian
+                var value = UInt64(bitPattern: sqlite3_column_int64(stmt, sqliteColumn)).bigEndian
                 withUnsafeBytes(of: &value) { payload.append(contentsOf: $0) }
             case SQLITE_FLOAT:
                 tag = 2
-                var value = sqlite3_column_double(stmt, column).bitPattern.bigEndian
+                var value = sqlite3_column_double(stmt, sqliteColumn).bitPattern.bigEndian
                 withUnsafeBytes(of: &value) { payload.append(contentsOf: $0) }
             case SQLITE_TEXT:
                 tag = 3
-                let count = Int(sqlite3_column_bytes(stmt, column))
+                let count = Int(sqlite3_column_bytes(stmt, sqliteColumn))
                 if count > 0 {
-                    guard let bytes = sqlite3_column_text(stmt, column) else { throw SnapshotCommitError.incompleteRead }
+                    guard let bytes = sqlite3_column_text(stmt, sqliteColumn) else { throw SnapshotCommitError.incompleteRead }
                     payload = Data(bytes: UnsafeRawPointer(bytes), count: count)
                 }
             case SQLITE_BLOB:
                 tag = 4
-                let count = Int(sqlite3_column_bytes(stmt, column))
+                let count = Int(sqlite3_column_bytes(stmt, sqliteColumn))
                 if count > 0 {
-                    guard let bytes = sqlite3_column_blob(stmt, column) else { throw SnapshotCommitError.incompleteRead }
+                    guard let bytes = sqlite3_column_blob(stmt, sqliteColumn) else { throw SnapshotCommitError.incompleteRead }
                     payload = Data(bytes: UnsafeRawPointer(bytes), count: count)
                 }
             default:
