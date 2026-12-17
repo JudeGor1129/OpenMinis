@@ -35,7 +35,16 @@ check("xhigh uses the model capability gate", 'static func supportsXhighEffort(_
 check("Sonnet 5.5 OFF maps to between_tools; Claude 5 fallback is low effort", 'case .betweenTools:' in client and 'thinking = ["type": "between_tools"]' in client and 'case .lowEffort:' in client and 'effort = "low"' in client)
 check("request patcher keeps the mutated effort variable mutable", 'var effort = takeThinkingEffort()' in client)
 app_project = (ROOT / "src/ios/Minis.xcodeproj/project.pbxproj").read_text()
-check("main App target reports marketing version 1.17", app_project.count("MARKETING_VERSION = 1.17;") == 2 and "PRODUCT_BUNDLE_IDENTIFIER = com.openminis.app;" in app_project)
+app_target_list = re.search(
+    r'Build configuration list for PBXNativeTarget "Minis" \*/ = \{.*?buildConfigurations = \(\s*(.*?)\s*\);',
+    app_project, re.S)
+app_config_ids = re.findall(r'([A-F0-9]+) /\* (?:Debug|Release) \*/', app_target_list.group(1)) if app_target_list else []
+def app_config_matches(config_id):
+    match = re.search(rf'\b{re.escape(config_id)} /\* (?:Debug|Release) \*/ = \{{(.*?)\n\s*\}};', app_project, re.S)
+    return bool(match and 'MARKETING_VERSION = 1.17;' in match.group(1) and
+                'PRODUCT_BUNDLE_IDENTIFIER = com.openminis.app;' in match.group(1))
+check("main App target Debug and Release report marketing version 1.17",
+      len(app_config_ids) == 2 and all(app_config_matches(config_id) for config_id in app_config_ids))
 ua = re.search(r'"User-Agent": "claude-cli/([0-9.]+)', client)
 check("measured Claude CLI clears Fable 5.2's 2.1.290 gate", bool(ua) and tuple(map(int, ua.group(1).split("."))) >= (2, 1, 290))
 betas = client.split("let mimicryBetas = [", 1)[1].split("]", 1)[0]
