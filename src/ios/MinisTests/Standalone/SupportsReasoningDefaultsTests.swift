@@ -54,7 +54,7 @@ struct Modality: OptionSet, Equatable {
 }
 
 enum ProviderType { case anthropic, gemini, openAI, openAIResponses, antigravity
-                    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, unsupported }
+                    case openRouter, xAI, kimiCode, githubCopilot, workBuddy, workBuddyGlobal, customAdapter, unsupported }
 
 struct Instance { var id: String; var providerType: ProviderType; var customBaseURL: String? }
 
@@ -102,7 +102,7 @@ func entryAllowsReasoning(_ entry: ModelEntry, instance: Instance?) -> Bool {
         return instance.customBaseURL?.isEmpty == false          // custom/local base only
     case .openRouter, .xAI, .kimiCode:
         return true
-    case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:
+    case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported:
         return false
     }
 }
@@ -169,7 +169,7 @@ check("direct Anthropic + explicit false → hidden (authoritative)",
 // The permissive / strict split, asserted per provider type so a type moving
 // group is visible here.
 let permissive: [ProviderType] = [.openRouter, .xAI, .kimiCode]
-let strict: [ProviderType] = [.anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported]
+let strict: [ProviderType] = [.anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported]
 for t in permissive {
     check("explicit false is rescued for a permissive provider",
           entryAllowsReasoning(entry("m", false), instance: Instance(id: "i", providerType: t, customBaseURL: nil)))
@@ -315,8 +315,8 @@ check("…and reads the EFFECTIVE model, not baseModel",
       vm.contains("entry.model.supportsReasoning != false"))
 check("the permissive group is openRouter / xAI / kimiCode",
       vm.contains("case .openRouter, .xAI, .kimiCode:\n            return true"))
-check("the strict group includes Anthropic, Gemini, Antigravity, Copilot",
-      vm.contains("case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .unsupported:\n            return false"))
+check("the strict group includes Anthropic, Gemini, Antigravity, Copilot and customAdapter",
+      vm.contains("case .anthropic, .gemini, .antigravity, .githubCopilot, .workBuddy, .workBuddyGlobal, .customAdapter, .unsupported:\n            return false"))
 check("a custom OpenAI base is what rescues an explicit false",
       vm.contains("return instance.customBaseURL?.isEmpty == false"))
 check("a group binding shows the toggle when ANY member allows reasoning",

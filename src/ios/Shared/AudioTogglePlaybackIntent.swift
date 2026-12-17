@@ -32,3 +32,4 @@ struct AudioTogglePlaybackIntent: LiveActivityIntent {
         return .result()
     }
 }
+#endif
