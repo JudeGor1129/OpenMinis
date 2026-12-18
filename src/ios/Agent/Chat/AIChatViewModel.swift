@@ -6483,15 +6483,24 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // image bytes are removed first.
             trimOldImagesFromHistory()
 
+            let activeModelForBudget = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
+            let contextSkillSessionId = (helperConfig == nil && !programmaticSilentTurn) ? sessionId : nil
+            let pendingContextSkill = contextSkillSessionId.flatMap {
+                SkillStore.shared.pendingContextSkill(for: $0)
+            }
+            var requestSystemPrompt = userSystemPrompt
+            if let pendingContextSkill {
+                requestSystemPrompt += "\n\n" + pendingContextSkill.prompt
+            }
+
             // [T-ctx-measure-outbound] The system prompt and tool schemas ride
             // on every request; measure them exactly for this iteration (they
             // can change mid-loop, e.g. the helper wrap-up path) so the guards
             // below and the calibration pair see the real fixed share.
             let fixedStarted = PerfProbe.pipelineTick()
-            contextFixedTokens = fixedContextCache.measure(systemPrompt: userSystemPrompt, tools: tools)
+            contextFixedTokens = fixedContextCache.measure(systemPrompt: requestSystemPrompt, tools: tools)
             PerfProbe.recordPipeline(.fixedEstimate, since: fixedStarted)
 
-            let activeModelForBudget = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
             lastTokenBudgetSnapshot = TokenBudgetManager.snapshot(
                 modelId: activeModelForBudget.id,
                 contextWindow: effectiveContextWindow(for: activeModelForBudget),
@@ -6789,7 +6798,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 provider: provider,
                 messages: contextHistory,
                 baseSystemPrompt: baseSystemPrompt,
-                systemPrompt: userSystemPrompt,
+                systemPrompt: requestSystemPrompt,
+                contextTriggeredFragment: pendingContextSkill?.prompt,
                 tools: tools,
                 model: activeModel,
                 lastContextTokens: dispatchInputTokens,
@@ -6857,6 +6867,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     }
                 }
                 userSystemPrompt += memoryStatusFragment
+                requestSystemPrompt = userSystemPrompt
+                if let pendingContextSkill {
+                    requestSystemPrompt += "\n\n" + pendingContextSkill.prompt
+                }
                 fallbackTrigger += 1
                 if !fallbackReasons.isEmpty {
                     // Resync the assistant message index by its stable id before
@@ -7009,7 +7023,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     let reminderStream = try await streamWithAutoRetry(
                         provider: provider,
                         messages: applyRequestImageBudget(tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()),
-                        systemPrompt: userSystemPrompt,
+                        systemPrompt: requestSystemPrompt,
                         tools: tools,
                         maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
                         chatMessage: messages[msgIdx]
@@ -7098,7 +7112,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         provider: provider,
                         messages: applyRequestImageBudget(effectiveAgentHistory()),
                         baseSystemPrompt: baseSystemPrompt,
-                        systemPrompt: userSystemPrompt,
+                        systemPrompt: requestSystemPrompt,
+                        contextTriggeredFragment: pendingContextSkill?.prompt,
                         tools: tools,
                         model: activeModel,
                         lastContextTokens: dispatchInputTokens,
@@ -7121,7 +7136,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                         let retryStream = try await streamWithAutoRetry(
                             provider: provider,
                             messages: applyRequestImageBudget(effectiveAgentHistory()),
-                            systemPrompt: userSystemPrompt,
+                            systemPrompt: requestSystemPrompt,
                             tools: tools,
                             maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
                             chatMessage: messages[msgIdx]
@@ -7173,7 +7188,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                             provider: provider,
                             messages: applyRequestImageBudget(effectiveAgentHistory()),
                             baseSystemPrompt: baseSystemPrompt,
-                            systemPrompt: userSystemPrompt,
+                            systemPrompt: requestSystemPrompt,
+                            contextTriggeredFragment: pendingContextSkill?.prompt,
                             tools: tools,
                             model: activeModel,
                             lastContextTokens: dispatchInputTokens,
@@ -7192,6 +7208,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let assistantText = streamResult.assistantText
             let toolEntries = streamResult.toolEntries
             let stopReason = streamResult.stopReason
+            let completedContextRequest = !Task.isCancelled && !userDidCancel && !streamResult.isStreamInterrupted
+                && stopReason != nil && (!assistantText.isEmpty || !toolEntries.isEmpty
+                    || !(streamResult.reasoningContent ?? "").isEmpty || stopReason == .refusal || stopReason == .maxTokens)
             turnUsage = streamResult.turnUsage
             logger.info("📐 Context after API: latestContextTokens=\(turnUsage.latestContextTokens) (in:\(turnUsage.inputTokens) cache_read:\(turnUsage.cacheReadTokens) cache_create:\(turnUsage.cacheCreationTokens))")
             // [T-ios-context-usage-realtime-crossing] Every API call in the
@@ -7211,6 +7230,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     turnUsage.estimatedFixedTokens = contextFixedTokens
                     turnUsage.calibrationModelId = servedModelId
                 }
+                // Only provider-reported usage can arm a context-triggered Skill.
+                // Estimates, compaction, title generation, and helper/silent turns
+                // never enter this state machine.
+                if completedContextRequest, let triggerSessionId = contextSkillSessionId {
+                    _ = SkillStore.shared.observeContextSkillUsage(
+                        sessionId: triggerSessionId,
+                        actualInputTokens: turnUsage.latestContextTokens,
+                        contextWindowTokens: (ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel).contextWindowTokens
+                    )
+                }
                 lastInLoopCompactionMadeNoProgress = false
                 // [T-ctx-valve-rearm] An accepted request is fresh evidence, so
                 // the once-per-evidence uncalibrated send is available again.
@@ -7220,6 +7249,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // provider accepted a same-size request. A rejection does not
                 // re-arm it, so a real overflow still stops.
                 sentPastExtrapolatedLimitThisLoop = false
+            }
+            // A completed provider response consumes the one-shot delivery even
+            // when usage is absent or the model refuses. Transport failures and
+            // cancelled/interrupted streams leave it pending.
+            if let triggerSessionId = contextSkillSessionId,
+               let pendingContextSkill,
+               completedContextRequest {
+                _ = SkillStore.shared.consumeContextSkill(
+                    sessionId: triggerSessionId,
+                    skillId: pendingContextSkill.skillId
+                )
             }
             if let snapshot = lastTokenBudgetSnapshot, turnUsage.latestContextTokens > 0 {
                 await ChatStore.shared.recordTokenBudgetSample(

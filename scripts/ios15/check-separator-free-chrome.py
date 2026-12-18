@@ -49,6 +49,10 @@ def check_capsule_alignment_and_more_tint(chrome_source, chat_source):
     assert '.contentShape(Rectangle())' in style
     slot = block(chrome_source, 'struct MinisToolbarCapsuleIconSlot:')
     assert 'content.frame(width: 44, height: 44)' in slot
+    home_slot = block(chrome_source, 'struct MinisToolbarIconHitSlot:')
+    assert 'content.frame(width: 44, height: 44).contentShape(Rectangle())' in home_slot
+    assert 'content.frame(width: 36, height: 44).contentShape(Rectangle())' in home_slot
+    assert '.padding(.horizontal, 4)' in style
     more = block(chat_source, 'struct ChatTrailingMenuButton:')
     for signature in ('func makeUIView(', 'func updateUIView('):
         lifecycle = block(more, signature)
@@ -316,11 +320,16 @@ for edge in ('leading', 'trailing'):
     negative_fixtures.append((f'asymmetric {edge} material', bad, chat))
 for old, new in (
     ('.buttonStyle(MinisToolbarCapsuleButtonStyle())', '.buttonStyle(MinisToolbarCapsuleButtonStyle()).offset(x: 2)'),
-    ('.frame(minWidth: 44, minHeight: 44)', '.frame(minWidth: 40, minHeight: 40)'),
-    ('content.frame(width: 44, height: 44)', 'content.frame(width: 40, height: 40)')):
+    ('.frame(minWidth: 44, minHeight: 44)', '.frame(minWidth: 40, minHeight: 40)')):
     bad = chrome.replace(old, new, 1)
     assert bad != chrome
     negative_fixtures.append((old, bad, chat))
+for component, width in (('MinisToolbarCapsuleIconSlot', 44), ('MinisToolbarIconHitSlot', 44), ('MinisToolbarIconHitSlot', 36)):
+    source = code(chrome)
+    original = block(source, f'struct {component}:')
+    changed = original.replace(f'content.frame(width: {width}, height: 44)', 'content.frame(width: 32, height: 40)', 1)
+    assert changed != original
+    negative_fixtures.append((f'{component} width {width}', source.replace(original, changed, 1), chat))
 chat_code = code(chat)
 more = block(chat_code, 'struct ChatTrailingMenuButton:')
 for signature in ('func makeUIView(', 'func updateUIView('):

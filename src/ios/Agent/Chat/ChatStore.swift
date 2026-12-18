@@ -1403,7 +1403,7 @@ actor ChatStore {
 
     /// Nullable TEXT column → String?. Distinguishes SQL NULL (nil) from an
     /// empty string, matching the previous `.map { String(cString: $0) }` shape.
-    private static func colTextOpt(_ stmt: OpaquePointer?, _ col: Int32) -> String? {
+    nonisolated private static func colTextOpt(_ stmt: OpaquePointer?, _ col: Int32) -> String? {
         guard sqlite3_column_type(stmt, col) != SQLITE_NULL,
               let ptr = sqlite3_column_text(stmt, col) else { return nil }
         let len = Int(sqlite3_column_bytes(stmt, col))
@@ -2034,61 +2034,132 @@ actor ChatStore {
         return cap("🔧 " + tu.name)
     }
 
-    /// Search sessions by keyword across title and message text content.
-    /// Returns matching sessions with a snippet of the first matching message (if matched in messages).
-    struct SearchResult {
+    /// Title matches first, then the newest body matches, one result per chat.
+    struct SearchResult: @unchecked Sendable {
         let session: ChatSession
-        /// The matched text snippet from messages, or nil if only title matched.
         let matchSnippet: String?
-        /// Whether the title matched the query.
         let titleMatched: Bool
     }
 
-    func searchSessions(query: String) -> [SearchResult] {
-        guard !query.isEmpty else { return [] }
-        let likePattern = "%\(query)%"
-        // Find sessions where title matches OR any message text contains the query
-        let sql = """
-            SELECT DISTINCT s.id, s.title, s.model_id, s.created_at, s.updated_at, s.category,
-                   (SELECT m2.parts_json FROM messages m2
-                    WHERE m2.session_id = s.id AND m2.parts_json LIKE ?
-                    ORDER BY m2.sort_order DESC LIMIT 1)
-            FROM sessions s
-            LEFT JOIN messages m ON m.session_id = s.id
-            WHERE s.title LIKE ? OR m.parts_json LIKE ?
-            GROUP BY s.id
-            ORDER BY s.updated_at DESC
+    static func sessionSearchQuery(_ input: String) -> String {
+        input.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated private static let sessionSearchCompareOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+
+    func searchSessions(query: String, excluding lockedIDs: Set<String>) async -> [SearchResult] {
+        let query = Self.sessionSearchQuery(query)
+        guard !query.isEmpty, db != nil, !Task.isCancelled else { return [] }
+        let path = dbURL.path
+        // A separate read-only WAL snapshot keeps typing out of the queue that
+        // loads and saves conversations. Each worker owns its SQLite handle.
+        let worker = Task.detached(priority: .userInitiated) {
+            Self.readSessionSearch(path: path, query: query, excluding: lockedIDs)
+        }
+        return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+    }
+
+    /// Ignore unknown and non-text parts without materializing tool or media payloads.
+    private struct SearchTextPart: Decodable {
+        let text: String?
+        private enum CodingKeys: String, CodingKey { case type, value }
+        init(from decoder: Decoder) throws {
+            let row = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try? row.decode(String.self, forKey: .type)
+            text = kind == "text" ? (try? row.decode(String.self, forKey: .value)) : nil
+        }
+    }
+
+    nonisolated private static func readSessionSearch(path: String, query: String, excluding lockedIDs: Set<String>) -> [SearchResult] {
+        var reader: OpaquePointer?
+        defer { if let reader { sqlite3_close(reader) } }
+        guard !Task.isCancelled, sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        sqlite3_busy_timeout(reader, 200)
+        guard !Task.isCancelled else { return [] }
+
+        let canPrefilter = query.utf8.count <= 512 && query.utf8.allSatisfy { (32...126).contains($0) }
+        // Check title and lock state before touching messages. Each remaining
+        // session gets a single backwards walk of idx_messages_session.
+        let sessionsSQL = """
+            SELECT id, title, model_id, created_at, updated_at, category, source, pinned_at, folder_id,
+                   remote_origin_device_id, last_synced_at
+            FROM sessions WHERE parent_session_id IS NULL
+            ORDER BY updated_at DESC, id ASC
             """
-        var stmt: OpaquePointer?
-        var results: [SearchResult] = []
+        // SQLite lower() is ASCII-only. For JSON strings containing escapes or
+        // non-ASCII bytes, include the row and let Foundation do Unicode matching.
+        let prefilter = canPrefilter ? """
+            AND (instr(lower(parts_json), lower(?2)) > 0 OR instr(parts_json, char(92)) > 0
+                 OR parts_json GLOB '*[^ -~]*')
+            """ : ""
+        let messagesSQL = "SELECT parts_json FROM messages WHERE session_id = ?1 \(prefilter) ORDER BY sort_order DESC"
+        var sessionRows: OpaquePointer?
+        var messageRows: OpaquePointer?
+        defer { sqlite3_finalize(messageRows); sqlite3_finalize(sessionRows) }
+        guard sqlite3_prepare_v2(reader, sessionsSQL, -1, &sessionRows, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(reader, messagesSQL, -1, &messageRows, nil) == SQLITE_OK else { return [] }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let decoder = JSONDecoder()
+        if canPrefilter {
+            sqlite3_bind_text(messageRows, 2, (query as NSString).utf8String, -1, transient)
+        }
 
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, (likePattern as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (likePattern as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (likePattern as NSString).utf8String, -1, nil)
+        var titleHits: [SearchResult] = []
+        var bodyHits: [SearchResult] = []
+        while !Task.isCancelled, sqlite3_step(sessionRows) == SQLITE_ROW {
+            guard let id = colTextOpt(sessionRows, 0), !lockedIDs.contains(id),
+                  let modelID = colTextOpt(sessionRows, 2) else { continue }
+            let title = colTextOpt(sessionRows, 1)
+            let titleMatched = title?.precomposedStringWithCompatibilityMapping.range(of: query, options: Self.sessionSearchCompareOptions) != nil
+            var snippet: String?
+            if !titleMatched {
+                sqlite3_bind_text(messageRows, 1, (id as NSString).utf8String, -1, transient)
+                snippet = searchMessageSnippet(messageRows, query: query, decoder: decoder)
+                sqlite3_reset(messageRows) // keep the prefilter binding across sessions
+            }
+            guard titleMatched || snippet != nil else { continue }
+            var session = ChatSession(
+                id: id, title: title, category: colTextOpt(sessionRows, 5), modelId: modelID,
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(sessionRows, 3)),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(sessionRows, 4)), lastMessage: snippet
+            )
+            session.source = colTextOpt(sessionRows, 6)
+            if sqlite3_column_type(sessionRows, 7) != SQLITE_NULL {
+                session.pinnedAt = Date(timeIntervalSince1970: sqlite3_column_double(sessionRows, 7))
+            }
+            session.folderId = colTextOpt(sessionRows, 8)
+            session.remoteDeviceId = colTextOpt(sessionRows, 9)
+            if sqlite3_column_type(sessionRows, 10) != SQLITE_NULL {
+                session.lastSyncedAt = Date(timeIntervalSince1970: sqlite3_column_double(sessionRows, 10))
+            }
+            let hit = SearchResult(session: session, matchSnippet: snippet, titleMatched: titleMatched)
+            if titleMatched { titleHits.append(hit) } else { bodyHits.append(hit) }
+        }
+        return Task.isCancelled ? [] : titleHits + bodyHits
+    }
 
-            let lowerQuery = query.lowercased()
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = String(cString: sqlite3_column_text(stmt, 0))
-                let title = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
-                let modelId = String(cString: sqlite3_column_text(stmt, 2))
-                let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
-                let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
-                let category = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
-                let matchedPartsJSON = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
-
-                let titleMatched = title?.lowercased().contains(lowerQuery) == true
-                let snippet = matchedPartsJSON.flatMap { extractTextFromPartsJSON($0) }
-
-                let session = ChatSession(
-                    id: id, title: title, category: category, modelId: modelId,
-                    createdAt: createdAt, updatedAt: updatedAt, lastMessage: snippet
-                )
-                results.append(SearchResult(session: session, matchSnippet: snippet, titleMatched: titleMatched))
+    nonisolated private static func searchMessageSnippet(_ rows: OpaquePointer?, query: String, decoder: JSONDecoder) -> String? {
+        while !Task.isCancelled, sqlite3_step(rows) == SQLITE_ROW {
+            guard let bytes = sqlite3_column_blob(rows, 0) else { continue }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(rows, 0)))
+            guard let parts = try? decoder.decode([SearchTextPart].self, from: data) else { continue }
+            for part in parts {
+                guard !Task.isCancelled else { return nil }
+                guard var text = part.text else { continue }
+                text = RawMessage.stripSystemReminders(text)
+                while let start = text.range(of: "<user-attached-files>") {
+                    let end = text.range(of: "</user-attached-files>", range: start.upperBound..<text.endIndex)
+                    text.removeSubrange(start.lowerBound..<(end?.upperBound ?? text.endIndex))
+                }
+                if text.contains("[attached ") || text.contains("[image omitted to save context") {
+                    text = RawMessage.stripAttachmentMarkers(text)
+                }
+                text = text.precomposedStringWithCompatibilityMapping
+                guard text.range(of: query, options: Self.sessionSearchCompareOptions) != nil else { continue }
+                return keywordSnippet(from: text, keywords: [query], maxLength: 180)
             }
         }
-        sqlite3_finalize(stmt)
-        return results
+        return nil
     }
 
     // MARK: - Sessions Get Tool
@@ -2290,13 +2361,13 @@ actor ChatStore {
     }
 
     /// Extract up to maxLength characters around the earliest match, plus truncation marks.
-    static func keywordSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
+    nonisolated static func keywordSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
         guard maxLength > 0, !text.isEmpty else { return "" }
 
         // Case conversion can change encoded lengths. Keep all indices in the original text.
         var earliest = text.endIndex
         for keyword in keywords where !keyword.isEmpty {
-            guard let match = text.range(of: keyword, options: .caseInsensitive) else { continue }
+            guard let match = text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
             earliest = min(earliest, match.lowerBound)
             if earliest == text.startIndex { break }
         }
@@ -2986,6 +3057,9 @@ actor ChatStore {
     }
 
     func deleteSession(_ id: String) {
+        // Context-trigger state is device-local and must disappear with the
+        // session; it is intentionally not part of the cloud tombstone.
+        Task { @MainActor in SkillStore.shared.removeContextSkillState(sessionId: id) }
         // FULL: removes a row from the set.
         invalidateSessionListCache()
         // [T-p1-delegate-task] Cascade to child (helper) sessions FIRST — they
@@ -3019,6 +3093,7 @@ actor ChatStore {
     /// noisy round-trip and risk a delete-loop with peers that haven't
     /// yet drained the same tombstone.
     func deleteSessionLocalOnly(_ id: String) {
+        Task { @MainActor in SkillStore.shared.removeContextSkillState(sessionId: id) }
         // Inbound peer delete: the peer already tombstoned the children, so
         // mirror the cascade locally without re-queueing cloud deletes.
         for childId in childSessionIds(of: id) {

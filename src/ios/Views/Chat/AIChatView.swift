@@ -439,6 +439,7 @@ struct AIChatView: View {
     @State private var showModelPicker = false
     @State private var showThinkingLevelSheet = false
     @State private var showSessionSkills = false
+    @State private var scheduledChat: MinisScheduleTarget?
     @State private var showSessionMCPs = false
     @State private var showSessionMemory = false
     @State private var showEnhancedCacheAlert = false
@@ -1282,6 +1283,10 @@ struct AIChatView: View {
         }
         .sheet(item: $screenshotPreview) { preview in
             ChatScreenshotPreviewSheet(image: preview.image)
+        }
+        .sheet(item: $scheduledChat) { target in
+            NavigationView { MinisScheduleForm(sessionID: target.id) }
+                .navigationViewStyle(.stack)
         }
         .sheet(isPresented: $showSessionSkills) {
             // Pass the real id (nil for a draft) plus an ensure-session closure
@@ -2230,6 +2235,10 @@ struct AIChatView: View {
         ChatTrailingMenuButton(
             onShareSession: { showsChatShare = true },
             onSearchSession: beginSessionSearch,
+            onScheduleTask: {
+                guard let id = vm.sessionId, !id.isEmpty, !SessionLockStore.shared.isLocked(id) else { return }
+                scheduledChat = MinisScheduleTarget(id: id)
+            },
             onToggleSessionAwake: toggleKeepScreenAwakeForChat,
             onToggleScreenSaver: toggleScreenSaverForChat,
             screenSaverNow: screenSaverNowForChat,
@@ -6229,6 +6238,7 @@ private struct ChatTrailingMenu: View, Equatable {
 private struct ChatTrailingMenuButton: UIViewRepresentable {
     let onShareSession: () -> Void
     let onSearchSession: () -> Void
+    let onScheduleTask: () -> Void
     let onToggleSessionAwake: () -> Void
     let onToggleScreenSaver: () -> Void
     let screenSaverNow: Bool
@@ -6355,6 +6365,8 @@ private struct ChatTrailingMenuButton: UIViewRepresentable {
         var items = [
             MinisToolbarMenuItem(title: AppLocalized("Share Conversation"), icon: "square.and.arrow.up", action: onShareSession),
             MinisToolbarMenuItem(title: AppLocalized("Search in Conversation"), icon: "magnifyingglass", action: onSearchSession),
+            MinisToolbarMenuItem(title: AppLocalized("Schedule task"), icon: "calendar.badge.plus",
+                                 attributes: hasSession ? [] : [.disabled], action: onScheduleTask),
             MinisToolbarMenuItem(title: AppLocalized("Keep Screen Awake"), icon: "sun.max", checked: AlwaysOnController.shared.effective(for: sessionKey), action: onToggleSessionAwake),
             MinisToolbarMenuItem(title: AppLocalized("Use Screen Saver"), icon: "moon", checked: AlwaysOnController.shared.isScreenSaverEnabled(for: sessionKey), action: onToggleScreenSaver),
             MinisToolbarMenuItem(title: AppLocalized("New Chat"), icon: "square.and.pencil", action: onNewChat),
@@ -6537,9 +6549,10 @@ private struct MoveToSessionSheet: View {
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchSessions(query: query)
+            let locks = SessionLockStore.shared
+            let results = await ChatStore.shared.searchSessions(query: query, excluding: locks.lockedSessionIds)
             if !Task.isCancelled {
-                searchResults = results.map(\.session)
+                searchResults = results.map(\.session).filter { !locks.isLocked($0.id) }
             }
         }
     }

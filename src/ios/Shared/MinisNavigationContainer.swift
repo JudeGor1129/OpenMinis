@@ -535,6 +535,17 @@ struct MinisToolbarCapsule<Content: View>: View {
     }
 }
 
+struct MinisToolbarIconHitSlot: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.frame(width: 44, height: 44).contentShape(Rectangle())
+        } else {
+            // The shared pre-26 capsule ButtonStyle adds 4pt on each side.
+            content.frame(width: 36, height: 44).contentShape(Rectangle())
+        }
+    }
+}
+
 struct MinisToolbarCapsuleIconSlot: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) { content }

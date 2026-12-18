@@ -63,4 +63,46 @@ final class ProviderAdapterBindingTests: XCTestCase {
         XCTAssertThrowsError(try ProviderAdapterBinding(preserving: Data()))
         XCTAssertThrowsError(try ProviderAdapterBinding(preserving: Data(repeating: 1, count: ProviderAdapterBinding.maximumBytes + 1)))
     }
+
+    func testCredentialFreeTemplateRoundTripsWithoutReplacingOrigin() throws {
+        var original = ProviderAdapterDraft()
+        original.origin = "https://destination.example"
+        original.base = "/v2"
+        original.responses = true
+        original.inference = "responses"
+        original.models = "models"
+        original.headers = "{\"x-region\":\"west\"}"
+        var templateData = try original.exportTemplateData()
+        let text = try XCTUnwrap(String(data: templateData, encoding: .utf8))
+        XCTAssertFalse(text.localizedCaseInsensitiveContains("destination.example"))
+        XCTAssertFalse(text.localizedCaseInsensitiveContains("authorization"))
+        XCTAssertFalse(text.localizedCaseInsensitiveContains("api-key"))
+
+        var destination = ProviderAdapterDraft()
+        destination.origin = "https://other.example"
+        try destination.importTemplate(templateData)
+        XCTAssertEqual(destination.origin, "https://other.example")
+        XCTAssertEqual(destination.base, "/v2")
+        XCTAssertTrue(destination.responses)
+        XCTAssertEqual(try destination.makeBinding().verifiedSnapshot().profile.wireProtocol, "openai-responses")
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: templateData) as? [String: Any])
+        object["api_key"] = "must-not-import"
+        templateData = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertThrowsError(try destination.importTemplate(templateData))
+    }
+
+    func testTemplateRejectsInlineCredentialHeadersAndUnknownFields() throws {
+        var draft = ProviderAdapterDraft()
+        draft.origin = "https://relay.example"
+        draft.headers = "{\"x-api-key\":\"public-looking-but-secret\"}"
+        XCTAssertThrowsError(try draft.exportTemplateData())
+
+        draft.headers = "{}"
+        var data = try draft.exportTemplateData()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["futureField"] = true
+        data = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertThrowsError(try draft.importTemplate(data))
+    }
 }

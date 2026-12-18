@@ -419,7 +419,10 @@ do {
     check("…and the pair is stamped for persistence",
           vm.contains("turnUsage.estimatedRequestTokens = lastDispatchEstimate"))
     check("the fixed share is measured every iteration with exact run-local invalidation",
-          vm.contains("contextFixedTokens = fixedContextCache.measure(systemPrompt: userSystemPrompt, tools: tools)")
+          vm.contains("contextFixedTokens = fixedContextCache.measure(systemPrompt: requestSystemPrompt, tools: tools)")
+          && vm.contains("var requestSystemPrompt = userSystemPrompt")
+          && vm.contains("systemPrompt: requestSystemPrompt,")
+          && vm.contains("contextTriggeredFragment: pendingContextSkill?.prompt")
           && vm.contains("var fixedContextCache = FixedContextTokenCache()")
           && source("Agent/Chat/ContextPolicy.swift").contains("let estimate = ContextSizeMeter.estimateFixedTokens(systemPrompt: systemPrompt, tools: tools)"))
 

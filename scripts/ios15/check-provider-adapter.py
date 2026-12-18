@@ -103,6 +103,12 @@ check('config.httpCookieStorage = nil' in wire and 'config.httpCookieStorage = n
 check('OpenAIModelsCache' not in models and 'modelsRequest(credential:' in models and 'limit = 4 * 1024 * 1024' in models, 'explicit discovery endpoint, isolated cache and size bound')
 check('ProviderAdapterFields(draft:' in setup and 'ProviderAdapterEditor(instance:' in editor and 'try await db.saveAdapterBinding' in form, 'add and edit UI connected')
 check('origin = old.origin' in draft and 'lockedOrigin: record.binding != nil' in form and 'destination.origin == draft.origin' in form, 'existing server locked on reset and save')
+exporter=draft.split('func exportTemplateData()',1)[1].split('mutating func importTemplate',1)[0]
+importer=draft.split('mutating func importTemplate',1)[1].split('func makeBinding()',1)[0]
+check('headers: [:]' in exporter and 'Self.portableDefaults(source.bodyDefaults)' in exporter and 'basePath: verified.destination.basePath' in exporter and 'verified.destination.origin' not in exporter, 'export omits origin, credentials, headers and free text')
+check('templateVersion' in importer and 'headers.isEmpty' in importer and 'defaults.values.allSatisfy' in importer and 'ProviderAdapterDestination(origin: origin' in importer, 'import is versioned, bounded and keeps local server')
+check('replacement.isEmpty' in form and 'ProviderKeychainHelper.adapterKey(instanceId: instance.id)' in form and '(try? ProviderAdapterDraft(binding: saved)) != draft' in form, 'diagnostic requires saved configuration and saved key')
+check('body.removeValue(forKey: "max_completion_tokens")' in models and 'body["max_tokens"] = 1' in models and 'body["max_output_tokens"] = 1' in models, 'diagnostic caps output after applying profile defaults')
 keys=set(re.findall(r'AppLocalized\("([^"\n]+)"',runtime+draft+form))
 check(all(all(lang in catalog['strings'].get(key,{}).get('localizations',{}) for lang in ('zh-Hans','zh-Hant')) for key in keys), 'runtime, draft and editor translations exist')
 print(f'SOURCE RESULT: {checks} checks passed. This is not Swift execution.')

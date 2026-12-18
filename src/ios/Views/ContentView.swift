@@ -395,28 +395,6 @@ private let folderEdgeHighlight = Color(UIColor { traits in
         : UIColor(white: 0, alpha: 0.08)
 })
 
-/// Background for the expanded FAB search bar. Liquid Glass capsule on iOS 26+,
-/// the original opaque capsule + hand-rolled shadow below it.
-///
-/// A modifier rather than a background view because the bar's content has to sit
-/// INSIDE the glass: `.glassEffect` styles the view it is applied to, so the
-/// text field and its icons ride within the material instead of being composited
-/// over a separately-drawn shape.
-private struct SearchBarSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            // No .clipShape needed — glassEffect(in:) already clips to the
-            // capsule, and no .shadow: the material carries its own.
-            content.glassEffect(.regular, in: .capsule)
-        } else {
-            content
-                .background(Color(UIColor.secondarySystemBackground))
-                .clipShape(Capsule())
-                .shadow(color: .black.opacity(0.1), radius: 6, x: 0, y: 2)
-        }
-    }
-}
-
 /// Tags the search FAB and the expanded search bar with ONE shared
 /// `glassEffectID`.
 ///
@@ -1645,20 +1623,31 @@ struct ModernContentView: View {
     // [T-ios-crash-objectdestroy-fab-uaf] Same, for the draggable FABs.
     @State private var fabActions = FABActionChannel()
 
-    // Search
+    // Search results are a separate snapshot, independent of the home date window.
     @State private var showSearchBar = false
-    private var isSearching: Bool { showSearchBar && !searchText.isEmpty }
     @State private var searchText = ""
-    /// Session IDs that matched the current search query (nil = no active filter).
-    @State private var searchMatchedIds: Set<String>?
-    /// Per-session matched-content snippet for sessions whose match was on
-    /// message body rather than title — surfaced in the row's subtitle slot
-    /// in place of the generic `lastMessage` preview. Empty when no active
-    /// search or for title-only matches. Mirrors Android
-    /// `SessionListViewModel.searchSnippets` (commit 545d585).
-    /// T-search-highlight 8edb74f2.
-    @State private var searchMatchSnippets: [String: String] = [:]
-    @State private var searchTask: Task<Void, Never>?
+    @State private var submittedSearch: String?
+    @State private var homeSearch: HomeSessionSearchSnapshot?
+    @ObservedObject private var searchLocks = SessionLockStore.shared
+    @ScaledMetric(relativeTo: .body) private var searchBarHeight: CGFloat = 56
+
+    private var homeSearchRequest: HomeSessionSearchRequest {
+        let query = showSearchBar && !isSelecting ? ChatStore.sessionSearchQuery(searchText) : ""
+        return HomeSessionSearchRequest(query: query, lockedIDs: searchLocks.lockedSessionIds,
+                                        immediate: submittedSearch == query)
+    }
+    private var isSearching: Bool { !homeSearchRequest.query.isEmpty }
+    private var activeSearch: HomeSessionSearchSnapshot? {
+        guard isSearching, homeSearch?.query == homeSearchRequest.query else { return nil }
+        return homeSearch
+    }
+    private func searchHit(_ id: String) -> ChatStore.SearchResult? {
+        guard !searchLocks.isLocked(id) else { return nil }
+        return activeSearch?.byID[id]
+    }
+    private func searchNavigationQuery(_ id: String) -> String? {
+        searchHit(id) == nil ? nil : activeSearch?.query
+    }
 
     /// Width threshold below which the layout collapses to single-column (iPhone-style).
     private let compactThreshold: CGFloat = 700
@@ -2339,6 +2328,11 @@ struct ModernContentView: View {
             sessionWindow = RecentSessionWindow(sessions.lazy.map(\.updatedAt))
             rebuildSessionsByIdCache()
         }
+        .task(id: homeSearchRequest) { [request = homeSearchRequest] in
+            if request.query.isEmpty { homeSearch = nil; return }
+            guard let hits = await request.run(), !Task.isCancelled, request == homeSearchRequest else { return }
+            homeSearch = HomeSessionSearchSnapshot(query: request.query, hits: hits)
+        }
         .onChange(of: selectedSessionId) { newValue in
             // [T-ios-session-switch-attributegraph-race] Hosting-view race
             // mitigation: when the user switches between two sessions while
@@ -2685,7 +2679,7 @@ struct ModernContentView: View {
                         }
                     } else {
                         AIChatView(sessionId: Self.isNewSessionId(id) ? nil : id, draftId: Self.isNewSessionId(id) ? id : nil, initialGroupId: Self.extractGroupId(from: id))
-                    .environment(\.minisHomeQuery, isSearching && searchMatchedIds?.contains(id) == true ? searchText : nil)
+                    .environment(\.minisHomeQuery, searchNavigationQuery(id))
                             .id(id)
                             .onAppear {
                                 if currentStackSessionId != id {
@@ -2728,7 +2722,7 @@ struct ModernContentView: View {
                 let isDraft = Self.isNewSessionId(id)
                 let effectiveId: String? = isDraft ? nil : id
                 AIChatView(sessionId: effectiveId, draftId: isDraft ? id : nil, initialGroupId: Self.extractGroupId(from: id))
-                    .environment(\.minisHomeQuery, isSearching && searchMatchedIds?.contains(id) == true ? searchText : nil)
+                    .environment(\.minisHomeQuery, searchNavigationQuery(id))
                     .id(id)
                     .transition(.opacity)
                     .onAppear {
@@ -2757,10 +2751,14 @@ struct ModernContentView: View {
 
     // MARK: - Display Sessions
 
-    /// Sessions filtered by active search query, or all sessions if not searching.
-    private var filteredSessions: [ChatSession] {
-        guard let matchedIds = searchMatchedIds else { return sessions }
-        return sessions.filter { matchedIds.contains($0.id) }
+    @ViewBuilder private var homeSearchStatus: some View {
+        if isSearching {
+            if activeSearch == nil {
+                ProgressView().allowsHitTesting(false)
+            } else if activeSearch?.hits.contains(where: { !searchLocks.isLocked($0.session.id) }) != true {
+                Text("No results").foregroundColor(.secondary).allowsHitTesting(false)
+            }
+        }
     }
 
     /// Group sessions by date period for section display, with pinned sessions at the top.
@@ -2839,6 +2837,12 @@ struct ModernContentView: View {
     /// high-frequency recompute path, and deriving "any member active" there
     /// would cost O(members) × folders × every AttributeGraph re-eval.
     private func groupedSessionIDs(_ list: [ChatSession]) -> [SidebarGroup] {
+        if isSearching {
+            let ids = activeSearch?.hits.compactMap { hit in
+                searchLocks.isLocked(hit.session.id) ? nil : hit.session.id
+            } ?? []
+            return ids.isEmpty ? [] : [SidebarGroup(label: "Search results", ids: ids)]
+        }
         // Build the store snapshots ONCE per evaluation (each is O(its own
         // small population), replacing per-member store entry + per-member
         // Date allocation), then memo-check: on a hit — the common case for
@@ -3287,6 +3291,12 @@ struct ModernContentView: View {
     /// selectedSessionId) that isn't in `sessions`; overlay that one case here
     /// so the iPad split list still resolves the New-Chat placeholder row.
     private func sessionForRow(_ id: String) -> ChatSession? {
+        if isSearching {
+            guard let hit = searchHit(id) else { return nil }
+            var session = hit.session
+            if hit.titleMatched { session.lastMessage = sessionsByIdCache[id]?.lastMessage }
+            return session
+        }
         if let cached = sessionsByIdCache[id] { return cached }
         // Draft proxy / placeholder rows live only in displaySessions, never in
         // `sessions` — fall back to a linear scan of that (tiny: base + 1).
@@ -3297,7 +3307,7 @@ struct ModernContentView: View {
     /// in iPad split mode when the user has opened a new (unsaved) session.
     /// The placeholder keeps the draft ID as its tag so `List(selection:)` stays matched.
     private var displaySessions: [ChatSession] {
-        let base = filteredSessions
+        let base = sessions
         guard isWideLayout, let selId = selectedSessionId, Self.isNewSessionId(selId) else {
             return base
         }
@@ -3427,8 +3437,8 @@ struct ModernContentView: View {
                 // in place (same identity, no cell rebuild).
                 isActive: sessionIsRunning(session.id),
                 isSuspended: sidebarConcurrencyManager.isSuspended(session.id),
-                highlightQuery: isSearching ? searchText : nil,
-                matchSnippet: isSearching ? searchMatchSnippets[session.id] : nil
+                highlightQuery: activeSearch?.query,
+                matchSnippet: searchHit(session.id)?.matchSnippet
             )
             // [T-ios-session-list-equatable-jank] Gate
             // parent-driven re-eval on SessionRow's cheap
@@ -3511,7 +3521,7 @@ struct ModernContentView: View {
         AnyView(
         List {
             // [T-ios-session-list-equatable-jank] id-list projection — see splitList.
-            let groups = groupedSessionIDs(filteredSessions)
+            let groups = groupedSessionIDs(sessions)
             // [T-ios-foreach-lazyedits-dup-guard] Record the identity sequence
             // ForEach is about to diff. DEBUG-only, transition-gated, and the
             // result is discarded so the ViewBuilder's shape is unchanged.
@@ -3552,7 +3562,7 @@ struct ModernContentView: View {
                     // ROW (above); the header slot serves the date buckets,
                     // the select-mode select-all, and — on the first folder
                     // group only — the "Groups" divider label.
-                    if group.folderId == nil || isSelecting {
+                    if !isSearching, group.folderId == nil || isSelecting {
                         sectionHeader(index: index, group: group)
                     } else if group.showsGroupsHeader {
                         Text("Groups")
@@ -3574,8 +3584,9 @@ struct ModernContentView: View {
         .modifier(ScrollPhaseProbe())
         #endif
         .opacity(didInitialLoad ? 1 : 0)
-        .overlay { if didInitialLoad, filteredSessions.isEmpty, !isSearching { emptyState } }
-        .overlay(alignment: .top) { folderMiniBarOverlay(scrollProxy) }
+        .overlay { if didInitialLoad, sessions.isEmpty, !isSearching { emptyState } }
+        .overlay { homeSearchStatus }
+        .overlay(alignment: .top) { if !isSearching { folderMiniBarOverlay(scrollProxy) } }
         .safeAreaInset(edge: .bottom) { if isSelecting { selectionToolbar } else { fabRow } }
         // [T-home-fab-keyboard-inset] Mirror of the voice panel's structural
         // immunity (604a9947 / T-voice-bg-fg-gap): with the inline search bar
@@ -3636,8 +3647,8 @@ struct ModernContentView: View {
                                 // in place (same identity, no cell rebuild).
                                 isActive: sessionIsRunning(session.id),
                                 isSuspended: sidebarConcurrencyManager.isSuspended(session.id),
-                                highlightQuery: isSearching ? searchText : nil,
-                                matchSnippet: isSearching ? searchMatchSnippets[session.id] : nil
+                                highlightQuery: activeSearch?.query,
+                                matchSnippet: searchHit(session.id)?.matchSnippet
                             )
                                 // [T-ios-session-list-equatable-jank] Gate
                                 // parent-driven re-eval on SessionRow's cheap
@@ -3746,7 +3757,7 @@ struct ModernContentView: View {
                     // ROW (above); the header slot serves the date buckets,
                     // the select-mode select-all, and — on the first folder
                     // group only — the "Groups" divider label.
-                    if group.folderId == nil || isSelecting {
+                    if !isSearching, group.folderId == nil || isSelecting {
                         sectionHeader(index: index, group: group)
                     } else if group.showsGroupsHeader {
                         Text("Groups")
@@ -3767,7 +3778,8 @@ struct ModernContentView: View {
         .modifier(MacOS27OpaqueNavigationBar(background: Material.bar))
         .opacity(didInitialLoad ? 1 : 0)
         .overlay { if didInitialLoad, displaySessions.isEmpty, !isSearching { emptyState } }
-        .overlay(alignment: .top) { folderMiniBarOverlay(scrollProxy) }
+        .overlay { homeSearchStatus }
+        .overlay(alignment: .top) { if !isSearching { folderMiniBarOverlay(scrollProxy) } }
         .safeAreaInset(edge: .bottom) { if isSelecting { selectionToolbar } else { fabRow } }
         // [T-home-fab-keyboard-inset] Same structural immunity as the compact
         // list above — see that call site for the full rationale. On iPad the
@@ -4116,8 +4128,7 @@ struct ModernContentView: View {
                         activeToolSheet = .settings
                     } label: {
                         Image(systemName: "gear")
-                            .frame(width: 36, height: 44)
-                            .contentShape(Rectangle())
+                            .modifier(MinisToolbarIconHitSlot())
                     }
                     .accessibilityLabel("Settings")
                     .accessibilityIdentifier("home.settings")
@@ -4875,40 +4886,17 @@ struct ModernContentView: View {
 
     // MARK: - Search Bar
 
-    private func scheduleSearch() {
-        searchTask?.cancel()
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchMatchedIds = nil
-            searchMatchSnippets = [:]
-            return
-        }
-        searchTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
-            guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchSessions(query: query)
-            if !Task.isCancelled {
-                searchMatchedIds = Set(results.map(\.session.id))
-                // Build a sessionId → snippet map for body-only matches
-                // (title matches don't need a snippet — the highlighted
-                // title already shows the hit). T-search-highlight 8edb74f2.
-                var snippets: [String: String] = [:]
-                for r in results {
-                    if !r.titleMatched, let snip = r.matchSnippet, !snip.isEmpty {
-                        snippets[r.session.id] = snip
-                    }
-                }
-                searchMatchSnippets = snippets
-            }
-        }
+    private func submitHomeSearch() {
+        let query = homeSearchRequest.query
+        if activeSearch == nil { submittedSearch = query }
+        searchFocused = false
     }
 
     private func dismissSearch() {
         withAnimation(MinisMotion.transition) { showSearchBar = false }
         searchText = ""
-        searchMatchedIds = nil
-        searchMatchSnippets = [:]
-        searchTask?.cancel()
+        submittedSearch = nil
+        homeSearch = nil
         searchFocused = false
     }
 
@@ -5045,50 +5033,6 @@ struct ModernContentView: View {
     private static let newChatGlassTint = Color(UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 196/255, green: 176/255, blue: 120/255, alpha: 0.30)
         : UIColor(red: 183/255, green: 175/255, blue: 150/255, alpha: 0.30) })
-
-    /// Clear/dismiss control inside the expanded search capsule.
-    ///
-    /// A bare glyph with NO background of its own, which is what system search
-    /// fields do. The alternatives were compared on device: `.buttonStyle(.glass)`
-    /// and a small `glassEffect` circle both put a second glass surface INSIDE
-    /// the already-glass capsule, and glass-on-glass read as a raised, competing
-    /// control — noticeably so in dark mode — for what is only a small clear
-    /// action. Letting the capsule stay the single glass surface keeps the row
-    /// coherent with the FABs beside it.
-    ///
-    /// `xmark` rather than the old `xmark.circle.fill`: the filled circle was
-    /// itself a solid background, the very thing that clashed with the glass.
-    /// Sub-26 keeps the original filled-circle look, where there is no glass for
-    /// it to fight with.
-    @ViewBuilder
-    private var searchClearButton: some View {
-        if #available(iOS 26.0, *) {
-            Button { dismissSearch() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    // [T-ios-search-bar-glass-hit-hole] The frame alone was not
-                    // a tap target: with `.buttonStyle(.plain)` and no fill,
-                    // hit-testing follows the DRAWN GLYPH, so only the ~13pt
-                    // strokes of the "xmark" were live and the rest of this box
-                    // was a hole. Height goes to 44 (Apple's minimum) and
-                    // `contentShape` makes the whole box tappable; the glyph is
-                    // unchanged, so this is hit area only, no visual change.
-                    // The bar is 56pt tall, so 44 fits without growing it.
-                    .frame(width: 32, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        } else {
-            Button { dismissSearch() } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
 
     /// Glyph colour for the new-chat FAB.
     ///
@@ -5289,49 +5233,21 @@ struct ModernContentView: View {
                             : edgePad
                         let barWidth: CGFloat = geo.size.width - edgePad * 2 - fabSize - gap
 
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField("Search chats...", text: $searchText)
-                                .textFieldStyle(.plain)
-                                .disableAutocorrection(true)
-                                .focused($searchFocused)
-                                .onChange(of: searchText) { _ in scheduleSearch() }
-                            searchClearButton
+                        HStack(spacing: 2) {
+                            HomeSessionSearchField(text: $searchText, focused: $searchFocused, submit: submitHomeSearch)
+                                .onChange(of: searchText) { _ in submittedSearch = nil }
+                            Button(action: dismissSearch) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text("Close"))
                         }
-                        // [T-ios-search-bar-glass-hit-hole] Trailing padding is
-                        // trimmed to 8 so the X button's 32pt-wide target sits
-                        // closer to the capsule edge instead of behind 18pt of
-                        // dead space (the button keeps its own internal
-                        // padding, so the glyph barely moves). Leading stays 18
-                        // — that side holds the magnifier and needs the inset.
-                        .padding(.leading, 18)
-                        .padding(.trailing, 8)
-                        .frame(width: barWidth, height: fabSize)
-                        .modifier(SearchBarSurface())
-                        // [T-ios-search-bar-glass-hit-hole] `glassEffect(in:)`
-                        // RENDERS a capsule but contributes no hit region of
-                        // its own, and this row sits in a `safeAreaInset` over
-                        // the session List — an inset does not swallow touches
-                        // where it has nothing hit-testable. So every point of
-                        // the bar not covered by a real control (icon,
-                        // TextField, X button) passed the touch straight
-                        // through to the cell scrolling underneath and opened
-                        // whatever session or folder was there.
-                        //
-                        // Declaring the capsule's shape restores the hit region
-                        // to match what is drawn. NOTE this is necessary but
-                        // not sufficient on its own: verified on device that
-                        // the capsule still cannot fully consume taps (the
-                        // a11y tree exposes no element for it, only its
-                        // children), so the durable part of this fix is the
-                        // enlarged, explicitly-shaped X target in
-                        // `searchClearButton` — that is what the user actually
-                        // aims at, and it now hits at all four corners.
-                        .contentShape(.capsule)
-                        .modifier(FABGlassMorphID(namespace: fabGlassNamespace))
-                        .position(x: barX + barWidth / 2, y: fabSize / 2)
+                        .frame(width: max(0, barWidth), height: searchBarHeight)
+                        .position(x: barX + barWidth / 2, y: searchBarHeight / 2)
                     }
                     .transition(.asymmetric(
                         insertion: .scale(scale: 0.85, anchor: fabOnLeft ? .leading : .trailing).combined(with: .opacity),
@@ -5366,7 +5282,7 @@ struct ModernContentView: View {
                 }
             }
         }
-        .frame(height: 56)
+        .frame(height: showSearchBar ? searchBarHeight : 56)
         .padding(.bottom, 20)
     }
 

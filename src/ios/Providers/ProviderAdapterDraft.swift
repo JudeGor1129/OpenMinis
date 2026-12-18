@@ -66,8 +66,8 @@ struct ProviderAdapterDraft: Equatable {
             guard visited <= 513, level <= 17 else { throw ProviderAdapterError.configurationTooLarge }
             if let dict = node as? [String: Any] {
                 for (key, value) in dict {
-                    let field = key.lowercased()
-                    guard !["api_key", "api-key", "apikey", "authorization", "password", "access_token", "cookie", "secret", "credential"].contains(field) else {
+                    let field = key.lowercased().filter { $0 != "-" && $0 != "_" }
+                    guard !["apikey", "authorization", "password", "accesstoken", "token", "cookie", "secret", "credential"].contains(field) else {
                         throw ProviderAdapterError.reservedHeader
                     }
                     work.append((value, level + 1))
@@ -78,6 +78,69 @@ struct ProviderAdapterDraft: Equatable {
         }
         guard let decoded = try? JSONDecoder().decode(T.self, from: data) else { throw ProviderAdapterError.invalidJSONValue }
         return decoded
+    }
+
+    // A template is a portable subset of an instance. Opaque headers, free-form
+    // strings, IDs, credentials and local transport policy stay on this device.
+    private static func portableDefaults(_ input: [String: AdapterJSONValue]) -> [String: AdapterJSONValue] {
+        let numeric: Set<String> = ["temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty",
+                                    "max_tokens", "max_output_tokens", "max_completion_tokens", "seed"]
+        return input.filter { key, value in
+            switch value {
+            case .integer, .number: return numeric.contains(key)
+            case .bool: return key == "parallel_tool_calls" || key == "store"
+            default: return false
+            }
+        }
+    }
+
+    func exportTemplateData() throws -> Data {
+        let verified = try makeBinding().verifiedSnapshot()
+        let source = verified.profile
+        let portable = ProviderAdapterProfile(schemaVersion: 1, profileID: "minis.custom", revision: 1,
+            wireProtocol: source.wireProtocol, inferencePath: source.inferencePath,
+            modelsPath: source.modelsPath, authentication: source.authentication,
+            headers: [:], bodyDefaults: Self.portableDefaults(source.bodyDefaults), allowsToolCalls: source.allowsToolCalls)
+        let template = ProviderAdapterTemplate(templateVersion: 1, profile: portable,
+                                               basePath: verified.destination.basePath)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(template)
+        guard data.count <= ProviderAdapterBinding.maximumBytes else {
+            throw ProviderAdapterBindingError.configurationTooLarge
+        }
+        return data
+    }
+
+    mutating func importTemplate(_ data: Data) throws {
+        let fields: Set<String> = ["schemaVersion", "profileID", "revision", "wireProtocol", "inferencePath",
+                                   "modelsPath", "authentication", "headers", "bodyDefaults", "allowsToolCalls"]
+        guard !data.isEmpty, data.count <= ProviderAdapterBinding.maximumBytes,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(root.keys) == ["templateVersion", "profile", "basePath"],
+              let object = root["profile"] as? [String: Any], Set(object.keys).isSubset(of: fields),
+              let headers = object["headers"] as? [String: Any], headers.isEmpty,
+              let defaults = object["bodyDefaults"] as? [String: Any],
+              defaults.values.allSatisfy({ $0 is NSNumber }) else {
+            throw ProviderAdapterTemplateError.invalidTemplate
+        }
+        let template = try JSONDecoder().decode(ProviderAdapterTemplate.self, from: data)
+        guard template.templateVersion == 1 else { throw ProviderAdapterTemplateError.unsupportedVersion }
+        let profile = template.profile
+        guard profile.profileID == "minis.custom", profile.revision == 1, profile.headers.isEmpty,
+              Self.portableDefaults(profile.bodyDefaults) == profile.bodyDefaults else {
+            throw ProviderAdapterTemplateError.invalidTemplate
+        }
+        // Compile the actual incoming values BEFORE mapping them to binary UI
+        // choices. Unknown protocols and authentication modes must fail closed.
+        let destination = ProviderAdapterDestination(origin: origin, basePath: template.basePath,
+                                                     allowsLoopbackHTTP: allowLoopback)
+        let binding = try ProviderAdapterBinding.make(profile: profile, destination: destination)
+        var candidate = try ProviderAdapterDraft(binding: binding)
+        candidate.identifier = identifier
+        candidate.revision = revision
+        _ = try candidate.makeBinding()
+        self = candidate
     }
 
     func makeBinding() throws -> ProviderAdapterBinding {
@@ -121,4 +184,16 @@ extension AdapterJSONValue {
         case .object: return "object"
         }
     }
+}
+
+
+struct ProviderAdapterTemplate: Codable, Equatable {
+    let templateVersion: Int
+    let profile: ProviderAdapterProfile
+    let basePath: String
+}
+
+enum ProviderAdapterTemplateError: Error {
+    case unsupportedVersion
+    case invalidTemplate
 }

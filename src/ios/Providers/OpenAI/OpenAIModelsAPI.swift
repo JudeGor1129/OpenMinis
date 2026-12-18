@@ -67,6 +67,81 @@ enum OpenAIModelsAPI {
         return try parseAdapterModels(data)
     }
 
+    struct AdapterEndpointTestResult {
+        let status: Int
+        let durationMs: Int
+    }
+
+    /// Explicit user-initiated inference probe: one non-streaming request with a
+    /// tiny output budget. Response contents are only parsed, never displayed or logged.
+    static func testAdapterEndpoint(runtime: ProviderAdapterRuntime, modelId: String,
+                                    credential: String) async throws -> AdapterEndpointTestResult {
+        guard !modelId.isEmpty,
+              let wire = ProviderAdapterWireProtocol(rawValue: runtime.compiled.wireProtocol),
+              let placeholder = URL(string: "https://adapter.invalid") else {
+            throw ProviderAdapterRuntimeError.unsupportedProtocol
+        }
+        var request = URLRequest(url: placeholder)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        try runtime.apply(to: &request, credential: credential, wireProtocol: wire)
+        var body: [String: Any]
+        switch wire {
+        case .chatCompletions:
+            body = ["model": modelId, "messages": [["role": "user", "content": "Reply with OK."]],
+                    "stream": false, "max_tokens": 1]
+        case .responses:
+            body = ["model": modelId, "input": "Reply with OK.", "stream": false, "max_output_tokens": 1]
+        }
+        try runtime.applyBodyDefaults(to: &body, wireProtocol: wire)
+        // Templates may contain a saved output-budget default. A diagnostic is
+        // intentionally a single-token probe, regardless of those defaults.
+        switch wire {
+        case .chatCompletions:
+            body.removeValue(forKey: "max_completion_tokens")
+            body.removeValue(forKey: "max_output_tokens")
+            body["max_tokens"] = 1
+        case .responses:
+            body.removeValue(forKey: "max_tokens")
+            body.removeValue(forKey: "max_completion_tokens")
+            body["max_output_tokens"] = 1
+        }
+        guard JSONSerialization.isValidJSONObject(body) else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        let session = NetworkSessionFactory.makeSession(tag: NetworkSessionFactory.ambientTag,
+            config: config, delegate: ProviderAdapterRedirectBlocker())
+        defer { session.invalidateAndCancel() }
+        let started = Date()
+        let (bytes, response) = try await session.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status) else {
+            if status == 401 || status == 403 { throw LLMError.invalidAPIKey(detail: "HTTP \(status)") }
+            throw LLMError.providerError(message: "Inference endpoint returned HTTP \(status)")
+        }
+        let limit = 64 * 1024
+        guard response.expectedContentLength <= Int64(limit) else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        guard let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              object is [String: Any] else {
+            throw LLMError.providerError(message: "Inference endpoint returned an invalid JSON response.")
+        }
+        return AdapterEndpointTestResult(status: status,
+                                         durationMs: Int(Date().timeIntervalSince(started) * 1000))
+    }
+
     static func parseAdapterModels(_ data: Data) throws -> [LLMModel] {
         struct Item: Decodable { let id: String; let name: String? }
         struct Catalog: Decodable { let data: [Item] }

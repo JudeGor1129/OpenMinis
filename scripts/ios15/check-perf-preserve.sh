@@ -33,7 +33,7 @@ struct AppLogger {
 vm=(r/'Agent/Chat/AIChatViewModel.swift').read_text();ct=(r/'Agent/Chat/AIChatViewModel+ConcurrentTools.swift').read_text();ss=(r/'Agent/Chat/AIChatViewModel+SSEStream.swift').read_text()
 mgr=(r/'Agent/BrowserUse/BrowserUseManager.swift').read_text();ui=(r/'Views/Chat/ToolLiveSheet.swift').read_text();pbx=(r/'Minis.xcodeproj/project.pbxproj').read_text()
 assert 'var fixedContextCache = FixedContextTokenCache()' in vm
-assert 'fixedContextCache.measure(systemPrompt: userSystemPrompt, tools: tools)' in vm
+assert 'fixedContextCache.measure(systemPrompt: requestSystemPrompt, tools: tools)' in vm
 assert 'static let maxConcurrentTools = 10' in ct
 assert 'let stallTimeoutSeconds: TimeInterval = 120' in ss
 assert 'case "build_project", "run_tests", "analyze_build_log", "verify_artifact", "run_toolchain_fixtures"' in ct

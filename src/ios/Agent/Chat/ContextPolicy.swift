@@ -159,6 +159,36 @@ struct ContextPolicy {
     }
 }
 
+/// Uses only provider-reported input usage to detect per-session skill crossings.
+/// Estimates never enter this policy. A five-point dead band prevents repeated
+/// deliveries when usage oscillates around the configured threshold.
+struct ContextSkillTriggerPolicy {
+    static let defaultThresholdPercent = 80
+    static let hysteresisPercentagePoints = 5
+
+    struct Observation: Equatable {
+        let percent: Int
+        let isArmed: Bool
+        let shouldTrigger: Bool
+    }
+
+    static func observe(actualInputTokens: Int, contextWindowTokens: Int,
+                        thresholdPercent: Int, enabled: Bool, isArmed: Bool) -> Observation? {
+        guard actualInputTokens > 0, contextWindowTokens > 0 else { return nil }
+        let threshold = min(99, max(1, thresholdPercent))
+        // Avoid both Int overflow and ratios such as 29 / 100 rounding down to 28%.
+        let scaled = min(actualInputTokens, contextWindowTokens).multipliedFullWidth(by: 100)
+        let percent = contextWindowTokens.dividingFullWidth(scaled).quotient
+        let rearmBelow = max(0, threshold - hysteresisPercentagePoints)
+        if percent <= rearmBelow {
+            return Observation(percent: percent, isArmed: true, shouldTrigger: false)
+        }
+        let crossed = enabled && isArmed && percent >= threshold
+        return Observation(percent: percent, isArmed: crossed ? false : isArmed,
+                           shouldTrigger: crossed)
+    }
+}
+
 /// [T-perf-preserve-fixed-context] One-entry, run-local memo of the fixed estimate.
 /// It never changes request content, sizing rules or calibration. Compare ALL
 /// fields, including UTF-8 bytes: Swift String equality is canonically equivalent,

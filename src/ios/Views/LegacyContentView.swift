@@ -1,6 +1,100 @@
 import SwiftUI
 import Combine
 
+// Shared by both home layouts so the search field and query lifecycle agree.
+struct HomeSessionSearchRequest: Equatable {
+    let query: String
+    let lockedIDs: Set<String>
+    let immediate: Bool
+
+    func run() async -> [ChatStore.SearchResult]? {
+        guard !query.isEmpty else { return [] }
+        if !immediate {
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
+        let hits = await ChatStore.shared.searchSessions(query: query, excluding: lockedIDs)
+        return Task.isCancelled ? nil : hits
+    }
+}
+
+struct HomeSessionSearchSnapshot {
+    let query: String
+    let hits: [ChatStore.SearchResult]
+    let byID: [String: ChatStore.SearchResult]
+
+    init(query: String, hits: [ChatStore.SearchResult]) {
+        self.query = query
+        self.hits = hits
+        byID = Dictionary(hits.map { ($0.session.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+struct HomeSessionSearchField: View {
+    @Binding var text: String
+    @FocusState.Binding var focused: Bool
+    let submit: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 56
+    private var placeholder: String { AppLocalized("Search chats...") }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TextField("", text: $text, prompt: Text(verbatim: placeholder).foregroundColor(.white.opacity(0.94)))
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundColor(.white)
+                .tint(.white)
+                .disableAutocorrection(true)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($focused)
+                .onSubmit(submit)
+                .accessibilityLabel(Text(verbatim: placeholder))
+                .accessibilityIdentifier("home.session-search.field")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            if !text.isEmpty {
+                Button { text = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(.white.opacity(0.82))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Clear"))
+            }
+            Button {
+                if ChatStore.sessionSearchQuery(text).isEmpty { focused = true } else { submit() }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Search"))
+        }
+        .padding(.leading, 26)
+        .padding(.trailing, 16)
+        .frame(minHeight: height)
+        .background {
+            ZStack {
+                if !reduceTransparency { Capsule().fill(.regularMaterial) }
+                Capsule().fill(LinearGradient(
+                    colors: [Color(red: 0.36, green: 0.37, blue: 0.47), Color(red: 0.22, green: 0.24, blue: 0.34)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
+                .opacity(reduceTransparency ? 1 : 0.86)
+                Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            }
+        }
+        .contentShape(Capsule())
+    }
+}
+
 /// Stable root Module. Its Interface remains `ContentView()` while navigation
 /// behavior lives behind OS-specific Implementations.
 struct ContentView: View {
@@ -248,15 +342,44 @@ private struct LegacyContentView: View {
     // Keep the iOS 15 list, toolbar, event subscriptions and presentations
     // in separate expressions; one modifier chain exhausted the type checker.
     @State private var legacyQuery = ""
-    @State private var legacyResults: [ChatStore.SearchResult] = []
+    @State private var submittedSearch: String?
+    @State private var legacySearch: HomeSessionSearchSnapshot?
+    @FocusState private var legacySearchFocused: Bool
+    @ObservedObject private var searchLocks = SessionLockStore.shared
+
+    private var legacySearchRequest: HomeSessionSearchRequest {
+        let query = selectionMode ? "" : ChatStore.sessionSearchQuery(legacyQuery)
+        return HomeSessionSearchRequest(query: query, lockedIDs: searchLocks.lockedSessionIds,
+                                        immediate: submittedSearch == query)
+    }
+
+    private var legacyResults: [ChatStore.SearchResult] {
+        guard !legacySearchRequest.query.isEmpty, legacySearch?.query == legacySearchRequest.query else { return [] }
+        return legacySearch?.hits.filter { !searchLocks.isLocked($0.session.id) } ?? []
+    }
+
+    private var legacySearchField: some View {
+        HomeSessionSearchField(text: $legacyQuery, focused: $legacySearchFocused) {
+            if legacySearch?.query != legacySearchRequest.query { submittedSearch = legacySearchRequest.query }
+            legacySearchFocused = false
+        }
+        .onChange(of: legacyQuery) { _ in submittedSearch = nil }
+    }
 
     private var searchRows: some View {
         Section {
+            if legacyResults.isEmpty {
+                if legacySearch?.query != legacySearchRequest.query {
+                    ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                } else {
+                    Text("No results").foregroundColor(.secondary).listRowSeparator(.hidden)
+                }
+            }
             ForEach(legacyResults, id: \.session.id) { result in
                 if !SessionLockStore.shared.isLocked(result.session.id) {
                     NavigationLink {
                         AIChatView(sessionId: result.session.id)
-                            .environment(\.minisHomeQuery, legacyQuery)
+                            .environment(\.minisHomeQuery, legacySearchRequest.query)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(result.session.title ?? AppLocalized("New Conversation")).lineLimit(1)
@@ -274,28 +397,17 @@ private struct LegacyContentView: View {
 
     private var homeList: some View {
         List {
-            if !selectionMode {
-                TextField(AppLocalized("Search chats..."), text: $legacyQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .disableAutocorrection(true)
-                    .listRowSeparator(.hidden)
-                    .task(id: legacyQuery) {
-                        let query = legacyQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                        legacyResults = []
-                        guard !query.isEmpty else { return }
-                        do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
-                        let found = await ChatStore.shared.searchSessions(query: query)
-                        guard !Task.isCancelled else { return }
-                        let visible = Set(legacyPinned.map(\.id) + sessionRows.ungrouped.map(\.id)
-                            + sessionRows.grouped.values.flatMap { $0.map(\.id) })
-                        legacyResults = found.filter { visible.contains($0.session.id) }
-                    }
-            }
-            if !selectionMode && !legacyQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !selectionMode { legacySearchField.listRowSeparator(.hidden) }
+            if !legacySearchRequest.query.isEmpty {
                 searchRows
             } else {
                 legacyDefaultRows
             }
+        }
+        .task(id: legacySearchRequest) { [request = legacySearchRequest] in
+            if request.query.isEmpty { legacySearch = nil; return }
+            guard let hits = await request.run(), !Task.isCancelled, request == legacySearchRequest else { return }
+            legacySearch = HomeSessionSearchSnapshot(query: request.query, hits: hits)
         }
         .refreshingSessionWindow(sessionWindow) { refreshWindow(sessionRows) }
         .listStyle(PlainListStyle())
@@ -413,8 +525,7 @@ private struct LegacyContentView: View {
                         }
                         Button(action: reload) {
                             Image(systemName: "arrow.clockwise")
-                                .frame(width: 36, height: 44)
-                                .contentShape(Rectangle())
+                                .modifier(MinisToolbarIconHitSlot())
                         }
                         .accessibilityLabel("Refresh conversations")
                         Button {
@@ -423,8 +534,7 @@ private struct LegacyContentView: View {
                             showingSettings = true
                         } label: {
                             Image(systemName: "gearshape")
-                                .frame(width: 36, height: 44)
-                                .contentShape(Rectangle())
+                                .modifier(MinisToolbarIconHitSlot())
                         }
                         .accessibilityLabel("Settings")
                         .accessibilityIdentifier("home.settings")

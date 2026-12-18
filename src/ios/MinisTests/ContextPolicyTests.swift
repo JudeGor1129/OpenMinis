@@ -1,4 +1,5 @@
 import XCTest
+@testable import Minis
 
 final class ContextPolicyTests: XCTestCase {
 
@@ -399,5 +400,50 @@ final class ContextPolicyTests: XCTestCase {
         XCTAssertEqual(policy.check(estimatedTokens: 180_000, contextWindow: 200_000), .needsCompact)
         XCTAssertEqual(policy.check(estimatedTokens: 250_000, contextWindow: 200_000), .needsCompact)
         XCTAssertEqual(policy.check(estimatedTokens: 179_999, contextWindow: 200_000), .ok)
+    }
+
+    // MARK: - Session context Skill trigger
+
+    func testContextSkillTrigger_usesProviderUsageAndModelWindowPercentage() {
+        let below = ContextSkillTriggerPolicy.observe(actualInputTokens: 79_999, contextWindowTokens: 100_000,
+                                                     thresholdPercent: 80, enabled: true, isArmed: true)
+        XCTAssertEqual(below?.percent, 79)
+        XCTAssertFalse(below?.shouldTrigger ?? true)
+        let crossed = ContextSkillTriggerPolicy.observe(actualInputTokens: 80_000, contextWindowTokens: 100_000,
+                                                       thresholdPercent: 80, enabled: true, isArmed: true)
+        XCTAssertEqual(crossed, .init(percent: 80, isArmed: false, shouldTrigger: true))
+    }
+
+    func testContextSkillTrigger_ignoresInvalidUsageAndDisabledState() {
+        XCTAssertNil(ContextSkillTriggerPolicy.observe(actualInputTokens: 0, contextWindowTokens: 100,
+                                                       thresholdPercent: 80, enabled: true, isArmed: true))
+        XCTAssertNil(ContextSkillTriggerPolicy.observe(actualInputTokens: 1, contextWindowTokens: 0,
+                                                       thresholdPercent: 80, enabled: true, isArmed: true))
+        let disabled = ContextSkillTriggerPolicy.observe(actualInputTokens: 90, contextWindowTokens: 100,
+                                                        thresholdPercent: 80, enabled: false, isArmed: true)
+        XCTAssertEqual(disabled, .init(percent: 90, isArmed: true, shouldTrigger: false))
+    }
+
+    func testContextSkillTrigger_hysteresisRearmsOnlyBelowThresholdMinusFive() {
+        let stillDisarmed = ContextSkillTriggerPolicy.observe(actualInputTokens: 76, contextWindowTokens: 100,
+                                                              thresholdPercent: 80, enabled: true, isArmed: false)
+        XCTAssertEqual(stillDisarmed, .init(percent: 76, isArmed: false, shouldTrigger: false))
+        let rearmed = ContextSkillTriggerPolicy.observe(actualInputTokens: 75, contextWindowTokens: 100,
+                                                        thresholdPercent: 80, enabled: true, isArmed: false)
+        XCTAssertEqual(rearmed, .init(percent: 75, isArmed: true, shouldTrigger: false))
+        let crossedAgain = ContextSkillTriggerPolicy.observe(actualInputTokens: 80, contextWindowTokens: 100,
+                                                             thresholdPercent: 80, enabled: true, isArmed: true)
+        XCTAssertTrue(crossedAgain?.shouldTrigger == true)
+    }
+
+    func testContextSkillTrigger_clampsThresholdToSelectableRange() {
+        let low = ContextSkillTriggerPolicy.observe(actualInputTokens: 1, contextWindowTokens: 100,
+                                                    thresholdPercent: -20, enabled: true, isArmed: true)
+        XCTAssertEqual(low?.percent, 1)
+        XCTAssertTrue(low?.shouldTrigger == true)
+        let high = ContextSkillTriggerPolicy.observe(actualInputTokens: 99, contextWindowTokens: 100,
+                                                     thresholdPercent: 200, enabled: true, isArmed: true)
+        XCTAssertEqual(high?.percent, 99)
+        XCTAssertTrue(high?.shouldTrigger == true)
     }
 }
