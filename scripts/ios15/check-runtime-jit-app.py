@@ -86,7 +86,19 @@ def source_checks():
         # Selected Claude 1.16 backports update the tested CLI fingerprint and
         # two standalone thinking contracts; normalize only those reviewed deltas.
         # Keep every unrelated byte in inherited tests and privilege fixtures frozen.
-        if p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
+        if p=='src/ios/MinisTests/ContextPolicyTests.swift':
+            # Exact 1.17 coverage for provider-usage threshold, disabled state,
+            # percentage bounds, and five-point re-arm hysteresis. Freeze the
+            # entire fixture to this reviewed source digest; no other inherited
+            # test changes are admitted by this new exception.
+            assert hashlib.sha256(current).hexdigest()=='5a89d99ea7860dccffe414ecdd693eafeaa7c7ff913c5cf32f982a7126e24076', 'unreviewed context trigger fixture drift'
+            original=current
+        elif p=='src/ios/MinisTests/Standalone/ContextMeasureOutboundTests.swift':
+            # Update the static production-source gate because the fixed budget
+            # now measures the exact context-triggered outbound system prompt.
+            assert hashlib.sha256(current).hexdigest()=='708323982591e1a922b8264c8d099f877c60af50ea9ce40b6e52ef4682c59143', 'unreviewed context measurement fixture drift'
+            original=current
+        elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'
             new=b'"claude-cli/2.1.321 (external, cli)"'
             assert original.count(old)==1 and original.count(new)==0, 'unexpected base CLI fingerprint'
