@@ -2328,11 +2328,7 @@ struct ModernContentView: View {
             sessionWindow = RecentSessionWindow(sessions.lazy.map(\.updatedAt))
             rebuildSessionsByIdCache()
         }
-        .task(id: homeSearchRequest) { [request = homeSearchRequest] in
-            if request.query.isEmpty { homeSearch = nil; return }
-            guard let hits = await request.run(), !Task.isCancelled, request == homeSearchRequest else { return }
-            homeSearch = HomeSessionSearchSnapshot(query: request.query, hits: hits)
-        }
+        .modifier(HomeSearchTaskModifier(request: homeSearchRequest, snapshot: $homeSearch))
         .onChange(of: selectedSessionId) { newValue in
             // [T-ios-session-switch-attributegraph-race] Hosting-view race
             // mitigation: when the user switches between two sessions while

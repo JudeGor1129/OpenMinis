@@ -946,6 +946,9 @@ extension CollectionViewMessageListV3 {
         private var isFlushing = false
         /// Monotonic session-entry anchor request last consumed by this coordinator.
         private var lastSessionAnchorRequest: UInt = 0
+        /// Session identity represented by previousSnapshotIds. A UICollectionView
+        /// coordinator may be reused while SwiftUI rebinds the active Chat VM.
+        private var snapshotSessionID: String?
         /// True while an animated setContentOffset is in flight. KVO grow events must not
         /// directly mutate contentOffset during this window — UIKit animation interpolation
         /// can produce a corrupted final offset. Instead, defer via scheduleCoalescedScroll().
@@ -1954,6 +1957,7 @@ extension CollectionViewMessageListV3 {
             lastMessageBlockCountSub?.cancel(); lastMessageBlockCountSub = nil
             lastMessageId = nil
             lastSessionAnchorRequest = 0
+            snapshotSessionID = nil
             searchNavigationGeneration &+= 1
             pendingScrollWork?.cancel(); pendingScrollWork = nil
             scrollMode = .autoScrolling
@@ -2148,7 +2152,10 @@ extension CollectionViewMessageListV3 {
                     guard let self, !isLoading else { return }
                     // Switching into a session resets the up-button turn-walk.
                     self.lastJumpedUserId = nil
-                    let isFirstLoad = self.previousSnapshotIds.isEmpty
+                    // A reused coordinator still has item IDs from the old chat.
+                    // Those IDs do not mean this session has a loaded snapshot.
+                    let isFirstLoad = self.snapshotSessionID != self.vm?.sessionId
+                        || self.previousSnapshotIds.isEmpty
                     // Only clear caches when items will actually change — prevents
                     // a duplicate dispatch from clearing caches that won't be rebuilt.
                     if let msgs = self.vm?.messages {
@@ -3693,6 +3700,7 @@ extension CollectionViewMessageListV3 {
             // skip-return below so it stays in lockstep with messageIndex.
             // [T-ios-blocks-lost-render]
             snapshotMessages = messages
+            snapshotSessionID = vm.sessionId
             // Skip diffable-data-source apply when items haven't changed —
             // avoids expensive UIKit cell creation/layout on redundant snapshots.
             if newItems == previousSnapshotIds {
@@ -4658,18 +4666,22 @@ extension CollectionViewMessageListV3 {
         private func consumeSessionAnchorIfNeeded() {
             guard let vm, !vm.isLoadingSession, !vm.messages.isEmpty,
                   !previousSnapshotIds.isEmpty,
+                  snapshotSessionID == vm.sessionId,
                   vm.latestSessionAnchorRequest != lastSessionAnchorRequest else { return }
+            guard reanchorLatestMessageWithoutAnimation(caller: "sessionAnchor-request") else { return }
             lastSessionAnchorRequest = vm.latestSessionAnchorRequest
-            reanchorLatestMessageWithoutAnimation(caller: "sessionAnchor-request")
         }
 
         /// Restore the latest visible message position after session entry.
         /// This is state restoration, not a user-requested scroll, so it must
         /// never animate through a long transcript. The clamp remains active
         /// briefly because image/text self-sizing can still correct heights.
-        func reanchorLatestMessageWithoutAnimation(caller: String = "?") {
+        @discardableResult
+        func reanchorLatestMessageWithoutAnimation(caller: String = "?") -> Bool {
             guard let cv = viewController?.collectionView,
-                  !cv.isTracking, !cv.isDragging, !cv.isDecelerating else { return }
+                  !cv.isTracking, !cv.isDragging, !cv.isDecelerating,
+                  cv.window != nil, cv.numberOfSections > 0,
+                  cv.numberOfItems(inSection: cv.numberOfSections - 1) > 0 else { return false }
             vm?.setStreamingUIUpdatesSuspended(false)
             scrollMode = .autoScrolling
             lastJumpedUserId = nil
@@ -4680,6 +4692,7 @@ extension CollectionViewMessageListV3 {
             scrollToBottomNow(animated: false)
             syncScrollFlags()
             AppLogger(category: "ScrollDiag").info("[ScrollDiag][sessionAnchor] caller=\(caller) offset=\(String(format: "%.0f", cv.contentOffset.y)) contentSize=\(String(format: "%.0f", cv.contentSize.height))")
+            return true
         }
 
         /// True when the content offset is within `threshold` pt of the

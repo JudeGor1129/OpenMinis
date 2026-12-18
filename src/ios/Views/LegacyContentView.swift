@@ -18,6 +18,19 @@ struct HomeSessionSearchRequest: Equatable {
     }
 }
 
+struct HomeSearchTaskModifier: ViewModifier {
+    let request: HomeSessionSearchRequest
+    @Binding var snapshot: HomeSessionSearchSnapshot?
+
+    func body(content: Content) -> some View {
+        content.task(id: request) { [request] in
+            if request.query.isEmpty { snapshot = nil; return }
+            guard let hits = await request.run(), !Task.isCancelled else { return }
+            snapshot = HomeSessionSearchSnapshot(query: request.query, hits: hits)
+        }
+    }
+}
+
 struct HomeSessionSearchSnapshot {
     let query: String
     let hits: [ChatStore.SearchResult]
