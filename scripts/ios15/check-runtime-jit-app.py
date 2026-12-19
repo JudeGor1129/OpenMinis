@@ -88,10 +88,10 @@ def source_checks():
         # Keep every unrelated byte in inherited tests and privilege fixtures frozen.
         if p=='src/ios/MinisTests/ContextPolicyTests.swift':
             # Exact 1.17 coverage for provider-usage threshold, disabled state,
-            # percentage bounds, and five-point re-arm hysteresis. Freeze the
-            # entire fixture to this reviewed source digest; no other inherited
-            # test changes are admitted by this new exception.
-            assert hashlib.sha256(current).hexdigest()=='5a89d99ea7860dccffe414ecdd693eafeaa7c7ff913c5cf32f982a7126e24076', 'unreviewed context trigger fixture drift'
+            # percentage bounds, five-point re-arm hysteresis, and the effective
+            # group-capped window regression. Freeze the entire fixture to this
+            # reviewed source digest; no other inherited test changes are admitted.
+            assert hashlib.sha256(current).hexdigest()=='f43b6b866c7c65809fdf03a196080f37a19175055297f1103a4ec52a3d1a515b', 'unreviewed context trigger fixture drift'
             original=current
         elif p=='src/ios/MinisTests/Standalone/ContextMeasureOutboundTests.swift':
             # Update the static production-source gate because the fixed budget
