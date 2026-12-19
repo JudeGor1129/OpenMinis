@@ -3686,6 +3686,27 @@ struct AIChatView: View {
         .accessibilityHint(Text("浏览当前会话的工作区文件"))
     }
 
+    /// Move staged share content into another session, using the same tool-button
+    /// footprint and surface as the workspace shortcut.
+    private var moveToButton: some View {
+        Button { showMoveToSheet = true } label: {
+            Image(systemName: "arrow.right")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(ChatColors.secondaryText)
+                .frame(width: 34, height: 34)
+                .background(ChatColors.inputIconBg)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(ChatColors.inputIconBorder, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Move to…"))
+    }
+
+    private var shouldShowMoveToButton: Bool {
+        if let receipt = draftUndo, receipt.transfer.sourceID != nil, canUndoMove(receipt) { return false }
+        return hasMovableShareContent && !isReadOnly && vm.attachments.allSatisfy({ $0.loadState == .ready })
+    }
+
     /// Bottom toolbar under the text field (+ / slash / workspace / mic / send).
     /// Returns AnyView to keep `inputBar`'s generic type compact; SwiftUI
     /// runtime demangle chokes on deep nested types otherwise.
@@ -3694,6 +3715,9 @@ struct AIChatView: View {
             attachmentMenuButton
             slashMenuButton
             workspaceFolderButton
+            if shouldShowMoveToButton {
+                moveToButton
+            }
             if vm.editingMessageIndex != nil { editExitButton }
             Spacer()
             // Mutually exclusive with editExitButton: while editing a past
@@ -3710,9 +3734,10 @@ struct AIChatView: View {
     }
 
     /// [T-ios-de-voice-toolbar] Fixed controls in `inputBottomRow`: three 34pt
-    /// leading buttons, the 34pt mic and the 34pt send button, plus the five
-    /// 12pt HStack gaps between them. Everything left over is what the
-    /// read-aloud capsule may use.
+    /// leading buttons, the 34pt mic and the 34pt send button, plus five 12pt
+    /// HStack gaps. The optional Move To icon contributes one more 34pt control
+    /// and one gap; its width is deducted before deciding whether the read-aloud
+    /// label fits, leaving all fixed button anchors unchanged.
     private static let readAloudRowFixedWidth: CGFloat = 34 * 5 + 12 * 5
 
     /// Free width below which the toggle drops its text and becomes icon-only.
@@ -3732,6 +3757,7 @@ struct AIChatView: View {
     /// Effect per device (usable = width − 24 side padding − 184 fixed):
     /// 320pt SE → 112pt → icon-only (the reported German case);
     /// 375pt mini → 167pt, 393pt → 185pt, 430pt → 222pt → label kept.
+    /// Showing Move To additionally consumes 46pt (icon plus its HStack gap).
     private static let readAloudLabelMinWidth: CGFloat = 130
 
     /// Whether the read-aloud toggle shows its text label.
@@ -3741,12 +3767,12 @@ struct AIChatView: View {
     /// size class says nothing about string length. A locale allow-list would
     /// have to be revisited on every new translation.
     private var showReadAloudLabel: Bool {
-        // Before the first measurement, assume room. On every real device the
-        // wide case is the common one, and a label that flickers in on the
-        // second frame is worse than one that briefly overflows on a phone
-        // narrow enough to be rare.
-        guard inputBottomRowWidth > 0 else { return true }
-        return inputBottomRowWidth - Self.readAloudRowFixedWidth >= Self.readAloudLabelMinWidth
+        // On an unmeasured row, prefer icon-only while Move To is present so the
+        // first frame cannot push or overlap the trailing controls.
+        guard inputBottomRowWidth > 0 else { return !shouldShowMoveToButton }
+        let moveToFootprint: CGFloat = shouldShowMoveToButton ? 34 + 12 : 0
+        return inputBottomRowWidth - Self.readAloudRowFixedWidth - moveToFootprint
+            >= Self.readAloudLabelMinWidth
     }
 
     /// "Read replies aloud" toggle shown centered in the toolbar during voice
@@ -4293,18 +4319,6 @@ struct AIChatView: View {
                             .padding(.horizontal, 12).frame(minHeight: 44)
                             .background(.ultraThinMaterial, in: Capsule())
                     }
-                } else if hasMovableShareContent && !isReadOnly && vm.attachments.allSatisfy({ $0.loadState == .ready }) {
-                    Button { showMoveToSheet = true } label: {
-                        Label("Move to…", systemImage: "arrow.right.circle")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ChatColors.secondaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Capsule())
-                    }
-                    .padding(.top, 6)
-                    .padding(.trailing, 10)
                 }
             }
             .modifier(ComposerSurface())

@@ -7234,10 +7234,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // Estimates, compaction, title generation, and helper/silent turns
                 // never enter this state machine.
                 if completedContextRequest, let triggerSessionId = contextSkillSessionId {
+                    let contextSkillModel = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
                     _ = SkillStore.shared.observeContextSkillUsage(
                         sessionId: triggerSessionId,
                         actualInputTokens: turnUsage.latestContextTokens,
-                        contextWindowTokens: (ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel).contextWindowTokens
+                        contextWindowTokens: effectiveContextWindow(for: contextSkillModel)
                     )
                 }
                 lastInLoopCompactionMadeNoProgress = false

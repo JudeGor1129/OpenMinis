@@ -12,6 +12,7 @@ store = (root / 'Session/SkillStore.swift').read_text()
 policy = (root / 'Chat/ContextPolicy.swift').read_text()
 vm = (root / 'Chat/AIChatViewModel.swift').read_text()
 fallback = (root / 'Chat/AIChatViewModel+Fallback.swift').read_text()
+skills_view = Path('src/ios/Views/Chat/SessionSkillsView.swift').read_text()
 
 
 def section(src, start, end):
@@ -46,6 +47,9 @@ assert read('A') == (0, 'fixture', 80, 1, None, 83)
 assert read('B') == (1, 'fixture', 60, 0, 'fixture', 83)
 assert db.execute(sql('skillEnablement'), ('A', 'fixture')).fetchone() == (1, 0)
 assert db.execute(sql('skillEnablement'), ('B', 'fixture')).fetchone() == (1, None)
+db.execute("INSERT INTO skills(id,name,is_enabled,installed_at,updated_at) VALUES('checked','Checked',0,0,0)")
+db.execute("INSERT INTO session_skill_overrides VALUES('A','checked',1)")
+assert db.execute(sql('skillEnablement'), ('A', 'checked')).fetchone() == (0, 1)
 for row in [('C', 1, 'fixture', 100, 1, None, None), ('C', 0, 'fixture', 80, 1, 'fixture', None),
             ('C', 1, 'fixture', 80, 1, 'other', None)]:
     try:
@@ -58,12 +62,20 @@ assert read('B')[1:5] == ('fixture', 60, 1, None)
 db.execute('DELETE FROM skills')
 assert all(read(sid)[0:2] == (0, None) for sid in ('A', 'B'))
 db.close()
+trigger_observation = section(
+    vm, 'if completedContextRequest, let triggerSessionId = contextSkillSessionId {',
+    '                lastInLoopCompactionMadeNoProgress = false')
 assert 'helperConfig == nil && !programmaticSilentTurn' in vm
 assert 'let completedContextRequest = !Task.isCancelled && !userDidCancel && !streamResult.isStreamInterrupted' in vm
-assert 'actualInputTokens: turnUsage.latestContextTokens' in vm
+assert 'actualInputTokens: turnUsage.latestContextTokens' in trigger_observation
+assert 'effectiveContextWindow(for: contextSkillModel)' in trigger_observation
+assert 'contextSkillModel.contextWindowTokens' not in trigger_observation
+assert 'private var contextEligibleSkills: [Skill] {' in skills_view
+assert 'store.skills.filter { isEnabled($0) }' in skills_view
+assert 'ForEach(eligible) { skill in' in skills_view
 assert vm.count('contextTriggeredFragment: pendingContextSkill?.prompt') == 3
 assert fallback.count('if let contextTriggeredFragment {') == 3
-print('PASS: production trigger SQL, isolation, disable/delete, constraints and dispatch wiring', flush=True)
+print('PASS: context window, checked-skill eligibility, SQL and request wiring', flush=True)
 
 # Stub only the logger, skill catalog, override cache and connection setup.
 fixture = '''import Foundation
@@ -94,6 +106,9 @@ fixture += '''    func exec(_ sql: String) { precondition(sqlite3_exec(db, sql, 
     @MainActor static func main() {
         let store = TestStore()
         defer { sqlite3_close(store.db) }
+        store.exec("UPDATE skills SET is_enabled=0")
+        store.exec("INSERT OR REPLACE INTO session_skill_overrides VALUES('A','fixture',1)")
+        store.groupSkillDefaults["B"] = ["fixture": true]
         var config = SessionContextSkillTrigger(isEnabled: true, selectedSkillId: "fixture", thresholdPercent: 80)
         precondition(store.setContextSkillTrigger(config, for: "A"))
         config.thresholdPercent = 90

@@ -414,6 +414,22 @@ final class ContextPolicyTests: XCTestCase {
         XCTAssertEqual(crossed, .init(percent: 80, isArmed: false, shouldTrigger: true))
     }
 
+    func testContextSkillTrigger_usesEffectiveWindowWhenSessionHasGroupCap() {
+        let effectiveWindow = 100_000
+        let atThreshold = ContextSkillTriggerPolicy.observe(
+            actualInputTokens: 80_000, contextWindowTokens: effectiveWindow,
+            thresholdPercent: 80, enabled: true, isArmed: true)
+        XCTAssertEqual(atThreshold, .init(percent: 80, isArmed: false, shouldTrigger: true))
+
+        // A 200K native window would incorrectly read only 40% for the same
+        // 80K usage when this session has a 100K group cap.
+        let nativeWindow = ContextSkillTriggerPolicy.observe(
+            actualInputTokens: 80_000, contextWindowTokens: 200_000,
+            thresholdPercent: 80, enabled: true, isArmed: true)
+        XCTAssertEqual(nativeWindow?.percent, 40)
+        XCTAssertFalse(nativeWindow?.shouldTrigger ?? true)
+    }
+
     func testContextSkillTrigger_ignoresInvalidUsageAndDisabledState() {
         XCTAssertNil(ContextSkillTriggerPolicy.observe(actualInputTokens: 0, contextWindowTokens: 100,
                                                        thresholdPercent: 80, enabled: true, isArmed: true))

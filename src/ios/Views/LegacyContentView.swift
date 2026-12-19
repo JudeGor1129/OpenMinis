@@ -100,7 +100,7 @@ struct HomeSessionSearchField: View {
                     colors: [Color(red: 0.36, green: 0.37, blue: 0.47), Color(red: 0.22, green: 0.24, blue: 0.34)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 ))
-                .opacity(reduceTransparency ? 1 : 0.86)
+                .opacity(reduceTransparency ? 1 : 0.38)
                 Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1)
             }
         }
