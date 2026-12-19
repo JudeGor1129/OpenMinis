@@ -58,6 +58,11 @@ require('lastSessionAnchorRequest = vm?.latestSessionAnchorRequest' in modern an
         'dragging must discard stale restoration requests')
 require('UIAccessibility.isReduceMotionEnabled' in motion and 'dampingFraction: 0.86' in motion,
         'shared motion must support Reduce Motion and use the unified spring')
+siri = chat.split('private struct SiriFlowBorder:', 1)[1].split('// MARK: - Provider Import Prompt', 1)[0]
+require('if isProcessing && scenePhase == .active' in siri and
+        'TimelineView(.periodic(from: .now, by: 1.0 / 15.0))' in siri and
+        '1.0 / 30.0' not in siri,
+        'Siri processing animation must be foreground-only and bounded to 15 FPS')
 build = Path('scripts/ios15/build-diagnostics.sh').read_text()
 package = Path('scripts/ios15/package-trollstore.sh').read_text()
 require('-configuration Release' in build and 'SWIFT_OPTIMIZATION_LEVEL=-O' in build,

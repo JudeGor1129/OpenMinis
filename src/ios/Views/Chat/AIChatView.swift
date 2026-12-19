@@ -5591,6 +5591,7 @@ private struct SiriFlowBorder: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     private var colors: [Color] {
@@ -5605,11 +5606,13 @@ private struct SiriFlowBorder: View {
     }
 
     var body: some View {
-        // The timeline is intentionally mounted only while the model is
-        // processing. Idle composers have no animation work and no visible
-        // border; this also avoids a stale final frame after completion.
-        if isProcessing {
-            TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { context in
+        // Keep the animated border limited to the active foreground scene.
+        // Inactive/background scenes must not retain a periodic SwiftUI render
+        // source while iSH or other background work is still unwinding.
+        // Fifteen frames per second preserves the visible processing cue while
+        // materially reducing CoreGraphics submissions under memory pressure.
+        if isProcessing && scenePhase == .active {
+            TimelineView(.periodic(from: .now, by: 1.0 / 15.0)) { context in
                 let seconds = context.date.timeIntervalSinceReferenceDate
                 let phase = (seconds.truncatingRemainder(dividingBy: 4.0) / 4.0) * 360.0
                 let pulse = reduceMotion ? 0.7 : (0.2 + 0.8 * (0.5 + 0.5 * sin(seconds * .pi / 1.15)))
