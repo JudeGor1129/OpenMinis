@@ -145,6 +145,7 @@ extension AIChatViewModel {
         }
 
         var toolOutput: String = ""
+        var shellCaptureNote: String?
         var toolSuccess: Bool = false
         var toolImageData: Data?
         var toolImageMimeType: String?
@@ -574,54 +575,47 @@ extension AIChatViewModel {
                 }
             }
 
-            let preSnapshot = snapshotMinisFiles()
+            MinisShellObservationBegin()
+            var shellClipped = false
+            defer {
+                let sample = MinisShellObservationEnd()
+                PerfProbe.endShell(peakBytes: sample.sampledPeakBytes, samples: sample.samples,
+                                   criticalTicks: sample.criticalTicks, jitState: sample.jitState,
+                                   clipped: shellClipped)
+            }
+            let preScanStarted = PerfProbe.pipelineTick()
+            let preSnapshot = await snapshotMinisFiles()
+            PerfProbe.recordShell(.beforeScan, since: preScanStarted)
+            if commandCancelledByUser || Task.isCancelled { throw CancellationError() }
             let result: CommandResult
             do {
                 var lineBuffer: [String] = []
+                var bufferedBytes = 0
+                var droppedLiveLines = false
+                var acceptingPreview = true
                 var lastFlush = Date.distantPast
-                let kMaxStreamingDisplayChars = 30_000
-                // [T-ios-flushlines-mainactor] Hop to the main actor before
-                // touching `messages`.
-                //
-                // This closure runs on ISHShellExecutor's reader queue (it is
-                // `executeCommand`'s per-line callback), but `messages` is
-                // @Published on a @MainActor view model and
-                // `scrollToBottomSignal` drives UI. Writing both from a
-                // background queue is a data race on SwiftUI state — the kind
-                // that corrupts the view graph rather than failing cleanly.
-                //
-                // The buffer drain stays OUTSIDE the hop and remains
-                // synchronous: `lineBuffer` and `lastFlush` belong to the
-                // reader queue, and deferring their reset would let the next
-                // callback re-read lines this flush already claimed. So the
-                // lines are taken here, and only the UI write is hopped.
-                //
-                // The bounds check moves inside the hop with the access it
-                // guards — checking on the reader queue and using the value on
-                // the main actor would be checking a snapshot that could have
-                // changed by the time it is used.
+                let maxDisplayBytes = 30_000
+                // Both the native preview and this continuation run on the
+                // main actor. No detached job (or unbounded array) per line.
                 let flushLines: () -> Void = { [weak self] in
                     guard let self, !lineBuffer.isEmpty else { return }
-                    let joined = lineBuffer.joined(separator: "\n")
-                    lineBuffer.removeAll()
+                    let joined = (droppedLiveLines ? "[… some live output skipped …]\n" : "")
+                        + lineBuffer.joined(separator: "\n")
+                    lineBuffer.removeAll(keepingCapacity: true)
+                    droppedLiveLines = false
+                    bufferedBytes = 0
                     lastFlush = Date()
-                    Task { @MainActor in
-                        guard msgIdx < self.messages.count,
-                              blockIdx < self.messages[msgIdx].blocks.count else { return }
-                        let current = self.messages[msgIdx].blocks[blockIdx].content
-                        var newContent: String
-                        if current.hasSuffix("Executing...") {
-                            newContent = joined
-                        } else {
-                            newContent = current + "\n" + joined
-                        }
-                        if newContent.count > kMaxStreamingDisplayChars {
-                            newContent = "…[output truncated]…\n" + String(newContent.suffix(kMaxStreamingDisplayChars))
-                        }
-                        self.messages[msgIdx].blocks[blockIdx].content = newContent
-                        self.scrollToBottomSignal.send()
+                    guard msgIdx < self.messages.count,
+                          blockIdx < self.messages[msgIdx].blocks.count else { return }
+                    let current = self.messages[msgIdx].blocks[blockIdx].content
+                    var text = current.hasSuffix("Executing...") ? joined : current + "\n" + joined
+                    if text.utf8.count > maxDisplayBytes {
+                        text = "…[output truncated]…\n" + String(decoding: text.utf8.suffix(maxDisplayBytes), as: UTF8.self)
                     }
+                    self.messages[msgIdx].blocks[blockIdx].content = text
+                    self.scrollToBottomSignal.send()
                 }
+                defer { acceptingPreview = false }
                 // [T-tool-exec-breadcrumb] Durable, written BEFORE the command
                 // launches. `[ToolLifecycle] COMPLETED` only lands after a tool
                 // returns, so a process killed mid-execution (watchdog SIGKILL,
@@ -635,21 +629,25 @@ extension AIChatViewModel {
                     "[ToolExec] STARTING shell_execute id=\(tu.id.prefix(20)) sid=\(sessionId?.prefix(8) ?? "nil") timeout=\(timeout)s command=\"\(command.prefix(500))\""
                 )
                 #endif
-                result = try await executeCommand(command, timeout: timeout) { [weak self] line in
-                    guard let self else { return }
+                result = try await executeCommand(command, timeout: timeout, boundedOutput: true) { line in
+                    guard acceptingPreview else { return }
                     let (cleanedLine, capturedURLs) = MinisURLMarker.extract(from: line)
                     if !capturedURLs.isEmpty {
-                        Task { @MainActor in
-                            for raw in capturedURLs {
-                                if let u = URL(string: raw),
-                                   MinisOpenURLBroker.isSupportedScheme(u.scheme) {
-                                    MinisOpenURLBroker.shared.offer(u)
-                                }
+                        for raw in capturedURLs {
+                            if let u = URL(string: raw), MinisOpenURLBroker.isSupportedScheme(u.scheme) {
+                                MinisOpenURLBroker.shared.offer(u)
                             }
                         }
                     }
                     if cleanedLine.isEmpty && !line.isEmpty { return }
+                    let bytes = cleanedLine.utf8.count + 1
+                    if bufferedBytes + bytes > 32 * 1024 || lineBuffer.count >= 256 {
+                        lineBuffer.removeAll(keepingCapacity: true)
+                        bufferedBytes = 0
+                        droppedLiveLines = true
+                    }
                     lineBuffer.append(cleanedLine)
+                    bufferedBytes += bytes
                     if Date().timeIntervalSince(lastFlush) >= 0.2 {
                         flushLines()
                     }
@@ -698,13 +696,13 @@ extension AIChatViewModel {
             }
             toolSuccess = result.exitCode == 0
 
-            // Scan for new/modified files under /var/minis/
-            let postSnapshot = snapshotMinisFiles()
-            let newOrModified = postSnapshot.filter { key, date in
-                preSnapshot[key] == nil || preSnapshot[key]! < date
-            }
+            // Compare while enumerating: no second dictionary of unchanged paths.
+            let postScanStarted = PerfProbe.pipelineTick()
+            let newOrModified = await changedMinisFiles(since: preSnapshot)
+            PerfProbe.recordShell(.afterScan, since: postScanStarted)
+            shellClipped = result.captureTruncated
             if !newOrModified.isEmpty {
-                for (path, _) in newOrModified {
+                for path in newOrModified {
                     var isDir: ObjCBool = false
                     if let hostURL = resolveHostPath(path) {
                         FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
@@ -713,13 +711,16 @@ extension AIChatViewModel {
                     ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
                 }
                 toolOutput += "\n\n[minis] New/modified files:"
-                for path in newOrModified.keys.sorted() {
+                for path in newOrModified {
                     if let url = linuxPathToMinisURL(path) {
                         toolOutput += "\n  \(url)"
                     }
                 }
             }
 
+            if result.captureTruncated {
+                shellCaptureNote = await shellTranscriptNote(for: result.transcripts)
+            }
             let (redactedOut, redactHits) = EnvVarRedactor.redactIfEnabled(toolOutput)
             if redactHits > 0 {
                 ctLogger.info("[EnvVarRedact] shell_execute: masked \(redactHits) env-var value(s) in tool result")
@@ -1199,6 +1200,9 @@ extension AIChatViewModel {
         // before the result can enter the VM's full historical snapshot list.
         var snapshot: ToolSnapshot
         switch tu.name {
+        case "shell_execute" where shellCaptureNote != nil:
+            let text = toolOutput + "\n\n" + (shellCaptureNote ?? "")
+            snapshot = ToolSnapshot(type: .text, text: text, mediaRef: nil, duration: toolDuration)
         case "browser_use":
             if let imagePath = (msgIdx < messages.count && blockIdx < messages[msgIdx].blocks.count)
                 ? messages[msgIdx].blocks[blockIdx].imageFilePath : nil,
@@ -1314,6 +1318,14 @@ extension AIChatViewModel {
         var finalOutput: String
         if toolOutput.isEmpty {
             finalOutput = "(no output)"
+        } else if let shellCaptureNote {
+            // Overflow was already handled at the pipe. Never offload a
+            // second copy of this partial result or lose the transcript URL.
+            let half = maxToolResultLength / 2
+            let preview = toolOutput.count > maxToolResultLength
+                ? String(toolOutput.prefix(half)) + "\n\n…\n\n" + String(toolOutput.suffix(half))
+                : toolOutput
+            finalOutput = preview + "\n\n" + shellCaptureNote
         } else if toolOutput.count > maxToolResultLength && isOffloadReadback {
             // [T-offload-readback-loop] PATH B of the loop. This branch used to
             // write a SECOND copy of content that is already on disk — the

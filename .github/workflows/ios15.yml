@@ -104,6 +104,7 @@ jobs:
           bash scripts/ios15/check-structured-memory.sh 2>&1 | tee ci-logs/structured-memory.txt
           bash scripts/ios15/check-rootfs-build-settings.sh 2>&1 | tee ci-logs/rootfs-build-settings.txt
           bash scripts/ios15/check-host-file-tools.sh 2>&1 | tee ci-logs/host-file-tools.txt
+          python3 -B scripts/ios15/check-shell-low-memory.py --require-apple 2>&1 | tee ci-logs/shell-low-memory.txt
           python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
           python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
           bash scripts/ios15/check-privileged-helper.sh 2>&1 | tee ci-logs/system-access.txt
@@ -147,7 +148,6 @@ jobs:
         github.ref == 'refs/heads/twork-parity-lld-20261111' ||
         github.ref == 'refs/heads/perf-preserve-20261113') &&
        contains(github.event.head_commit.message, '[ios15-full-build]'))
-    needs: []
     # Cross-compiles the same arm64 iOS App; avoid the hosted arm64 queue outage.
     runs-on: macos-15-intel
     # #438 reached app link/post-processing but hit the 120-minute job cap.

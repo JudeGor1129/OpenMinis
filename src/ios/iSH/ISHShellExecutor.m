@@ -52,6 +52,8 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 @implementation ISHShellExecutionResult
 @end
 
+#include "ISHShellOutputCapture.inc"
+
 #pragma mark - Execution Context
 
 @interface ISHShellExecutionContext : NSObject {
@@ -69,6 +71,15 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 @property (nonatomic) NSDate *startTime;
 @property (nonatomic, copy) ISHShellLineCallback lineCallback;
 @property (nonatomic, copy) ISHShellCompletionCallback completion;
+@property (nonatomic) ISHShellOutputCapture *outputCapture;
+@property (nonatomic, strong) dispatch_group_t readersDrained;
+@property (nonatomic) NSMutableArray<NSString *> *pendingPreview;
+@property (nonatomic) NSMutableArray<NSString *> *pendingURLs;
+@property (nonatomic) NSMutableIndexSet *previewStderr;
+@property (nonatomic) NSMutableIndexSet *urlStderr;
+@property (nonatomic) NSUInteger pendingUnits;
+@property (nonatomic) BOOL previewScheduled;
+@property (nonatomic) BOOL previewDropped;
 @property (nonatomic) NSMutableString *stdoutBuffer;
 @property (nonatomic) NSMutableString *stderrBuffer;
 @property (nonatomic) dispatch_semaphore_t waitSemaphore;
@@ -339,6 +350,19 @@ static int32_t _sweptContexts = 0;
                fsContext:(uint64_t)fsContext
             lineCallback:(ISHShellLineCallback)lineCallback
               completion:(ISHShellCompletionCallback)completion {
+    return [self executeExecutable:executable arguments:arguments environment:environment
+                         stdinData:stdinData fsContext:fsContext outputCapture:nil
+                      lineCallback:lineCallback completion:completion];
+}
+
++ (int)executeExecutable:(NSString *)executable
+               arguments:(NSArray<NSString *> *)arguments
+             environment:(NSDictionary<NSString *, NSString *> *)environment
+               stdinData:(NSData *)stdinData
+               fsContext:(uint64_t)fsContext
+           outputCapture:(ISHShellOutputCapture *)outputCapture
+            lineCallback:(ISHShellLineCallback)lineCallback
+              completion:(ISHShellCompletionCallback)completion {
 
     // Bail out if the iSH kernel hasn't booted yet. become_new_init_child()
     // calls pid_get_task(1) and then assert(init != NULL); on a non-booted
@@ -352,6 +376,8 @@ static int32_t _sweptContexts = 0;
 
     ISHShellExecutionContext *ctx = [[ISHShellExecutionContext alloc] init];
     ctx.lineCallback = lineCallback;
+    ctx.outputCapture = outputCapture;
+    if (outputCapture) ctx.readersDrained = dispatch_group_create();
     ctx.completion = completion;
     ctx.startTime = [NSDate date];
 
@@ -569,6 +595,9 @@ static int32_t _sweptContexts = 0;
     // Omit any key explicitly supplied by the caller, including an empty value.
     // Duplicate env entries are unsafe: getenv() generally selects the first.
     NSDictionary<NSString *, NSString *> *proxyEnv = [MinisNetworkShellEnvironment proxyVariables];
+    // These values may include proxy credentials even when customEnv is
+    // empty. Do not retain or export their raw transcript either.
+    if (proxyEnv.count) [outputCapture disableArchive];
     for (NSString *key in proxyEnv) {
         if (environment[key] != nil) continue;
         NSString *entry = [NSString stringWithFormat:@"%@=%@", key, proxyEnv[key]];
@@ -600,14 +629,11 @@ static int32_t _sweptContexts = 0;
     // Get guest PID and start task
     ctx.guestPid = task->pid;
     ctx.result.pid = ctx.guestPid;
-    task_start(task);
-    current = saved_current;
-
-    // Register context
+    // The exit observer runs on main and a quiet command can complete
+    // immediately. Publish the context before the guest can notify it.
     @synchronized(_activeExecutions) {
         _activeExecutions[@(ctx.guestPid)] = ctx;
     }
-
     // Write stdinData to pipe in background, then close write end
     if (stdinData && stdinPipe[1] >= 0) {
         NSData *dataToWrite = [stdinData copy];
@@ -638,10 +664,12 @@ static int32_t _sweptContexts = 0;
         NSLog(@"ISHShellExecutor[stdin]: stdin is /dev/null for pid=%d", ctx.guestPid);
     }
 
-    // Start reader threads
+    // Keep the stdin writer ahead of the readers on the worker queue. The
+    // context and both reader references must exist before a fast guest exits.
     [self startReaderForPipe:[ctx stdoutPipe][0] context:ctx isStdErr:NO];
     [self startReaderForPipe:[ctx stderrPipe][0] context:ctx isStdErr:YES];
-
+    task_start(task);
+    current = saved_current;
     return ctx.guestPid;
 }
 
@@ -904,12 +932,17 @@ static BOOL ISHTaskIsDescendantOf(struct task *t, pid_t_ rootPid) {
     ctx.result.output = outCopy ?: @"";
     ctx.result.errorOutput = errCopy ?: @"";
 
-    [self unregisterContextForPid:ctx.guestPid];
+    [self unregisterContext:ctx];
 
     // Closes now only if the readers have already gone; otherwise the last
     // reader out does it. Never closes an fd that is still being polled.
     [ctx closePipesIfNoReaders];
 
+    if (ctx.outputCapture && [NSThread isMainThread]) {
+        // Drain action markers first, including when a quiet command beats
+        // the preview's batch deadline. Never wait for main on a timeout.
+        [self drainPreviewForContext:ctx];
+    }
     if (ctx.completion) {
         ctx.completion(ctx.result);
     }
@@ -933,10 +966,11 @@ static BOOL ISHTaskIsDescendantOf(struct task *t, pid_t_ rootPid) {
     [self finalizeContext:ctx exitCode:-1 error:ISHShellExecutorErrorTimeout];
 }
 
-/// Drop a context from the registry. Safe to call for a pid that is not there.
-+ (void)unregisterContextForPid:(int)pid {
+/// A delayed completion must not unregister a newer owner of a reused PID.
++ (void)unregisterContext:(ISHShellExecutionContext *)ctx {
     @synchronized(_activeExecutions) {
-        [_activeExecutions removeObjectForKey:@(pid)];
+        NSNumber *key = @(ctx.guestPid);
+        if (_activeExecutions[key] == ctx) [_activeExecutions removeObjectForKey:key];
     }
 }
 
@@ -989,8 +1023,24 @@ static int ISHDecodeWaitStatus(int status) {
           (unsigned long)outLen,
           (unsigned long)errLen);
 
-    // DO NOT set isCompleted yet — let reader threads drain remaining pipe data.
-    // Give readers 200ms to flush, then finalize.
+    // Finish at the later of exit and both pipe drains, not 200 ms after
+    // every exit. A descendant may retain a writer indefinitely, so keep
+    // the existing deadline. The registry owns ctx until didFinalize wins.
+    if (ctx.readersDrained) {
+        dispatch_group_notify(ctx.readersDrained, dispatch_get_main_queue(), ^{
+            [self finalizeContext:ctx exitCode:exitCode error:ISHShellExecutorErrorNone];
+        });
+        if (ctx.liveReaders > 0) {
+            // Do not retain a completed command until the backstop expires.
+            __weak ISHShellExecutionContext *weakContext = ctx;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                ISHShellExecutionContext *active = weakContext;
+                if (active) [self finalizeContext:active exitCode:exitCode error:ISHShellExecutorErrorNone];
+            });
+        }
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
         [self finalizeContext:ctx
@@ -1007,6 +1057,7 @@ static int ISHDecodeWaitStatus(int status) {
     // in that window would otherwise see zero readers and close the fd out
     // from under the one about to poll it.
     [ctx retainReader];
+    if (ctx.readersDrained) dispatch_group_enter(ctx.readersDrained);
     OSAtomicIncrement32(&_globalLiveReaders);
 
     dispatch_async(_readerQueue, ^{
@@ -1018,6 +1069,7 @@ static int ISHDecodeWaitStatus(int status) {
             // pipes open forever, which is the bug being fixed here.
             int32_t remaining = OSAtomicDecrement32(&_globalLiveReaders);
             int32_t ctxRemaining = [ctx releaseReader];
+            if (ctx.readersDrained) dispatch_group_leave(ctx.readersDrained);
             // Whoever leaves last closes the fds — by then nobody can poll
             // them. If the run was already finalised this is the close that
             // actually releases the descriptors. Using this reader's own
@@ -1188,7 +1240,130 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
     return i - 1;
 }
 
+// Only for the bounded chat tool. No more than one outstanding main-queue
+// block per execution, even if a command prints faster than the UI runs.
++ (void)enqueuePreview:(NSString *)line context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
+    if (!ctx.lineCallback) return;
+    @synchronized(ctx) {
+        if (ctx.didFinalize) return;
+        // The extra set is bounded, but keeps normal open-URL markers from
+        // being crowded out by regular lines during a burst.
+        BOOL isURL = [line rangeOfString:@"\033]1337;MinisOpenURL="].location != NSNotFound;
+        if (isURL && ctx.pendingURLs.count < 8 && line.length <= 2048) {
+            if (!ctx.pendingURLs) ctx.pendingURLs = [NSMutableArray array];
+            if (isStdErr) {
+                if (!ctx.urlStderr) ctx.urlStderr = [NSMutableIndexSet indexSet];
+                [ctx.urlStderr addIndex:ctx.pendingURLs.count];
+            }
+            [ctx.pendingURLs addObject:line];
+        } else if (ctx.pendingPreview.count < 128 && ctx.pendingUnits + line.length + 1 <= 16 * 1024) {
+            if (!ctx.pendingPreview) ctx.pendingPreview = [NSMutableArray array];
+            if (isStdErr) {
+                if (!ctx.previewStderr) ctx.previewStderr = [NSMutableIndexSet indexSet];
+                [ctx.previewStderr addIndex:ctx.pendingPreview.count];
+            }
+            [ctx.pendingPreview addObject:line];
+            ctx.pendingUnits += line.length + 1;
+        } else {
+            ctx.previewDropped = YES;
+        }
+        if (ctx.previewScheduled) return;
+        ctx.previewScheduled = YES;
+    }
+    // Coalesce bursts even when main could otherwise service each line.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [self drainPreviewForContext:ctx];
+    });
+}
+
++ (void)drainPreviewForContext:(ISHShellExecutionContext *)ctx {
+    NSArray<NSString *> *lines, *urls;
+    NSIndexSet *lineErrors, *urlErrors;
+    BOOL dropped;
+    @synchronized(ctx) {
+        lines = ctx.pendingPreview;
+        urls = ctx.pendingURLs;
+        lineErrors = ctx.previewStderr;
+        urlErrors = ctx.urlStderr;
+        ctx.previewStderr = nil;
+        ctx.urlStderr = nil;
+        dropped = ctx.previewDropped;
+        ctx.pendingPreview = nil;
+        ctx.pendingURLs = nil;
+        ctx.pendingUnits = 0;
+        ctx.previewDropped = NO;
+        ctx.previewScheduled = NO;
+    }
+    for (NSUInteger i = 0; i < lines.count; ++i) ctx.lineCallback(lines[i], [lineErrors containsIndex:i]);
+    for (NSUInteger i = 0; i < urls.count; ++i) ctx.lineCallback(urls[i], [urlErrors containsIndex:i]);
+    if (dropped) ctx.lineCallback(@"[… some live output skipped …]", NO);
+}
+
++ (void)readBoundedPipe:(int)fd context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
+    uint8_t bytes[4096];
+    NSMutableData *pending = [NSMutableData data];
+    NSMutableString *line = [NSMutableString string];
+    BOOL clippedLine = NO, eof = NO;
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:ISHShellExecutorReaderMaxLifetime];
+    while (!ctx.isCompleted && [deadline timeIntervalSinceNow] > 0) {
+        @autoreleasepool {
+            int ready = poll(&pfd, 1, 500);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0 || (pfd.revents & POLLNVAL)) break;
+            if (!ready) continue;
+            if (!(pfd.revents & POLLIN)) {
+                eof = (pfd.revents & POLLHUP) != 0 && !(pfd.revents & POLLERR);
+                break;
+            }
+            ssize_t n = read(fd, bytes, sizeof(bytes));
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            if (n <= 0) { eof = n == 0; break; }
+            [pending appendBytes:bytes length:(NSUInteger)n];
+            NSString *chunk = [self decodeShellOutputFromPending:pending isFinal:NO];
+            [ctx.outputCapture append:chunk isStdErr:isStdErr];
+            if (!ctx.lineCallback || !chunk.length) continue;
+            // Preserve short lines and markers which straddle pipe reads. The
+            // preview of a multi-MB line is bounded separately from capture.
+            NSUInteger i = 0;
+            while (i < chunk.length) {
+                NSRange rest = NSMakeRange(i, chunk.length - i);
+                NSRange newline = [chunk rangeOfString:@"\n" options:NSLiteralSearch range:rest];
+                NSUInteger end = newline.location == NSNotFound ? chunk.length : newline.location;
+                NSUInteger limit = clippedLine ? 0 : 4096 - line.length;
+                NSUInteger take = MIN(limit, end - i);
+                if (take && i + take < end) {
+                    unichar boundary = [chunk characterAtIndex:i + take];
+                    if (boundary >= 0xDC00 && boundary <= 0xDFFF) --take;
+                }
+                if (take) [line appendString:[chunk substringWithRange:NSMakeRange(i, take)]];
+                clippedLine = clippedLine || take < end - i;
+                if (newline.location == NSNotFound) break;
+                NSString *preview = clippedLine ? [line stringByAppendingString:@" […]"] : [line copy];
+                [self enqueuePreview:preview context:ctx isStdErr:isStdErr];
+                [line setString:@""];
+                clippedLine = NO;
+                i = end + 1;
+            }
+        }
+    }
+    @autoreleasepool {
+        NSString *tail = [self decodeShellOutputFromPending:pending isFinal:YES];
+        [ctx.outputCapture append:tail isStdErr:isStdErr];
+        if (eof) [ctx.outputCapture noteEOF:isStdErr];
+        if (line.length || tail.length || clippedLine) {
+            NSString *preview = clippedLine ? line : [line stringByAppendingString:tail];
+            if (clippedLine) preview = [preview stringByAppendingString:@" […]"];
+            [self enqueuePreview:preview context:ctx isStdErr:isStdErr];
+        }
+    }
+}
+
 + (void)readPipe:(int)fd context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
+    if (ctx.outputCapture) {
+        [self readBoundedPipe:fd context:ctx isStdErr:isStdErr];
+        return;
+    }
     char buffer[4096];
     NSMutableString *lineBuffer = [NSMutableString string];
     NSMutableString *outputBuffer = isStdErr ? ctx.stderrBuffer : ctx.stdoutBuffer;

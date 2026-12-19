@@ -5,9 +5,59 @@ import os.log
 private let logger = AppLogger(category: "ISHCoordinator")
 
 /// Result of a coordinated shell command execution.
-struct ISHCommandResult {
+struct ISHCommandResult: @unchecked Sendable { // Transcripts own immutable pread descriptors.
     let output: String
     let exitCode: Int
+    let captureTruncated: Bool
+    let transcripts: [ISHShellTranscript]
+
+    init(output: String, exitCode: Int, captureTruncated: Bool = false,
+         transcripts: [ISHShellTranscript] = []) {
+        self.output = output
+        self.exitCode = exitCode
+        self.captureTruncated = captureTruncated
+        self.transcripts = transcripts
+    }
+}
+
+/// An omitted span can bisect a protected value. Mask complete matches
+/// first, then discard a guard band only at the *real* cut edges. The
+/// intact pipe (often a short diagnostic on stderr) remains available.
+enum ShellOutputPreview {
+    static func format(stdout: String, stdoutGap: NSRange,
+                       stderr: String, stderrGap: NSRange, protecting values: [String]) -> String {
+        let protected = values.filter { $0.count >= EnvVarRedactor.minMatchLen }
+        let guardWidth = protected.map { $0.utf8.count }.max() ?? 0
+        var didMask = false
+        func cleaned(_ text: String) -> String {
+            let plain = AIChatViewModel.sanitizeTerminalOutput(text)
+            guard !protected.isEmpty else { return plain }
+            let (masked, hits) = EnvVarRedactor.redact(plain, against: protected)
+            if hits > 0 { didMask = true }
+            return masked
+        }
+        func stream(_ text: String, _ gap: NSRange) -> String {
+            guard gap.length != 0 else { return cleaned(text) }
+            let source = text as NSString
+            guard gap.location >= 0, gap.location <= source.length,
+                  gap.length > 0, gap.length <= source.length - gap.location else {
+                return "[Invalid preview boundary; stream withheld]"
+            }
+            let head = cleaned(source.substring(to: gap.location))
+            let tail = cleaned(source.substring(from: NSMaxRange(gap)))
+            let marker = guardWidth > 0 ? "[... output and privacy margins omitted ...]" : "[... output omitted ...]"
+            return String(head.dropLast(guardWidth)) + "\n\n" + marker + "\n\n" + String(tail.dropFirst(guardWidth))
+        }
+        let out = stream(stdout, stdoutGap)
+        let err = stream(stderr, stderrGap)
+        var combined = !out.isEmpty && !err.isEmpty ? out + "\n" + err : out + err
+        if !protected.isEmpty && !out.isEmpty && !err.isEmpty {
+            let (masked, hits) = EnvVarRedactor.redact(combined, against: protected)
+            combined = masked
+            if hits > 0 { didMask = true }
+        }
+        return didMask ? combined + "\n\n" + EnvVarRedactor.systemReminder : combined
+    }
 }
 
 /// Errors specific to the execution coordinator.
@@ -123,6 +173,7 @@ actor ISHExecutionCoordinator {
         sessionId: String,
         command: String,
         timeout: TimeInterval?,
+        boundedOutput: Bool = false,
         lineCallback: @escaping (String) -> Void,
         pidCallback: @escaping (Int32) -> Void
     ) async throws -> ISHCommandResult {
@@ -136,8 +187,6 @@ actor ISHExecutionCoordinator {
         let head = InflightExec(id: myId, startTime: Date())
         perSessionInflight[sessionId, default: []].append(head)
         syncInflightPidSnapshot()
-
-        try Task.checkCancellation()
 
         mountedSessionId = sessionId
         ensureStaticMountsInitialized(for: sessionId)
@@ -154,12 +203,14 @@ actor ISHExecutionCoordinator {
             }
         }
 
+        try Task.checkCancellation()
         return try await runCommand(
             sessionId: sessionId,
             myId: myId,
             fsContext: fsContext,
             command: command,
             timeout: timeout,
+            boundedOutput: boundedOutput,
             lineCallback: lineCallback,
             pidCallback: pidCallback
         )
@@ -311,6 +362,7 @@ actor ISHExecutionCoordinator {
         fsContext: UInt64,
         command: String,
         timeout: TimeInterval?,
+        boundedOutput: Bool,
         lineCallback: @escaping (String) -> Void,
         pidCallback: @escaping (Int32) -> Void
     ) async throws -> ISHCommandResult {
@@ -318,6 +370,40 @@ actor ISHExecutionCoordinator {
 
         // Load user-defined env vars (nonisolated, reads from disk + Keychain)
         let customEnv = EnvVarStore.shared.allAsDict()
+        let privateAtLaunch = boundedOutput && EnvVarPrivacyStore.isEnabled()
+        let hasProtectedEnv = boundedOutput && customEnv.values.contains { $0.count >= EnvVarRedactor.minMatchLen }
+        // Raw transcripts are deliberately narrower than UI output. Never
+        // spool raw bytes when configured environment values were injected.
+        let capture = boundedOutput
+            ? ISHShellOutputCapture(archiveEnabled: !privateAtLaunch && customEnv.isEmpty)
+            : nil
+
+        func boundedResult(_ capture: ISHShellOutputCapture, exitCode: Int, timedOut: Bool) -> ISHCommandResult {
+            let started = PerfProbe.pipelineTick()
+            defer { PerfProbe.recordShell(.seal, since: started) }
+            let snapshot = capture.seal()
+            let privacy = privateAtLaunch || EnvVarPrivacyStore.isEnabled()
+            // Protect against the launch-time environment even if a value
+            // has since changed. The tool also applies current privacy rules.
+            let output = ShellOutputPreview.format(
+                stdout: snapshot.output, stdoutGap: snapshot.stdoutOmission,
+                stderr: snapshot.errorOutput, stderrGap: snapshot.stderrOmission,
+                protecting: privacy && hasProtectedEnv ? Array(customEnv.values) : [])
+            let empty = output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let body: String
+            if timedOut {
+                let notice = "[Command timed out after \(Int(effectiveTimeout))s"
+                    + (empty ? " with no output captured]" : " — above is partial output captured before the timeout]")
+                body = empty ? notice : output + "\n\n" + notice
+            } else if exitCode != 0 && !output.contains("exit code") {
+                body = output + "\n(exit code: \(exitCode))"
+            } else {
+                body = empty ? "(command completed with no output)" : output
+            }
+            return ISHCommandResult(output: body, exitCode: exitCode,
+                                    captureTruncated: snapshot.truncated,
+                                    transcripts: privacy ? [] : snapshot.transcripts)
+        }
 
         // Feed the command as a script via stdin pipe to /bin/sh.
         // This avoids shell quoting issues with multi-line or special-char commands.
@@ -367,15 +453,18 @@ actor ISHExecutionCoordinator {
             // flag are per-call locals, so there is no cross-command contention.
             let resumeLock = NSLock()
             var resumed = false
+            var timeoutWork: DispatchWorkItem?
             /// True for exactly one caller — the one that owns the resume.
             func claimResume() -> Bool {
                 resumeLock.lock()
-                defer { resumeLock.unlock() }
-                if resumed { return false }
+                if resumed { resumeLock.unlock(); return false }
                 resumed = true
+                let pending = timeoutWork
+                timeoutWork = nil
+                resumeLock.unlock()
+                pending?.cancel()
                 return true
             }
-            var timeoutWork: DispatchWorkItem?
 
             // [T-ish-shell-timeout-preserve-output] Mirror every line the
             // command emits, so a timeout can hand back what it actually
@@ -446,14 +535,28 @@ actor ISHExecutionCoordinator {
                 environment: customEnv.isEmpty ? nil : customEnv,
                 stdinData: stdinData,
                 fsContext: fsContext,
+                outputCapture: capture,
                 lineCallback: { line, _ in
+                if capture != nil {
+                    lineCallback(line)
+                    return
+                }
                 recordPartial(line)
                 lineCallback(line)
             }, completion: { [weak self] result in
                 guard claimResume() else { return }
-                timeoutWork?.cancel()
 
                 Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
+                if let capture {
+                    let code = Int(result.exitCode)
+                    let endedByTimeout = result.error == .timeout
+                    // Sealing can contend with the pipe's last disk write.
+                    // Do not wait on that lock from the main queue.
+                    DispatchQueue.global(qos: .utility).async {
+                        continuation.resume(returning: boundedResult(capture, exitCode: code, timedOut: endedByTimeout))
+                    }
+                    return
+                }
 
                 var output = result.output
                 let errOutput = result.errorOutput
@@ -498,7 +601,10 @@ actor ISHExecutionCoordinator {
             pidCallback(pid)
 
             // Timeout safety net
-            let work = DispatchWorkItem { [weak self] in
+            let work = DispatchWorkItem { [weak self, weak capture] in
+                // Retain before claiming: a concurrent losing completion can
+                // release the last external reference as soon as it loses.
+                let timedCapture = capture
                 guard claimResume() else { return }
                 // [T-ish-thread-leak] Reap the WHOLE process group, not just the
                 // root pid. A bare killProcess(pid, SIGTERM) leaves children +
@@ -537,6 +643,10 @@ actor ISHExecutionCoordinator {
                 // The notice goes AFTER the output, not before: the model reads
                 // the transcript in order, and the last thing it should see is
                 // why the transcript stops.
+                if let timedCapture {
+                    continuation.resume(returning: boundedResult(timedCapture, exitCode: -1, timedOut: true))
+                    return
+                }
                 let snapshot = partialSnapshot()
                 let notice = "[Command timed out after \(Int(effectiveTimeout))s"
                     + (snapshot.text.isEmpty
@@ -556,7 +666,11 @@ actor ISHExecutionCoordinator {
                 logger.warning("Command timed out after \(effectiveTimeout)s — killing process group pid=\(pid), preserving \(snapshot.text.count) chars of partial output")
                 continuation.resume(returning: ISHCommandResult(output: timedOutput, exitCode: -1))
             }
-            timeoutWork = work
+            resumeLock.lock()
+            let shouldScheduleTimeout = !resumed
+            if shouldScheduleTimeout { timeoutWork = work }
+            resumeLock.unlock()
+            guard shouldScheduleTimeout else { return }
             // [T-ish-killpg-main-thread-watchdog] Scheduled on killQueue, NOT
             // the main queue. The body calls killProcessGroup, which can block
             // on the kernel's pids_lock for an unbounded time; on the main

@@ -58,44 +58,65 @@ extension AIChatViewModel {
         )
     }
 
-    /// Snapshot all files under /var/minis/ with their modification dates.
-    func snapshotMinisFiles() -> [String: Date] {
+    /// The fakefs event feed is asynchronous and may drop events; native writes
+    /// can also bypass it. Keep both observations, but stream the enumeration
+    /// and only retain changed paths in the second pass.
+    func snapshotMinisFiles() async -> [String: Date] {
+        guard let base = resolveHostPath(Self.minisLinuxBaseDir) else { return [:] }
+        return await withCheckedContinuation { continuation in
+            Self.shellScanQueue.async {
+                var dates: [String: Date] = [:]
+                Self.visitMinisFiles(at: base) { path, date in
+                    if dates[path].map({ $0 < date }) ?? true { dates[path] = date }
+                }
+                continuation.resume(returning: dates)
+            }
+        }
+    }
+
+    func changedMinisFiles(since before: [String: Date]) async -> [String] {
+        guard let base = resolveHostPath(Self.minisLinuxBaseDir) else { return [] }
+        return await withCheckedContinuation { continuation in
+            Self.shellScanQueue.async {
+                var changes: Set<String> = []
+                Self.visitMinisFiles(at: base) { path, date in
+                    if before[path].map({ $0 < date }) ?? true { changes.insert(path) }
+                }
+                continuation.resume(returning: changes.sorted())
+            }
+        }
+    }
+
+    // Preserve the old serialization of filesystem scans without making
+    // the main actor enumerate paths, or running ten enumerators at once.
+    private nonisolated static let shellScanQueue = DispatchQueue(label: "com.openminis.shell-files", qos: .userInitiated)
+
+    private nonisolated static func visitMinisFiles(at base: URL, _ visit: (String, Date) -> Void) {
         let fm = FileManager.default
-        guard let hostBase = resolveHostPath(Self.minisLinuxBaseDir) else { return [:] }
-        guard fm.fileExists(atPath: hostBase.path) else { return [:] }
-        // Resolve symlinks (e.g. /var → /private/var) so path prefix stripping works reliably.
-        let resolvedBase = hostBase.resolvingSymlinksInPath().path
-
-        // Collect file URLs first in an autoreleasepool, then process.
-        // FileManager.enumerator can encounter stale entries when iSH modifies
-        // the filesystem concurrently — guard against nil / invalid URLs.
-        var fileURLs: [URL] = []
-        autoreleasepool {
-            guard let enumerator = fm.enumerator(at: hostBase,
-                                                 includingPropertiesForKeys: [.contentModificationDateKey],
-                                                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
-            while let obj = enumerator.nextObject() {
-                guard let fileURL = obj as? URL else { continue }
-                fileURLs.append(fileURL)
+        let root = base.resolvingSymlinksInPath()
+        let prefix = root.path + "/"
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
+        while autoreleasepool(invoking: { () -> Bool in
+            guard let entry = entries.nextObject() else { return false }
+            guard let url = entry as? URL, let values = try? url.resourceValues(forKeys: keys),
+                  values.isDirectory != true else { return true }
+            let path: String
+            if values.isSymbolicLink == true {
+                var isDirectory: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                      !isDirectory.boolValue else { return true }
+                path = url.resolvingSymlinksInPath().path
+            } else {
+                path = url.path
             }
-        }
-
-        var result: [String: Date] = [:]
-        result.reserveCapacity(fileURLs.count)
-        for fileURL in fileURLs {
-            autoreleasepool {
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir) else { return }
-                if isDir.boolValue { return }
-
-                let resolvedFile = fileURL.resolvingSymlinksInPath().path
-                let relativePath = resolvedFile.replacingOccurrences(of: resolvedBase, with: "")
-                let linuxPath = Self.minisLinuxBaseDir + relativePath
-                let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
-                result[linuxPath] = modDate
-            }
-        }
-        return result
+            // Do not fabricate a tool link to a symlink target outside this bucket.
+            guard path.hasPrefix(prefix) else { return true }
+            let guestPath = Self.minisLinuxBaseDir + "/" + String(path.dropFirst(prefix.count))
+            visit(guestPath, values.contentModificationDate ?? .distantPast)
+            return true
+        }) {}
     }
 
     /// Resolve a minis:// URL string to a host filesystem URL.

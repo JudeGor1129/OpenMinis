@@ -554,12 +554,51 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
 // older than 2s fails closed. This function just reports the truth on a 250ms
 // timer plus on OS memory-pressure events. If it ever stops running, the
 // staleness rule brakes the guest rather than letting it allocate blind.
+// Shell activity windows: no timer, extra task_info calls, guest command,
+// allocation, or per-command log. Never block the governor to take a sample.
+// [shell-observation-begin]
+static pthread_mutex_t shellObservationLock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t shellParticipants;
+static MinisShellObservation shellWindow;
+
+void MinisShellObservationBegin(void) {
+    pthread_mutex_lock(&shellObservationLock);
+    if (shellParticipants++ == 0) shellWindow = (MinisShellObservation){0};
+    pthread_mutex_unlock(&shellObservationLock);
+}
+
+static void minis_note_shell_sample(uint64_t footprint, bool critical) {
+    if (pthread_mutex_trylock(&shellObservationLock) != 0) return;
+    if (shellParticipants) {
+        if (footprint) {
+            shellWindow.samples++;
+            if (footprint > shellWindow.sampledPeakBytes) shellWindow.sampledPeakBytes = footprint;
+        }
+        if (critical) shellWindow.criticalTicks++;
+    }
+    pthread_mutex_unlock(&shellObservationLock);
+}
+
+MinisShellObservation MinisShellObservationEnd(void) {
+    MinisShellObservation result = {0};
+    pthread_mutex_lock(&shellObservationLock);
+    if (shellParticipants && --shellParticipants == 0) result = shellWindow;
+    pthread_mutex_unlock(&shellObservationLock);
+    // Read launch state, not a guest instruction counter. Don't initialize JIT.
+    struct minis_jit_status status = {0};
+    minis_jit_get_status(&status);
+    result.jitState = status.state;
+    return result;
+}
+// [shell-observation-end]
+
 static void ish_memory_governor_tick(bool pressureCritical) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     uint64_t footprint = 0;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
         footprint = info.phys_footprint;
+    minis_note_shell_sample(footprint, pressureCritical);
     uint64_t avail = (uint64_t)os_proc_available_memory();
     if (footprint == 0 || avail == 0)
         return; // couldn't measure — the staleness rule handles a dead feed

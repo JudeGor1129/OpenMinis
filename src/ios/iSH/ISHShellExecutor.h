@@ -48,7 +48,45 @@ typedef void (^ISHShellLineCallback)(NSString *line, BOOL isStdErr);
 /// @param result Execution result containing exit code and outputs
 typedef void (^ISHShellCompletionCallback)(ISHShellExecutionResult *result);
 
+/// A capped private transcript. The descriptor has no directory entry.
+/// Only export after checking that Privacy Mode is still off.
+@interface ISHShellTranscript : NSObject
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+@property (nonatomic, readonly) BOOL isStdErr;
+@property (nonatomic, readonly) BOOL complete;
+- (BOOL)exportToURL:(NSURL *)url NS_SWIFT_NAME(export(to:));
+@end
+
+@interface ISHShellCapturedOutput : NSObject
+@property (nonatomic, readonly, copy) NSString *output;
+@property (nonatomic, readonly, copy) NSString *errorOutput;
+/// Omission positions are in UTF-16 coordinates, never discovered by
+/// searching for marker text that the command itself could have emitted.
+@property (nonatomic, readonly) NSRange stdoutOmission;
+@property (nonatomic, readonly) NSRange stderrOmission;
+@property (nonatomic, readonly) BOOL truncated;
+@property (nonatomic, readonly, copy) NSArray<ISHShellTranscript *> *transcripts;
+@end
+
+/// Single-run option. Line callbacks are best-effort previews; seal returns
+/// the authoritative captured head/tail. Sealing is safe from the timeout queue.
+@interface ISHShellOutputCapture : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithArchiveEnabled:(BOOL)archiveEnabled;
+- (ISHShellCapturedOutput *)seal;
+@end
+
 @interface ISHShellExecutor : NSObject
+
++ (int)executeExecutable:(NSString *)executable
+               arguments:(nullable NSArray<NSString *> *)arguments
+             environment:(nullable NSDictionary<NSString *, NSString *> *)environment
+               stdinData:(nullable NSData *)stdinData
+               fsContext:(uint64_t)fsContext
+           outputCapture:(nullable ISHShellOutputCapture *)outputCapture
+            lineCallback:(nullable ISHShellLineCallback)lineCallback
+              completion:(nullable ISHShellCompletionCallback)completion;
 
 /// Execute a shell command with line-by-line output callback
 /// @param command Shell command to execute (will be passed to /bin/sh -c)
