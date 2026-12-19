@@ -99,11 +99,12 @@ for toolbar in (legacy_toolbar, modern_toolbar):
 capsules = span(chrome, '// MARK: - Toolbar capsules', '/// iOS 15 has no toolbarBackground')
 assert 'MinisToolbarCapsule<Content: View>' in capsules
 assert 'MinisToolbarCapsuleIconSlot' in capsules and 'MinisToolbarCircleSurface' in capsules
-assert 'UIBlurEffect(style: .systemUltraThinMaterial)' in capsules
+assert 'UIBlurEffect(style: .systemMaterial)' in capsules
+assert 'UIColor.secondarySystemBackground.withAlphaComponent(0.12)' in capsules
 assert 'UIAccessibility.isReduceTransparencyEnabled' in capsules
 assert 'traitCollection.accessibilityContrast == .high' in capsules
 assert 'UIAccessibility.reduceTransparencyStatusDidChangeNotification' in capsules
-assert 'layer.borderWidth' in capsules and 'layer.borderColor' in capsules
+assert 'layer.borderWidth = 1' in capsules and 'withAlphaComponent(0.08).cgColor' in capsules
 assert 'configuration.isPressed' in capsules
 assert 'usesToolbarCapsule ? CGSize(width: 44, height: 44)' in capsules
 assert 'point(inside point: CGPoint, with event: UIEvent?)' not in capsules

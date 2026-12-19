@@ -3057,9 +3057,7 @@ actor ChatStore {
     }
 
     func deleteSession(_ id: String) {
-        // Context-trigger state is device-local and must disappear with the
-        // session; it is intentionally not part of the cloud tombstone.
-        Task { @MainActor in SkillStore.shared.removeContextSkillState(sessionId: id) }
+        Task { @MainActor in SkillStore.shared.removeSessionOverrides(sessionId: id) }
         // FULL: removes a row from the set.
         invalidateSessionListCache()
         // [T-p1-delegate-task] Cascade to child (helper) sessions FIRST — they
@@ -3093,7 +3091,7 @@ actor ChatStore {
     /// noisy round-trip and risk a delete-loop with peers that haven't
     /// yet drained the same tombstone.
     func deleteSessionLocalOnly(_ id: String) {
-        Task { @MainActor in SkillStore.shared.removeContextSkillState(sessionId: id) }
+        Task { @MainActor in SkillStore.shared.removeSessionOverrides(sessionId: id) }
         // Inbound peer delete: the peer already tombstoned the children, so
         // mirror the cascade locally without re-queueing cloud deletes.
         for childId in childSessionIds(of: id) {

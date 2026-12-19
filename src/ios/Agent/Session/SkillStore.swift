@@ -64,17 +64,7 @@ struct Skill: Identifiable {
     }
 }
 
-/// Device-local settings and delivery state. A missing row is disabled by default.
-struct SessionContextSkillTrigger: Equatable {
-    static let thresholdRange = 1...99
 
-    var isEnabled = false
-    var selectedSkillId: String?
-    var thresholdPercent = ContextSkillTriggerPolicy.defaultThresholdPercent
-    var isArmed = true
-    var pendingSkillId: String?
-    var lastUsagePercent: Int?
-}
 
 // MARK: - SkillStore
 
@@ -164,9 +154,17 @@ final class SkillStore: ObservableObject {
         """
         sqlite3_exec(db, sql, nil, nil, nil)
         migrateAddUseCount()
-        _ = contextSkillTransaction {
-            try checkContextSkillSQL(sqlite3_exec(db, ContextSkillSQL.schema, nil, nil, nil))
-        }
+        // Remove the retired context-trigger feature from pre-existing skills.db
+        // files. The old triggers target skills/overrides, so drop them before
+        // dropping their former state table; normal session Skill overrides are
+        // preserved.
+        sqlite3_exec(db, """
+            DROP TRIGGER IF EXISTS context_skill_after_delete;
+            DROP TRIGGER IF EXISTS context_skill_after_global_disable;
+            DROP TRIGGER IF EXISTS context_skill_after_session_disable;
+            DROP TRIGGER IF EXISTS context_skill_after_session_override_delete;
+            DROP TABLE IF EXISTS session_context_skill_triggers;
+            """, nil, nil, nil)
     }
 
     /// Add use_count column if it doesn't exist (migration).
@@ -295,318 +293,6 @@ final class SkillStore: ObservableObject {
         sqlite3_bind_text(stmt, 2, (skillId as NSString).utf8String, -1, Self.SQLITE_TRANSIENT_DB)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
         return sqlite3_column_int(stmt, 0) != 0
-    }
-
-    // MARK: - Context Skill Storage
-
-    private enum ContextSkillSQL {
-        // Additive and idempotent; no changes to the existing tables or user_version.
-        static let schema = """
-        CREATE TABLE IF NOT EXISTS session_context_skill_triggers (
-            session_id TEXT NOT NULL PRIMARY KEY CHECK (length(session_id) > 0),
-            is_enabled INTEGER NOT NULL CHECK (is_enabled IN (0, 1)),
-            selected_skill_id TEXT,
-            threshold_percent INTEGER NOT NULL CHECK (threshold_percent BETWEEN 1 AND 99),
-            is_armed INTEGER NOT NULL CHECK (is_armed IN (0, 1)),
-            pending_skill_id TEXT CHECK (pending_skill_id IS NULL OR (
-                is_enabled = 1 AND selected_skill_id IS NOT NULL AND pending_skill_id = selected_skill_id
-            )),
-            last_usage_percent INTEGER CHECK (last_usage_percent BETWEEN 0 AND 100)
-        );
-        CREATE INDEX IF NOT EXISTS session_context_skill_selection
-            ON session_context_skill_triggers(selected_skill_id);
-        CREATE TRIGGER IF NOT EXISTS context_skill_after_delete
-        AFTER DELETE ON skills
-        BEGIN
-            UPDATE session_context_skill_triggers
-            SET is_enabled = 0, selected_skill_id = NULL, pending_skill_id = NULL, is_armed = 1
-            WHERE selected_skill_id = OLD.id;
-        END;
-        CREATE TRIGGER IF NOT EXISTS context_skill_after_global_disable
-        AFTER UPDATE OF is_enabled ON skills WHEN OLD.is_enabled <> 0 AND NEW.is_enabled = 0
-        BEGIN
-            UPDATE session_context_skill_triggers SET pending_skill_id = NULL, is_armed = 1
-            WHERE selected_skill_id = OLD.id AND NOT EXISTS (
-                SELECT 1 FROM session_skill_overrides AS o
-                WHERE o.session_id = session_context_skill_triggers.session_id AND o.skill_id = OLD.id AND o.is_enabled = 1
-            );
-        END;
-        -- SkillStore writes overrides with INSERT OR REPLACE, including toggles.
-        CREATE TRIGGER IF NOT EXISTS context_skill_after_session_disable
-        AFTER INSERT ON session_skill_overrides WHEN NEW.is_enabled = 0
-        BEGIN
-            UPDATE session_context_skill_triggers SET is_enabled = 0, pending_skill_id = NULL, is_armed = 1
-            WHERE session_id = NEW.session_id AND selected_skill_id = NEW.skill_id;
-        END;
-        CREATE TRIGGER IF NOT EXISTS context_skill_after_session_override_delete
-        AFTER DELETE ON session_skill_overrides
-        BEGIN
-            UPDATE session_context_skill_triggers SET pending_skill_id = NULL, is_armed = 1
-            WHERE session_id = OLD.session_id AND selected_skill_id = OLD.skill_id;
-        END;
-        """
-
-        static let load = """
-        SELECT is_enabled, selected_skill_id, threshold_percent, is_armed, pending_skill_id, last_usage_percent
-        FROM session_context_skill_triggers WHERE session_id = ?
-        """
-
-        static let save = """
-        INSERT INTO session_context_skill_triggers (
-            session_id, is_enabled, selected_skill_id, threshold_percent, is_armed, pending_skill_id, last_usage_percent
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(session_id) DO UPDATE SET
-            is_enabled = excluded.is_enabled,
-            selected_skill_id = excluded.selected_skill_id,
-            threshold_percent = excluded.threshold_percent,
-            is_armed = excluded.is_armed,
-            pending_skill_id = excluded.pending_skill_id,
-            last_usage_percent = excluded.last_usage_percent
-        """
-
-        static let skillEnablement = """
-        SELECT s.is_enabled, o.is_enabled FROM skills AS s
-        LEFT JOIN session_skill_overrides AS o ON o.skill_id = s.id AND o.session_id = ?
-        WHERE s.id = ?
-        """
-
-        static let deleteTrigger = "DELETE FROM session_context_skill_triggers WHERE session_id = ?"
-        static let deleteOverrides = "DELETE FROM session_skill_overrides WHERE session_id = ?"
-    }
-
-    private enum ContextSkillDBValue {
-        case text(String), integer(Int), null
-    }
-
-    private enum ContextSkillDBError: Error {
-        case closed, invalidText, sqlite(Int32)
-    }
-
-    private func checkContextSkillSQL(_ result: Int32, expected: Int32 = SQLITE_OK) throws {
-        guard result == expected else { throw ContextSkillDBError.sqlite(result) }
-    }
-
-    private func contextSkillStatement<T>(_ sql: String, _ values: [ContextSkillDBValue],
-                                          _ operation: (OpaquePointer) throws -> T) throws -> T {
-        guard let db else { throw ContextSkillDBError.closed }
-        var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
-        try checkContextSkillSQL(sqlite3_prepare_v2(db, sql, -1, &statement, nil))
-        guard let statement else { throw ContextSkillDBError.sqlite(SQLITE_MISUSE) }
-        for (offset, value) in values.enumerated() {
-            let index = Int32(offset + 1)
-            switch value {
-            case .text(let text):
-                guard !text.utf8.contains(0) else { throw ContextSkillDBError.invalidText }
-                try checkContextSkillSQL(sqlite3_bind_text(statement, index, text, -1, Self.SQLITE_TRANSIENT_DB))
-            case .integer(let number):
-                try checkContextSkillSQL(sqlite3_bind_int64(statement, index, Int64(number)))
-            case .null:
-                try checkContextSkillSQL(sqlite3_bind_null(statement, index))
-            }
-        }
-        return try operation(statement)
-    }
-
-    private func executeContextSkillSQL(_ sql: String, _ values: [ContextSkillDBValue]) throws {
-        try contextSkillStatement(sql, values) { statement in
-            try checkContextSkillSQL(sqlite3_step(statement), expected: SQLITE_DONE)
-        }
-    }
-
-    /// No suspension points: eligibility, read/modify/write, and commit use the same connection.
-    private func contextSkillTransaction<T>(_ operation: () throws -> T) -> T? {
-        guard let db else { return nil }
-        do {
-            try checkContextSkillSQL(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil))
-            defer {
-                if sqlite3_get_autocommit(db) == 0 {
-                    sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
-                }
-            }
-            let value = try operation()
-            try checkContextSkillSQL(sqlite3_exec(db, "COMMIT", nil, nil, nil))
-            return value
-        } catch {
-            AppLogger(category: "SkillStore").error("Context skill transaction failed: \(error)")
-            return nil
-        }
-    }
-
-    private func dbContextSkillTrigger(sessionId: String) throws -> SessionContextSkillTrigger? {
-        try contextSkillStatement(ContextSkillSQL.load, [.text(sessionId)]) { statement in
-            let result = sqlite3_step(statement)
-            if result == SQLITE_DONE { return nil }
-            try checkContextSkillSQL(result, expected: SQLITE_ROW)
-            return SessionContextSkillTrigger(
-                isEnabled: sqlite3_column_int(statement, 0) != 0,
-                selectedSkillId: sqlite3_column_text(statement, 1).map { String(cString: $0) },
-                thresholdPercent: Int(sqlite3_column_int(statement, 2)),
-                isArmed: sqlite3_column_int(statement, 3) != 0,
-                pendingSkillId: sqlite3_column_text(statement, 4).map { String(cString: $0) },
-                lastUsagePercent: sqlite3_column_type(statement, 5) == SQLITE_NULL
-                    ? nil : Int(sqlite3_column_int(statement, 5))
-            )
-        }
-    }
-
-    private func dbSaveContextSkillTrigger(_ state: SessionContextSkillTrigger, sessionId: String) throws {
-        try executeContextSkillSQL(ContextSkillSQL.save, [
-            .text(sessionId), .integer(state.isEnabled ? 1 : 0),
-            state.selectedSkillId.map(ContextSkillDBValue.text) ?? .null, .integer(state.thresholdPercent),
-            .integer(state.isArmed ? 1 : 0), state.pendingSkillId.map(ContextSkillDBValue.text) ?? .null,
-            state.lastUsagePercent.map(ContextSkillDBValue.integer) ?? .null,
-        ])
-    }
-
-    /// Recheck the live DB for delivery, including changes from another connection.
-    private func dbEnabledContextSkill(_ id: String, sessionId: String) throws -> Skill? {
-        guard let skill = skills.first(where: { $0.id == id }) else { return nil }
-        return try contextSkillStatement(ContextSkillSQL.skillEnablement, [.text(sessionId), .text(id)]) { statement in
-            let result = sqlite3_step(statement)
-            if result == SQLITE_DONE { return nil }
-            try checkContextSkillSQL(result, expected: SQLITE_ROW)
-            let override = sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : sqlite3_column_int(statement, 1) != 0
-            let enabled = MinisSkillEnablement.resolve(session: override, group: groupSkillDefaults[sessionId]?[id],
-                                                       global: sqlite3_column_int(statement, 0) != 0)
-            return enabled ? skill : nil
-        }
-    }
-
-    struct PendingContextSkill: Equatable {
-        let skillId: String
-        let prompt: String
-    }
-
-    func contextSkillTrigger(for sessionId: String) -> SessionContextSkillTrigger {
-        guard !sessionId.isEmpty else { return SessionContextSkillTrigger() }
-        do { return try dbContextSkillTrigger(sessionId: sessionId) ?? SessionContextSkillTrigger() }
-        catch { return SessionContextSkillTrigger() }
-    }
-
-    /// Save only device-local trigger configuration. Configuration changes clear
-    /// an old pending delivery and re-arm the rule; they never touch ProviderConfig.
-    @discardableResult
-    func setContextSkillTrigger(_ value: SessionContextSkillTrigger, for sessionId: String) -> Bool {
-        guard !sessionId.isEmpty else { return false }
-        return contextSkillTransaction {
-            let old = try dbContextSkillTrigger(sessionId: sessionId)
-            var next = old ?? SessionContextSkillTrigger()
-            next.isEnabled = value.isEnabled
-            next.selectedSkillId = value.selectedSkillId
-            next.thresholdPercent = value.thresholdPercent
-            next.thresholdPercent = min(SessionContextSkillTrigger.thresholdRange.upperBound,
-                                         max(SessionContextSkillTrigger.thresholdRange.lowerBound, next.thresholdPercent))
-            if next.selectedSkillId == nil {
-                next.isEnabled = false
-                next.pendingSkillId = nil
-                next.isArmed = true
-            }
-            if !next.isEnabled {
-                next.pendingSkillId = nil
-                next.isArmed = true
-            }
-            if let selected = next.selectedSkillId,
-               try dbEnabledContextSkill(selected, sessionId: sessionId) == nil {
-                // A disabled skill stays selected. A deleted skill is handled by the DELETE trigger.
-                if !skills.contains(where: { $0.id == selected }) { next.selectedSkillId = nil }
-                next.isEnabled = false
-                next.pendingSkillId = nil
-                next.isArmed = true
-            }
-            if old?.selectedSkillId != next.selectedSkillId
-                || old?.thresholdPercent != next.thresholdPercent
-                || old?.isEnabled != next.isEnabled {
-                next.pendingSkillId = nil
-                next.isArmed = true
-            }
-            try dbSaveContextSkillTrigger(next, sessionId: sessionId)
-            return true
-        } ?? false
-    }
-
-    /// Observe provider-reported input usage only. Estimated outbound tokens
-    /// must never call this method. The state transition and pending write are
-    /// one SQLite transaction, so two observers cannot create two deliveries.
-    @discardableResult
-    func observeContextSkillUsage(sessionId: String, actualInputTokens: Int,
-                                  contextWindowTokens: Int) -> SessionContextSkillTrigger? {
-        guard !sessionId.isEmpty, actualInputTokens > 0, contextWindowTokens > 0 else { return nil }
-        // The common case is an unconfigured session. Avoid a write lock there.
-        let current = contextSkillTrigger(for: sessionId)
-        guard current.isEnabled else { return nil }
-        return contextSkillTransaction { () throws -> SessionContextSkillTrigger? in
-            guard var state = try dbContextSkillTrigger(sessionId: sessionId) else { return nil }
-            guard state.isEnabled else { return state }
-            guard let selectedSkillId = state.selectedSkillId,
-                  try dbEnabledContextSkill(selectedSkillId, sessionId: sessionId) != nil else {
-                state.isEnabled = false
-                state.pendingSkillId = nil
-                state.isArmed = true
-                try dbSaveContextSkillTrigger(state, sessionId: sessionId)
-                return state
-            }
-            let observation = ContextSkillTriggerPolicy.observe(
-                actualInputTokens: actualInputTokens,
-                contextWindowTokens: contextWindowTokens,
-                thresholdPercent: state.thresholdPercent,
-                enabled: state.isEnabled && state.selectedSkillId != nil,
-                isArmed: state.isArmed
-            )
-            guard let observation else { return state }
-            state.lastUsagePercent = observation.percent
-            state.isArmed = observation.isArmed
-            if observation.shouldTrigger, state.pendingSkillId == nil {
-                state.pendingSkillId = selectedSkillId
-            }
-            try dbSaveContextSkillTrigger(state, sessionId: sessionId)
-            return state
-        } ?? nil
-    }
-
-    /// Read the pending skill without consuming it. Eligibility is rechecked
-    /// against the live skill and session override immediately before injection.
-    func pendingContextSkill(for sessionId: String) -> PendingContextSkill? {
-        guard !sessionId.isEmpty else { return nil }
-        guard contextSkillTrigger(for: sessionId).pendingSkillId != nil else { return nil }
-        return contextSkillTransaction { () throws -> PendingContextSkill? in
-            guard let state = try dbContextSkillTrigger(sessionId: sessionId),
-                  state.isEnabled, let skillID = state.pendingSkillId,
-                  let skill = try dbEnabledContextSkill(skillID, sessionId: sessionId) else {
-                return nil
-            }
-            let body = String(skill.body.prefix(50_000)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { return nil }
-            let prompt = "<context-triggered-skill id=\"\(skillID.xmlEscaped)\" name=\"\(skill.name.xmlEscaped)\">\nThe context threshold was reached. Apply these instructions for this request only:\n\n\(body)\n</context-triggered-skill>"
-            return PendingContextSkill(skillId: skillID, prompt: prompt)
-        } ?? nil
-    }
-
-    /// Consume exactly one pending delivery after an actual model request has
-    /// succeeded. Failed and cancelled requests never call this method.
-    @discardableResult
-    func consumeContextSkill(sessionId: String, skillId: String) -> Bool {
-        guard !sessionId.isEmpty, !skillId.isEmpty else { return false }
-        return contextSkillTransaction {
-            guard var state = try dbContextSkillTrigger(sessionId: sessionId),
-                  state.isEnabled, state.pendingSkillId == skillId,
-                  try dbEnabledContextSkill(skillId, sessionId: sessionId) != nil else { return false }
-            state.pendingSkillId = nil
-            try dbSaveContextSkillTrigger(state, sessionId: sessionId)
-            return true
-        } ?? false
-    }
-
-    /// Remove local trigger state and session overrides when ChatStore deletes
-    /// a conversation. This deliberately emits no cloud-sync operation.
-    func removeContextSkillState(sessionId: String) {
-        guard !sessionId.isEmpty else { return }
-        _ = contextSkillTransaction {
-            try executeContextSkillSQL(ContextSkillSQL.deleteTrigger, [.text(sessionId)])
-            try executeContextSkillSQL(ContextSkillSQL.deleteOverrides, [.text(sessionId)])
-            return true
-        }
-        sessionOverrideVersion += 1
     }
 
     private static let skillCreatorVersion = "2.1.0"
@@ -1565,6 +1251,18 @@ Do not create extraneous files: README.md, INSTALLATION_GUIDE.md, CHANGELOG.md, 
         for skill in skills {
             dbDeleteSessionOverride(sessionId: sessionId, skillId: skill.id)
         }
+        sessionOverrideVersion += 1
+    }
+
+    /// Remove only session-local Skill overrides with a deleted conversation.
+    func removeSessionOverrides(sessionId: String) {
+        guard !sessionId.isEmpty else { return }
+        let sql = "DELETE FROM session_skill_overrides WHERE session_id = ?"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, (sessionId as NSString).utf8String, -1, Self.SQLITE_TRANSIENT_DB)
+        sqlite3_step(statement)
         sessionOverrideVersion += 1
     }
 

@@ -72,10 +72,10 @@ def source_checks():
     pbx=(ROOT/'src/ios/Minis.xcodeproj/project.pbxproj').read_text()
     for name in ('RuntimeJITStatus.swift','RuntimeJITSettingsView.swift'):
         assert pbx.count('/* '+name+' in Sources */')==2
-    # Freeze inherited tests and privilege/lock files, allowing only the exact
-    # Fable fingerprint assertion and JIT artifact metadata normalization below.
+    # Freeze inherited tests and privilege/lock fixtures, normalizing only
+    # the independently reviewed Claude backports below.
     paths=subprocess.check_output(['git','ls-tree','-r','--name-only',BASE],cwd=ROOT,text=True).splitlines()
-    keep=[p for p in paths if p.startswith(('src/ios/MinisTests/','scripts/ios15/tests/')) or p in ('deps/ish-patches/apply-getcpu.py','deps/ish-patches/apply-procfs.py','deps/aot/images.lock.json','src/ios/Minis.entitlements','tools/privileged-helper/TrollStoreApp.extra.entitlements','scripts/ios15/package-trollstore.sh','scripts/ios15/check-ish-getcpu.py','scripts/ios15/check-ish-procfs.py')]
+    keep=[p for p in paths if p.startswith('src/ios/MinisTests/') or p.startswith('scripts/ios15/tests/') or p in ('deps/ish-patches/apply-getcpu.py','deps/ish-patches/apply-procfs.py','deps/aot/images.lock.json','src/ios/Minis.entitlements','tools/privileged-helper/TrollStoreApp.extra.entitlements','scripts/ios15/package-trollstore.sh','scripts/ios15/check-ish-getcpu.py','scripts/ios15/check-ish-procfs.py')]
     for p in keep:
         current=(ROOT/p).read_bytes()
         original=base(p)
@@ -83,20 +83,21 @@ def source_checks():
             # Only this exact reviewed migration may differ from the old baseline.
             assert hashlib.sha256(current).hexdigest()==ISH_UPGRADE_SHA[p], 'inherited upgrade drift: '+p
             original=current
-        # Selected Claude 1.16 backports update the tested CLI fingerprint and
-        # two standalone thinking contracts; normalize only those reviewed deltas.
-        # Keep every unrelated byte in inherited tests and privilege fixtures frozen.
         if p=='src/ios/MinisTests/ContextPolicyTests.swift':
-            # Exact 1.17 coverage for provider-usage threshold, disabled state,
-            # percentage bounds, five-point re-arm hysteresis, and the effective
-            # group-capped window regression. Freeze the entire fixture to this
-            # reviewed source digest; no other inherited test changes are admitted.
-            assert hashlib.sha256(current).hexdigest()=='f43b6b866c7c65809fdf03a196080f37a19175055297f1103a4ec52a3d1a515b', 'unreviewed context trigger fixture drift'
+            # Preserve the previously reviewed context-cap/window coverage byte-for-byte.
+            assert hashlib.sha256(current).hexdigest()=='4db0b6ecc9263756dc4f62088f8c709ce5bb32429cf46a9fbcd226e839181e0d', 'unreviewed ContextPolicyTests change'
             original=current
-        elif p=='src/ios/MinisTests/Standalone/ContextMeasureOutboundTests.swift':
-            # Update the static production-source gate because the fixed budget
-            # now measures the exact context-triggered outbound system prompt.
-            assert hashlib.sha256(current).hexdigest()=='708323982591e1a922b8264c8d099f877c60af50ea9ce40b6e52ef4682c59143', 'unreviewed context measurement fixture drift'
+        if p=='src/ios/MinisTests/Standalone/ContextMeasureOutboundTests.swift':
+            # Only the outbound prompt variable and removal of retired Skill hooks change.
+            old=(b'          vm.contains("contextFixedTokens = fixedContextCache.measure(systemPrompt: userSystemPrompt, tools: tools)")\n'
+                 b'          && vm.contains("var fixedContextCache = FixedContextTokenCache()")\n')
+            new=(b'          vm.contains("contextFixedTokens = fixedContextCache.measure(systemPrompt: requestSystemPrompt, tools: tools)")\n'
+                 b'          && vm.contains("var requestSystemPrompt = userSystemPrompt")\n'
+                 b'          && vm.contains("systemPrompt: requestSystemPrompt,")\n'
+                 b'          && !vm.contains("pendingContextSkill")\n'
+                 b'          && !vm.contains("contextTriggeredFragment")\n'
+                 b'          && vm.contains("var fixedContextCache = FixedContextTokenCache()")\n')
+            assert original.count(old)==1 and current == original.replace(old,new,1), 'unreviewed context measurement fixture drift'
             original=current
         elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'

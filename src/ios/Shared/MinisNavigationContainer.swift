@@ -623,19 +623,20 @@ final class MinisToolbarCapsuleMaterialView: UIVisualEffectView {
     }
     func updateMaterial() {
         let solid = UIAccessibility.isReduceTransparencyEnabled || traitCollection.accessibilityContrast == .high
-        let dark = traitCollection.userInterfaceStyle == .dark
         if solid {
             effect = nil
             backgroundColor = .secondarySystemBackground
             contentView.backgroundColor = .clear
         } else {
-            if effect == nil { effect = UIBlurEffect(style: .systemUltraThinMaterial) }
+            // Match HomeSessionSearchField: regular system blur, a subtle
+            // secondary-background wash, and the same restrained outline.
+            if effect == nil { effect = UIBlurEffect(style: .systemMaterial) }
             backgroundColor = .clear
-            contentView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(dark ? 0.12 : 0.06)
+            contentView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.12)
         }
-        layer.borderWidth = solid ? 1 : 0.65
+        layer.borderWidth = 1
         layer.borderColor = UIColor.label.resolvedColor(with: traitCollection)
-            .withAlphaComponent(solid ? 0.5 : (dark ? 0.26 : 0.12)).cgColor
+            .withAlphaComponent(0.08).cgColor
     }
 }
 

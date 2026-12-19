@@ -34,4 +34,4 @@ grep -q 'await SkillStore.shared.refreshGroupDefaults(sessionId: sid)' src/ios/A
 grep -q 'func resetSessionOverrides(sessionId: String)' src/ios/Agent/Session/SkillStore.swift
 grep -q 'skillConfigurationSource(skill.id, sessionId:' src/ios/Views/Chat/SessionSkillsView.swift
 echo 'PASS: task snapshot, fallback, reset and UI source wiring guards'
-python3 -B scripts/ios15/check-context-skills.py --require-swift
+python3 -B scripts/ios15/check-context-skills.py

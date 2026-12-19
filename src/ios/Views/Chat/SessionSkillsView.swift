@@ -25,8 +25,6 @@ struct SessionSkillsView: View {
     /// of the sheet stays consistent without re-creating the session.
     @State private var resolvedSessionId: String?
     @State private var groupDefaultsReady = false
-    @State private var contextTrigger = SessionContextSkillTrigger()
-    @State private var contextTriggerReady = false
 
     init(sessionId: String?, ensureSessionId: (() async -> String)? = nil) {
         self.sessionId = sessionId
@@ -44,48 +42,11 @@ struct SessionSkillsView: View {
         return skill.isEnabled
     }
 
-    private var contextEligibleSkills: [Skill] {
-        store.skills.filter { isEnabled($0) }
-    }
-
-    private func loadContextTrigger() {
-        guard let sid = resolvedSessionId else {
-            contextTrigger = SessionContextSkillTrigger()
-            contextTriggerReady = false
-            return
-        }
-        var state = store.contextSkillTrigger(for: sid)
-        if state.isEnabled, let id = state.selectedSkillId, !store.isEnabledForSession(id, sessionId: sid) {
-            state.isEnabled = false
-            state.pendingSkillId = nil
-            state.isArmed = true
-            store.setContextSkillTrigger(state, for: sid)
-        }
-        contextTrigger = state
-        contextTriggerReady = true
-    }
-
-    private func updateContextTrigger(_ update: (inout SessionContextSkillTrigger) -> Void) {
-        guard let sid = resolvedSessionId else { return }
-        var next = contextTrigger
-        update(&next)
-        // Configuration changes deliberately discard an old one-shot delivery.
-        if next.selectedSkillId != contextTrigger.selectedSkillId
-            || next.thresholdPercent != contextTrigger.thresholdPercent
-            || next.isEnabled != contextTrigger.isEnabled {
-            next.pendingSkillId = nil
-            next.isArmed = true
-        }
-        guard store.setContextSkillTrigger(next, for: sid) else { return }
-        contextTrigger = store.contextSkillTrigger(for: sid)
-    }
-
     /// Apply a toggle: materialize the draft session if needed, then write the
     /// override against the real id. Runs async because session creation is.
     private func setOverride(_ skill: Skill, _ enabled: Bool) {
         if let sid = resolvedSessionId {
             store.setSessionOverride(skillId: skill.id, sessionId: sid, enabled: enabled)
-            loadContextTrigger()
             return
         }
         Task {
@@ -93,7 +54,6 @@ struct SessionSkillsView: View {
             await store.refreshGroupDefaults(sessionId: sid)
             resolvedSessionId = sid
             store.setSessionOverride(skillId: skill.id, sessionId: sid, enabled: enabled)
-            loadContextTrigger()
         }
     }
 
@@ -104,7 +64,6 @@ struct SessionSkillsView: View {
             for skill in scope {
                 store.setSessionOverride(skillId: skill.id, sessionId: sid, enabled: enabled)
             }
-            loadContextTrigger()
             return
         }
         Task {
@@ -177,91 +136,9 @@ struct SessionSkillsView: View {
                 }
                 if let sid = resolvedSessionId {
                     Section {
-                        let eligible = contextEligibleSkills
-                        let selection = eligible.first { $0.id == contextTrigger.selectedSkillId }?.id
-                        Toggle(AppLocalized("Enable context-triggered Skill"), isOn: Binding(
-                            get: { contextTrigger.isEnabled },
-                            set: { enabled in
-                                updateContextTrigger {
-                                    $0.isEnabled = enabled
-                                    if !enabled { $0.pendingSkillId = nil; $0.isArmed = true }
-                                }
-                            }
-                        ))
-                        .disabled(selection == nil)
-                        if selection == nil, let savedID = contextTrigger.selectedSkillId,
-                           let saved = store.skills.first(where: { $0.id == savedID }) {
-                            Label(saved.name + " · " + AppLocalized("Disabled"), systemImage: "pause.circle")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        if eligible.isEmpty {
-                            Text(AppLocalized("Choose an enabled Skill first."))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Picker(AppLocalized("Selected Skill"), selection: Binding(
-                                get: { selection ?? "" },
-                                set: { id in
-                                    updateContextTrigger {
-                                        $0.selectedSkillId = id.isEmpty ? nil : id
-                                        if id.isEmpty { $0.isEnabled = false }
-                                    }
-                                }
-                            )) {
-                                Text(AppLocalized("Choose a Skill")).tag("")
-                                ForEach(eligible) { skill in
-                                    Text(skill.name).tag(skill.id)
-                                }
-                            }
-                            .disabled(!contextTriggerReady)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(AppLocalized("Trigger threshold"))
-                                    Spacer()
-                                    Text(String(format: AppLocalized("%d%%"), contextTrigger.thresholdPercent))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                                Slider(value: Binding(
-                                    get: { Double(contextTrigger.thresholdPercent) },
-                                    set: { value in
-                                        updateContextTrigger { $0.thresholdPercent = Int(value.rounded()) }
-                                    }
-                                ), in: 1...99, step: 1)
-                                .accessibilityLabel(Text(AppLocalized("Trigger threshold")))
-                                .accessibilityValue(Text(String(format: AppLocalized("%d%%"), contextTrigger.thresholdPercent)))
-                            }
-                            Text(AppLocalized("When context reaches this percentage, the selected Skill is added to the next request."))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let last = contextTrigger.lastUsagePercent {
-                            Text(String(format: AppLocalized("Last reported context usage: %d%%"), last))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text(AppLocalized("Context-triggered Skill"))
-                    } footer: {
-                        Text(AppLocalized("The Skill is added once to the next normal model request. Failed or cancelled requests keep it pending."))
-                    }
-                    .disabled(!contextTriggerReady)
-
-                    Section {
                         Button("恢复继承分组／全局默认") {
                             store.resetSessionOverrides(sessionId: sid)
-                            loadContextTrigger()
                         }
-                    }
-                } else {
-                    Section {
-                        Text(AppLocalized("Send a message before configuring a context-triggered Skill."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        Text(AppLocalized("Context-triggered Skill"))
                     }
                 }
             }
@@ -275,11 +152,7 @@ struct SessionSkillsView: View {
                 if let sid = resolvedSessionId {
                     await store.refreshGroupDefaults(sessionId: sid)
                 }
-                loadContextTrigger()
                 groupDefaultsReady = true
-            }
-            .onChange(of: resolvedSessionId) { _ in
-                loadContextTrigger()
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {

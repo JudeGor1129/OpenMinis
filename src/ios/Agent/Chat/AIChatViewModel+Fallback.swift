@@ -151,7 +151,6 @@ extension AIChatViewModel {
         messages: [AgentMessage],
         baseSystemPrompt: String,
         systemPrompt initialSystemPrompt: String?,
-        contextTriggeredFragment: String? = nil,
         tools: [AgentToolDefinition],
         model: LLMModel,
         lastContextTokens: Int = 0,
@@ -279,9 +278,6 @@ extension AIChatViewModel {
                 if let behaviorFragment = nextEntry.model.agentBehaviorPromptFragment {
                     rebuiltPrompt += "\n\n" + behaviorFragment
                 }
-                if let contextTriggeredFragment {
-                    rebuiltPrompt += "\n\n" + contextTriggeredFragment
-                }
                 currentSystemPrompt = rebuiltPrompt
                 // continue loop — will try next entry immediately
             } catch {
@@ -329,9 +325,6 @@ extension AIChatViewModel {
                     }
                     if let behaviorFragment = nextEntry.model.agentBehaviorPromptFragment {
                         rebuiltPrompt += "\n\n" + behaviorFragment
-                    }
-                    if let contextTriggeredFragment {
-                        rebuiltPrompt += "\n\n" + contextTriggeredFragment
                     }
                     currentSystemPrompt = rebuiltPrompt
                     continue
@@ -431,9 +424,6 @@ extension AIChatViewModel {
                     if let behaviorFragment = nextEntry.model.agentBehaviorPromptFragment {
                         rebuiltPrompt += "\n\n" + behaviorFragment
                     }
-                    if let contextTriggeredFragment {
-                        rebuiltPrompt += "\n\n" + contextTriggeredFragment
-                    }
                     currentSystemPrompt = rebuiltPrompt
                     // continue loop — will try next entry
                 }
@@ -453,7 +443,6 @@ extension AIChatViewModel {
         messages: [AgentMessage],
         baseSystemPrompt: String,
         systemPrompt: String?,
-        contextTriggeredFragment: String? = nil,
         tools: [AgentToolDefinition],
         model: LLMModel,
         lastContextTokens: Int,
@@ -472,7 +461,6 @@ extension AIChatViewModel {
                 messages: messages,
                 baseSystemPrompt: baseSystemPrompt,
                 systemPrompt: systemPrompt,
-                contextTriggeredFragment: contextTriggeredFragment,
                 tools: tools,
                 model: model,
                 lastContextTokens: lastContextTokens,
