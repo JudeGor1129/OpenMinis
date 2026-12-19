@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UIKit
 
 // Shared by both home layouts so the search field and query lifecycle agree.
 struct HomeSessionSearchRequest: Equatable {
@@ -53,11 +54,11 @@ struct HomeSessionSearchField: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            TextField("", text: $text, prompt: Text(verbatim: placeholder).foregroundColor(.white.opacity(0.94)))
+            TextField("", text: $text, prompt: Text(verbatim: placeholder).foregroundColor(.secondary))
                 .textFieldStyle(.plain)
                 .font(.body)
-                .foregroundColor(.white)
-                .tint(.white)
+                .foregroundColor(.primary)
+                .tint(.accentColor)
                 .disableAutocorrection(true)
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
@@ -71,7 +72,7 @@ struct HomeSessionSearchField: View {
                 Button { text = ""; focused = true } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundColor(.white.opacity(0.82))
+                        .foregroundColor(.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -83,7 +84,7 @@ struct HomeSessionSearchField: View {
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 24, weight: .regular))
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -95,13 +96,13 @@ struct HomeSessionSearchField: View {
         .frame(minHeight: height)
         .background {
             ZStack {
-                if !reduceTransparency { Capsule().fill(.regularMaterial) }
-                Capsule().fill(LinearGradient(
-                    colors: [Color(red: 0.36, green: 0.37, blue: 0.47), Color(red: 0.22, green: 0.24, blue: 0.34)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ))
-                .opacity(reduceTransparency ? 1 : 0.38)
-                Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                if reduceTransparency {
+                    Capsule().fill(Color(uiColor: .secondarySystemBackground))
+                } else {
+                    Capsule().fill(.regularMaterial)
+                    Capsule().fill(Color(uiColor: .secondarySystemBackground).opacity(0.12))
+                }
+                Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             }
         }
         .contentShape(Capsule())
@@ -530,6 +531,12 @@ private struct LegacyContentView: View {
             // Keep the leading toolbar at its final height before any scroll-edge transition.
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(selectionMode ? "Selected: \(selectedSessions.count)" : "Minis")
+                        .font(.system(size: 21, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
                 ToolbarItem(placement: .navigationBarLeading) {
                     MinisToolbarCapsule {
                         if selectionMode {

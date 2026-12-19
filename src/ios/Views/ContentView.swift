@@ -4041,7 +4041,7 @@ struct ModernContentView: View {
                 // drop a .soulMdChanged notification that arrives during the gap.
                 // This Text now only READS `soulName`.
                 let titleLabel = Text(soulName)
-                    .font(.system(size: 18.5, weight: .semibold))
+                    .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(.primary)
                     // A custom SOUL name can be long, and the width claim below
                     // hands this label the whole column — without a limit a long
