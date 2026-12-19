@@ -163,6 +163,45 @@ enum PerfProbe {
         return try await operation()
     }
 
+    // Shell-only detail stays separate from the 12 stable pipeline phases.
+    // Counts and peaks, not a log of commands or user identifiers.
+    private struct ShellSummary {
+        var before = PipelineBucket()
+        var after = PipelineBucket()
+        var seal = PipelineBucket()
+        var commands = 0
+        var clipped = 0
+        var sampledPeakBytes: UInt64 = 0
+        var samples: UInt64 = 0
+        var criticalTicks: UInt64 = 0
+        var lastJITState: UInt32 = 0
+    }
+    nonisolated(unsafe) private static var shell = ShellSummary()
+    enum ShellPhase { case beforeScan, afterScan, seal }
+
+    static func recordShell(_ phase: ShellPhase, since started: UInt64,
+                            until ended: UInt64 = pipelineTick()) {
+        guard ended >= started else { return }
+        let seconds = Double(ended - started) / 1_000_000_000
+        lock.lock(); defer { lock.unlock() }
+        switch phase {
+        case .beforeScan: shell.before.record(seconds: seconds)
+        case .afterScan: shell.after.record(seconds: seconds)
+        case .seal: shell.seal.record(seconds: seconds)
+        }
+    }
+
+    static func endShell(peakBytes: UInt64, samples: UInt64, criticalTicks: UInt64,
+                         jitState: UInt32, clipped: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        shell.commands += 1
+        if clipped { shell.clipped += 1 }
+        shell.sampledPeakBytes = max(shell.sampledPeakBytes, peakBytes)
+        shell.samples &+= samples
+        shell.criticalTicks &+= criticalTicks
+        shell.lastJITState = jitState
+    }
+
     /// Begin periodic flushing. Idempotent; safe to call from anywhere.
     static func start() {
         lock.lock()
@@ -183,6 +222,8 @@ enum PerfProbe {
         let tools = toolBuckets
         let agents = agentBuckets
         let pipeline = pipelineBuckets
+        let shellSample = shell
+        shell = ShellSummary()
         toolBuckets.removeAll(keepingCapacity: true)
         agentBuckets.removeAll(keepingCapacity: true)
         pipelineBuckets.removeAll(keepingCapacity: true)
@@ -194,6 +235,13 @@ enum PerfProbe {
             let tool = parts.first ?? key
             let caller = parts.count > 1 ? parts[1] : "?"
             logger.info("[ToolCallPerf] tool=\(tool) caller=\(caller) \(b.metrics)")
+        }
+        if shellSample.commands > 0 || shellSample.before.count > 0 || shellSample.after.count > 0 || shellSample.seal.count > 0 {
+            let peak = shellSample.samples > 0 ? String(shellSample.sampledPeakBytes) : "n/a"
+            let state = shellSample.commands > 0 ? String(shellSample.lastJITState) : "n/a"
+            logger.info("[ShellPerf] finished=\(shellSample.commands) clipped=\(shellSample.clipped) last_jit_state=\(state) "
+                + "app_peak_sampled_bytes=\(peak) samples=\(shellSample.samples) critical_ticks=\(shellSample.criticalTicks) "
+                + "pre[\(shellSample.before.metrics)] post[\(shellSample.after.metrics)] seal[\(shellSample.seal.metrics)]")
         }
         for phase in PipelinePhase.allCases {
             if let bucket = pipeline[phase] {

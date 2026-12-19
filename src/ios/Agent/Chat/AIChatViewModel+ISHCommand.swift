@@ -12,11 +12,23 @@ extension AIChatViewModel {
     struct CommandResult {
         let output: String
         let exitCode: Int
+        let captureTruncated: Bool
+        let transcripts: [ISHShellTranscript]
+
+        init(output: String, exitCode: Int, captureTruncated: Bool = false,
+             transcripts: [ISHShellTranscript] = []) {
+            self.output = output
+            self.exitCode = exitCode
+            self.captureTruncated = captureTruncated
+            self.transcripts = transcripts
+        }
     }
 
-    /// Execute a command via ISHExecutionCoordinator (serialized, mount-safe).
+    /// Execute a command with its own session-scoped mount context.
     /// Returns clean stdout+stderr output without any TTY artifacts, plus the exit code.
-    func executeCommand(_ command: String, timeout: TimeInterval? = nil, lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+    func executeCommand(_ command: String, timeout: TimeInterval? = nil,
+                        boundedOutput: Bool = false,
+                        lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
         let effectiveTimeout = timeout ?? defaultCommandTimeout
         logger.info("Executing command via coordinator (timeout: \(Int(effectiveTimeout))s): \(command)")
 
@@ -40,7 +52,7 @@ extension AIChatViewModel {
                     // §3.2 M3: run the script via bash by self-writing it in the
                     // guest (base64, single line, no host→fakefs write, self-cleaning).
                     return try await runViaBash(command, sessionId: sid, timeout: effectiveTimeout,
-                                                lineCallback: lineCallback)
+                                                boundedOutput: boundedOutput, lineCallback: lineCallback)
                 }
                 // T1 only (script already invokes bash itself) — run as-is under sh.
             case .unavailable(let reason):
@@ -52,7 +64,7 @@ extension AIChatViewModel {
         }
         return try await runWithReminder(command, sessionId: sid, timeout: effectiveTimeout,
                                          reminder: bashReminder, silentClass: bashism.hasSilent,
-                                         lineCallback: lineCallback)
+                                         boundedOutput: boundedOutput, lineCallback: lineCallback)
     }
 
     /// Executor adapter handing OnDemandBash a way to run guest commands.
@@ -77,7 +89,7 @@ extension AIChatViewModel {
     /// between our cache check and now (user `apk del bash`) is detected
     /// precisely (M5) and self-healed inline rather than failing the command.
     private func runViaBash(_ script: String, sessionId sid: String,
-                            timeout: TimeInterval,
+                            timeout: TimeInterval, boundedOutput: Bool,
                             lineCallback: @escaping (String) -> Void,
                             allowReinstall: Bool = true) async throws -> CommandResult {
         // [T-heredoc-trailing-newline] Same heredoc-terminator rule applies to
@@ -88,7 +100,7 @@ extension AIChatViewModel {
         let f = "/tmp/.minis-exec-$$.sh"
         let wrapped = "command -v bash >/dev/null 2>&1 || exit \(Self.bashMissingSentinel); "
             + "printf %s '\(b64)' | base64 -d > \(f) && bash \(f); rc=$?; rm -f \(f); exit $rc"
-        let result = try await runRaw(wrapped, sessionId: sid, timeout: timeout, lineCallback: lineCallback)
+        let result = try await runRaw(wrapped, sessionId: sid, timeout: timeout, boundedOutput: boundedOutput, lineCallback: lineCallback)
 
         // M5 self-heal: bash disappeared after we cached it available. Re-probe
         // and, once only, try to reinstall + rerun under bash inline so THIS
@@ -102,11 +114,11 @@ extension AIChatViewModel {
                 let outcome = await OnDemandBash.shared.ensureBash(executor: ishExecutor(sessionId: sid))
                 if case .available = outcome {
                     return try await runViaBash(script, sessionId: sid, timeout: timeout,
-                                                lineCallback: lineCallback, allowReinstall: false)
+                                                boundedOutput: boundedOutput, lineCallback: lineCallback, allowReinstall: false)
                 }
             }
             // Reinstall unavailable → degrade to sh so the script at least runs.
-            return try await runRaw(script, sessionId: sid, timeout: timeout, lineCallback: lineCallback)
+            return try await runRaw(script, sessionId: sid, timeout: timeout, boundedOutput: boundedOutput, lineCallback: lineCallback)
         }
         return result
     }
@@ -115,18 +127,19 @@ extension AIChatViewModel {
     /// per the §4.2 trigger rules (non-zero exit, OR any silent-class hit).
     private func runWithReminder(_ command: String, sessionId sid: String,
                                  timeout: TimeInterval, reminder: String?, silentClass: Bool,
-                                 lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
-        let result = try await runRaw(command, sessionId: sid, timeout: timeout, lineCallback: lineCallback)
+                                 boundedOutput: Bool, lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+        let result = try await runRaw(command, sessionId: sid, timeout: timeout, boundedOutput: boundedOutput, lineCallback: lineCallback)
         guard let reminder else { return result }
         let shouldAppend = result.exitCode != 0 || silentClass
         guard shouldAppend else { return result }
-        return CommandResult(output: result.output + "\n\n" + reminder, exitCode: result.exitCode)
+        return CommandResult(output: result.output + "\n\n" + reminder, exitCode: result.exitCode,
+                             captureTruncated: result.captureTruncated, transcripts: result.transcripts)
     }
 
     /// The original coordinator call + output sanitation/truncation, factored
     /// out so the bash/sh/reminder wrappers share one implementation.
     private func runRaw(_ command: String, sessionId sid: String, timeout: TimeInterval,
-                        lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+                        boundedOutput: Bool, lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
         let effectiveTimeout = timeout
 
         let cmdIdx = await ShellCommandRingBuffer.shared.didStart(command: command, sessionId: sid)
@@ -149,7 +162,8 @@ extension AIChatViewModel {
                 sessionId: sid,
                 command: command,
                 timeout: effectiveTimeout,
-                // ISHShellExecutor dispatches every line on the main queue
+                boundedOutput: boundedOutput,
+                // ISHShellExecutor dispatches previews on the main queue
                 // already (ISHShellExecutor.m:780/812), so we're guaranteed to
                 // run on the main thread here. Calling the MainActor-isolated
                 // closure synchronously via `assumeIsolated` avoids spawning a
@@ -179,6 +193,13 @@ extension AIChatViewModel {
 
         await ShellCommandRingBuffer.shared.didExit(index: cmdIdx, exitCode: result.exitCode)
 
+        // The bounded coordinator already sanitizes and masks before any
+        // later model-facing truncation. It also carries overflow links.
+        if boundedOutput {
+            return CommandResult(output: result.output, exitCode: result.exitCode,
+                                 captureTruncated: result.captureTruncated, transcripts: result.transcripts)
+        }
+
         // Fold carriage-return sequences: simulate terminal line-overwrite behaviour.
         // Tools like yt-dlp emit "\r[download] X%" to overwrite the current line; without a TTY
         // every update is captured verbatim, ballooning the output with hundreds of redundant lines.
@@ -186,7 +207,7 @@ extension AIChatViewModel {
         // so only the final state of each line is kept — matching what you would actually see on screen.
         var output = Self.sanitizeTerminalOutput(result.output)
 
-        // Apply truncation — keep head + tail so the model sees both the beginning and end
+        // Apply truncation — keep head + tail so the model sees both the beginning and end.
         if output.count > Self.kMaxToolResultChars {
             let totalChars = output.count
             let totalLines = output.components(separatedBy: "\n").count
@@ -201,6 +222,23 @@ extension AIChatViewModel {
         }
 
         return CommandResult(output: output, exitCode: result.exitCode)
+    }
+
+    /// Expose a capped transcript only when capture and publication both
+    /// allow it. The original descriptor is anonymous and auto-closes.
+    func shellTranscriptNote(for transcripts: [ISHShellTranscript]) async -> String {
+        let header = "[OUTPUT TRUNCATED] This is a bounded preview, not the full command output."
+        guard let sid = fsSessionId, !transcripts.isEmpty, !EnvVarPrivacyStore.isEnabled() else {
+            return header + "\nNo overflow transcript is available (Privacy Mode, protected environment, or capture unavailable)."
+        }
+        let folder = Self.minisOffloadsPersistentDir(for: sid)
+        let prefix = Self.minisOffloadsLinuxDir
+        let batch = ShellTranscriptBatch(streams: transcripts)
+        let links = await Task.detached(priority: .utility) {
+            batch.publish(in: folder, guestPrefix: prefix)
+        }.value
+        guard !links.isEmpty else { return header + "\nThe overflow transcript was not published." }
+        return header + "\n" + links.joined(separator: "\n") + "\nUse file_read to open a transcript."
     }
 
     /// Sanitize raw shell output so it matches what a user would actually see on a terminal.
@@ -220,7 +258,7 @@ extension AIChatViewModel {
     /// (e.g. `\033[1;32m`, `\033[0m`), cursor-movement sequences (`\033[A`, `\033[2K`,
     /// `\033[G`), and other CSI/OSC/ST control sequences.  None of these are meaningful
     /// as plain text; stripping them produces clean output the model can reason about.
-    static func sanitizeTerminalOutput(_ raw: String) -> String {
+    nonisolated static func sanitizeTerminalOutput(_ raw: String) -> String {
         // ── Pass 1: carriage-return folding ──────────────────────────────────────
         let crFolded: String
         if !raw.contains("\r") {
@@ -267,4 +305,41 @@ extension AIChatViewModel {
         return regex.stringByReplacingMatches(in: crFolded, range: range, withTemplate: "")
     }
 
+}
+
+// The native descriptors are immutable and read with pread. Ownership of
+// this batch keeps them open until all background export calls have returned.
+private struct ShellTranscriptBatch: @unchecked Sendable {
+    let streams: [ISHShellTranscript]
+
+    func publish(in folder: URL, guestPrefix: String) -> [String] {
+        let fm = FileManager.default
+        guard !EnvVarPrivacyStore.isEnabled() else { return [] }
+        do { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        catch { return [] }
+        let staging = fm.temporaryDirectory.appendingPathComponent("minis-shell-" + UUID().uuidString, isDirectory: true)
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        } catch { return [] }
+        defer { try? fm.removeItem(at: staging) }
+        var files: [(url: URL, link: String)] = []
+        for transcript in streams {
+            guard !EnvVarPrivacyStore.isEnabled() else { break }
+            let channel = transcript.isStdErr ? "stderr" : "stdout"
+            let name = "shell_\(channel)_\(UUID().uuidString).txt"
+            let staged = staging.appendingPathComponent(name)
+            let target = folder.appendingPathComponent(name)
+            guard transcript.export(to: staged), !EnvVarPrivacyStore.isEnabled() else { continue }
+            do { try fm.moveItem(at: staged, to: target) }
+            catch { continue }
+            let label = transcript.complete ? channel : "\(channel) (partial)"
+            files.append((target, "\(label): \(guestPrefix)/\(name)\nminis_url: minis://offloads/\(name)"))
+        }
+        if EnvVarPrivacyStore.isEnabled() {
+            for file in files { try? fm.removeItem(at: file.url) }
+            return []
+        }
+        return files.map { $0.link }
+    }
 }

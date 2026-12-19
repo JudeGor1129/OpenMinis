@@ -12,6 +12,17 @@ NS_ASSUME_NONNULL_BEGIN
 extern NSNotificationName const ISHProcessExitedNotification;
 extern NSNotificationName const ISHTerminalOutputNotification;
 
+/// One aggregate for overlapping shell_execute calls. Memory is process-wide,
+/// sampled on the existing governor ticks, not per-command allocation data.
+typedef struct {
+    uint64_t sampledPeakBytes;
+    uint64_t samples;
+    uint64_t criticalTicks;
+    uint32_t jitState;
+} MinisShellObservation;
+FOUNDATION_EXPORT void MinisShellObservationBegin(void);
+FOUNDATION_EXPORT MinisShellObservation MinisShellObservationEnd(void);
+
 typedef void (^ISHOutputCallback)(NSData *data);
 typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullable error);
 
