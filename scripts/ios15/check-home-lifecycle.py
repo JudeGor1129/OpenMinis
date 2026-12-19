@@ -72,9 +72,28 @@ check(badge.count('.map { $0.contains(id) }') == 2 and badge.count('.removeDupli
       'activity publishes only changed status for the matching badge')
 check('LegacySessionActivityBadge(sessionID: session.id' in legacy and 'if status != next { status = next }' in badge,
       'unrelated activity does not write row state')
-check('let nextRows = LegacySessionListSnapshot(sessions: allSessions)' in home
-      and 'if sessionRows != nextRows { sessionRows = nextRows }' in home,
-      'unchanged session rows do not republish')
+refresh = function(home, 'private func reloadSessions(')
+update_rows = function(refresh, 'if sessionRows != nextRows {')
+check('let nextRows = LegacySessionListSnapshot(sessions: allSessions)' in refresh
+      and 'sessionRows = nextRows' in update_rows
+      and 'refreshWindow(nextRows)' in update_rows,
+      'changed previews refresh both grouped and ungrouped rows without republishing no-ops')
+session_events = function(home, 'private var sessionPreviewEvents:')
+check('.publisher(for: .sessionDidUpdate)' in session_events
+      and '.publisher(for: .sessionDidCreate)' in session_events
+      and '.throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)' in session_events
+      and 'reloadSessions(.rows)' in session_events
+      and 'guard isHomeListVisible else' in refresh
+      and 'SessionRefreshScheduler.decide(' in refresh
+      and 'guard !sessionReloadInFlight else' in refresh
+      and 'reloadSessions(pending)' in refresh,
+      'message writes refresh visible home with a bounded trailing refresh')
+store = (ROOT/'src/ios/Agent/Chat/ChatStore.swift').read_text()
+message_rewrite = function(store, 'func updateMessageParts(')
+check(message_rewrite.index('guard changed else')
+      < message_rewrite.index('recomputeStoredPreview(sessionId: sid)')
+      < message_rewrite.index('.post(name: .sessionDidUpdate, object: sid)'),
+      'message rewrites notify home after saving the updated preview')
 check('self.preview = legacySessionListPreview(session.lastMessage)' in entries
       and 'if let preview = entry.preview' in legacy,
       'bounded display preview is prepared before composing a row')
@@ -113,6 +132,14 @@ for marker in ('cached.setLegacyViewVisible(true)', 'cached.setLegacyViewVisible
         continue
     raise AssertionError('Missing lifecycle callback was accepted: ' + marker)
 check(True, 'legacy chat observation follows the destination lifecycle; both removal regressions rejected')
+model = (ROOT/'src/ios/Agent/Chat/AIChatViewModel.swift').read_text()
+check('processingRunGeneration &+= 1' in function(model, 'if isProcessing && !oldValue {')
+      and 'legacyEntryRunGeneration = vm.processingRunGeneration' in visibility
+      and 'legacyEntryRunGeneration = nil' in visibility
+      and 'pinsReplyStart: cached.legacyPinsReplyStart' in chat
+      and 'replyID: pinsReplyStart && inputs.processing' in chat
+      and 'lhs.pinsReplyStart == rhs.pinsReplyStart' in chat,
+      'entry captures the run before assistant rows exist and gates the legacy reply pin')
 for call in ('showPrivacyScreen = true','clearAllUnlocks()','noteAppBackgrounded()'):
     check(observer.index(call)<queued,'privacy precedes deferred maintenance: '+call)
 check('handleScenePhaseChange(newPhase)' in observer[queued:],'maintenance queued outside observer')
@@ -213,15 +240,27 @@ print("PASS: active row, current/replaced home route and duplicate back actions 
 ''')
         subprocess.run([xcrun, '--sdk', 'macosx', 'swift', '-swift-version', '5', str(main)], check=True, timeout=90)
 preview = function(legacy,'private func legacySessionListPreview(')
-store = (ROOT/'src/ios/Agent/Chat/ChatStore.swift').read_text()
 session = function(store,'struct ChatSession:')
 edge_policy = function(chat,'private func legacyShouldFollowNewest(')
-source = '\n'.join(('import Foundation', session, preview, entries, snapshot, edge_policy)) + \
+reply_pin_probe = '''private struct ReplyPinProbe {
+    struct VM { var processingRunGeneration: UInt }
+    var vm: VM
+    var legacyEntryRunGeneration: UInt?
+''' + function(wrapper, 'var legacyPinsReplyStart: Bool') + '\n}'
+source = '\n'.join(('import Foundation', session, preview, entries, snapshot, edge_policy, reply_pin_probe)) + \
     '\n' + r'''
 func expect(_ ok: @autoclosure () -> Bool,_ label:String) {
  guard ok() else { fatalError(label) }; print("PASS Swift:",label)
 }
 private func runHomeLifecycleTests() {
+var pin = ReplyPinProbe(vm: .init(processingRunGeneration: 1), legacyEntryRunGeneration: nil)
+expect(!pin.legacyPinsReplyStart, "offscreen views never pin an active reply")
+pin.legacyEntryRunGeneration = 1
+expect(!pin.legacyPinsReplyStart, "entering during a run stays at latest even when the assistant row arrives later")
+pin.vm.processingRunGeneration = 2
+expect(pin.legacyPinsReplyStart, "a new run starting in the open chat can still pin its reply start")
+pin.legacyEntryRunGeneration = 2
+expect(!pin.legacyPinsReplyStart, "reopening the same chat while the new run continues stays at latest")
 expect(!legacyShouldFollowNewest(atNewest:true,atOldest:true,hasOlderPage:true,draggedTowardHistory:true), "first history pull on short page retains browse state")
 expect(legacyShouldFollowNewest(atNewest:true,atOldest:true,hasOlderPage:true,draggedTowardHistory:false), "reverse or cancelled drag returns to newest")
 expect(legacyShouldFollowNewest(atNewest:true,atOldest:true,hasOlderPage:false,draggedTowardHistory:true), "short conversation without older pages stays at newest")

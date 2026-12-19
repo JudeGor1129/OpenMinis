@@ -839,10 +839,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// spends it, and it survives Retry.
     var sentPastExtrapolatedLimitThisLoop = false
 
+    // Identifies the run even before it has produced an assistant row.
+    // The legacy viewport snapshots this value when it opens.
+    private(set) var processingRunGeneration: UInt = 0
     @Published var isProcessing = false {
         didSet {
             _deinitSnapshot = "isProcessing=\(isProcessing) session=\(sessionId ?? "nil") draft=\(draftId ?? "nil")"
             if isProcessing && !oldValue {
+                processingRunGeneration &+= 1
                 // Agent loop starting — defer iCloud sync sends until completion.
                 // [T-p0-sync-defer-refcount] Owner-keyed: two sessions can run
                 // loops concurrently (ViewModelCache + SessionConcurrencyManager),

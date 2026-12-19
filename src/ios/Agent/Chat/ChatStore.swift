@@ -4029,6 +4029,7 @@ actor ChatStore {
         let partFlags = Self.partFlags(for: parts)
         let sql = "UPDATE messages SET parts_json = ?, updated_at = ?, part_flags = ? WHERE id = ?"
         var stmt: OpaquePointer?
+        var changed = false
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             sqlite3_bind_text(stmt, 1, (partsJSON as NSString).utf8String, -1, nil)
             sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
@@ -4036,14 +4037,19 @@ actor ChatStore {
             sqlite3_bind_text(stmt, 4, (messageId as NSString).utf8String, -1, nil)
             let rc = sqlite3_step(stmt)
             logger.info("[updateMessageParts] id=\(messageId.prefix(8)) parts=\(parts.count) stepRC=\(rc)")
+            changed = rc == SQLITE_DONE && sqlite3_changes(db) > 0
         }
         sqlite3_finalize(stmt)
+        guard changed else { return }
         // Mark dirty so the rewritten row syncs to iCloud.
         markDirty(recordType: "Message", recordId: messageId)
         // [T-ios-listsessions-perf] Rewriting a message's parts can change the
         // preview in either direction (text replaced, or emptied out), so
         // recompute rather than fold forward.
-        if let sid = previewSession { recomputeStoredPreview(sessionId: sid) }
+        if let sid = previewSession {
+            recomputeStoredPreview(sessionId: sid)
+            NotificationCenter.default.post(name: .sessionDidUpdate, object: sid)
+        }
     }
 
     /// Delete all message rows AFTER the first `keepCount` rows (ordered by

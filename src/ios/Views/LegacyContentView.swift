@@ -257,6 +257,11 @@ private struct LegacyContentView: View {
     @AppStorage(RecentSessionWindow.pinnedKey) private var pinnedCollapsed = false
     @State private var sessionWindow = RecentSessionWindow([Date]())
     @State private var sessionRows = LegacySessionListSnapshot()
+    @State private var isHomeListVisible = false
+    @State private var sessionReloadInFlight = false
+    @State private var pendingSessionReload: LegacySessionReloadScope?
+    @State private var lastSessionReloadFinishedAt: Date?
+    @State private var sessionReloadDeadline: Date?
     @State private var folders: [ChatFolder] = []
     @State private var expandedGroups: Set<String> = []
     @State private var groupsExpanded = false
@@ -611,11 +616,16 @@ private struct LegacyContentView: View {
     private var settingsEvents: some View {
         navigationContent
             .onAppear {
+                isHomeListVisible = true
                 reload()
                 shareCoordinator.checkForPendingShare()
                 routePendingShare()
                 routePendingPetChat()
                 resumePendingSettings()
+            }
+            .onDisappear {
+                isHomeListVisible = false
+                sessionReloadDeadline = nil
             }
             .onReceive(deepLink.$settingsRequestToken.dropFirst()) { _ in
                 resumePendingSettings()
@@ -632,8 +642,34 @@ private struct LegacyContentView: View {
             }
     }
 
-    private var sessionEvents: some View {
+    private var sessionPreviewEvents: some View {
         settingsEvents
+            .onReceive(Publishers.Merge(
+                NotificationCenter.default.publisher(for: .sessionDidUpdate),
+                NotificationCenter.default.publisher(for: .sessionDidCreate)
+            ).throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)) { _ in
+                reloadSessions(.rows)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidFetchChanges)
+                .receive(on: RunLoop.main)) { _ in
+                guard isHomeListVisible, scenePhase == .active else { return }
+                reload()
+            }
+            .task(id: sessionReloadDeadline) {
+                guard let deadline = sessionReloadDeadline else { return }
+                let delay = deadline.timeIntervalSinceNow
+                if delay > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled, sessionReloadDeadline == deadline else { return }
+                sessionReloadDeadline = nil
+                reloadSessions(.rows)
+            }
+    }
+
+    private var sessionEvents: some View {
+        sessionPreviewEvents
             .onReceive(NotificationCenter.default.publisher(for: .moveInputToSession)) { event in
                 guard let target = event.userInfo?["targetId"] as? String,
                       ViewModelCache.pendingTransfer?.targetId == target,
@@ -666,6 +702,7 @@ private struct LegacyContentView: View {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    if isHomeListVisible { reload() }
                     shareCoordinator.checkForPendingShare()
                     Task { @MainActor in
                         await Task.yield()
@@ -859,19 +896,53 @@ private struct LegacyContentView: View {
         }
     }
 
-    private func reload() {
-        Task { @MainActor in
-            // Load the folder list during the normal home refresh. Previously
-            // the first tap on "会话分组" started listFolders() here, so the
-            // disclosure opened empty and then filled in after the actor/DB
-            // round-trip — the visible delay on iOS 15.
+    private enum LegacySessionReloadScope: Equatable { case rows, rowsAndFolders }
+
+    private func reload() { reloadSessions(.rowsAndFolders) }
+
+    private func reloadSessions(_ scope: LegacySessionReloadScope) {
+        // Reordering row-owned NavigationLinks while a chat is open can
+        // disturb its navigation. onAppear reads any commits we skipped.
+        guard isHomeListVisible else { return }
+        if scope == .rows && scenePhase != .active { return }
+        // A burst of message commits needs at most one trailing refresh.
+        // Keep a pending folder refresh even if a message arrives after it.
+        guard !sessionReloadInFlight else {
+            if pendingSessionReload == nil || scope == .rowsAndFolders {
+                pendingSessionReload = scope
+            }
+            return
+        }
+        // Match the modern sidebar's cooldown after a completed automatic
+        // refresh; notification throttle alone can't bound a slow DB read.
+        if scope == .rows, case .defer(let delay) = SessionRefreshScheduler.decide(
+            now: Date(), lastFinishedAt: lastSessionReloadFinishedAt
+        ) {
+            if sessionReloadDeadline == nil { sessionReloadDeadline = Date().addingTimeInterval(delay) }
+            return
+        }
+        sessionReloadDeadline = nil
+        sessionReloadInFlight = true
+        Task(priority: .utility) { @MainActor in
             async let loadedSessions = ChatStore.shared.listSessions()
-            async let loadedFolders = ChatStore.shared.listFolders()
-            let (allSessions, loadedFoldersValue) = await (loadedSessions, loadedFolders)
-            let nextRows = LegacySessionListSnapshot(sessions: allSessions)
-            if sessionRows != nextRows { sessionRows = nextRows }
-            refreshWindow(nextRows)
-            if folders != loadedFoldersValue { folders = loadedFoldersValue }
+            if scope == .rowsAndFolders {
+                let nextFolders = await ChatStore.shared.listFolders()
+                if isHomeListVisible, folders != nextFolders { folders = nextFolders }
+            }
+            let allSessions = await loadedSessions
+            if isHomeListVisible {
+                let nextRows = LegacySessionListSnapshot(sessions: allSessions)
+                if sessionRows != nextRows {
+                    sessionRows = nextRows
+                    refreshWindow(nextRows)
+                }
+            }
+            lastSessionReloadFinishedAt = Date()
+            sessionReloadInFlight = false
+            if let pending = pendingSessionReload {
+                pendingSessionReload = nil
+                reloadSessions(pending)
+            }
         }
     }
 

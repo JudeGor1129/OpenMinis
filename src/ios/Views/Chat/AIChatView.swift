@@ -21,6 +21,12 @@ private final class CachedViewModel: ObservableObject {
     /// True if this ViewModel was freshly created (not found in cache).
     let isNew: Bool
     private var cancellable: AnyCancellable?
+    private var legacyEntryRunGeneration: UInt?
+
+    var legacyPinsReplyStart: Bool {
+        guard let legacyEntryRunGeneration else { return false }
+        return legacyEntryRunGeneration != vm.processingRunGeneration
+    }
 
     private func observeModel() {
         cancellable = vm.objectWillChange
@@ -33,9 +39,13 @@ private final class CachedViewModel: ObservableObject {
         if #available(iOS 16.0, *) { return }
         if visible {
             guard cancellable == nil else { return }
+            // Open at the newest edge even if this run has not made a reply
+            // row yet. Only a run started after entry can pin its reply start.
+            legacyEntryRunGeneration = vm.processingRunGeneration
             observeModel()
             objectWillChange.send()
         } else {
+            legacyEntryRunGeneration = nil
             cancellable?.cancel()
             cancellable = nil
         }
@@ -3131,7 +3141,8 @@ struct AIChatView: View {
                     chatSearch: chatSearch,
                     groupSoul: activeGroupSoul,
                     navigationUnderlap: true,
-                    navigationUnderlapHeight: legacyNavigationBarHeight
+                    navigationUnderlapHeight: legacyNavigationBarHeight,
+                    pinsReplyStart: cached.legacyPinsReplyStart
                 )
                 .equatable()
                 .ignoresSafeArea(.container, edges: .top)
@@ -7568,6 +7579,7 @@ struct MinisLegacyTranscript: View, Equatable {
     let groupSoul: GroupSoulIdentity?
     let navigationUnderlap: Bool
     let navigationUnderlapHeight: CGFloat
+    let pinsReplyStart: Bool
     private struct Inputs: Equatable {
         let messages: UInt64
         let snapshots: UInt64
@@ -7585,7 +7597,8 @@ struct MinisLegacyTranscript: View, Equatable {
     @MainActor
     init(vm: AIChatViewModel, bottomInset: CGFloat, readOnly: Bool = false,
          chatSearch: ChatSearchController? = nil, groupSoul: GroupSoulIdentity? = nil,
-         navigationUnderlap: Bool = false, navigationUnderlapHeight: CGFloat = 0) {
+         navigationUnderlap: Bool = false, navigationUnderlapHeight: CGFloat = 0,
+         pinsReplyStart: Bool = true) {
         self.vm = vm
         self.bottomInset = bottomInset
         self.readOnly = readOnly
@@ -7593,6 +7606,7 @@ struct MinisLegacyTranscript: View, Equatable {
         self.groupSoul = groupSoul
         self.navigationUnderlap = navigationUnderlap
         self.navigationUnderlapHeight = navigationUnderlapHeight
+        self.pinsReplyStart = pinsReplyStart
         inputs = Inputs(messages: vm.legacyMessageListRevision, snapshots: vm.legacyToolSnapshotRevision,
                         anchorRequest: vm.latestSessionAnchorRequest, sessionID: vm.sessionId,
                         processing: vm.isProcessing, compacting: vm.isCompacting,
@@ -7604,7 +7618,8 @@ struct MinisLegacyTranscript: View, Equatable {
         lhs.vm === rhs.vm && lhs.bottomInset == rhs.bottomInset && lhs.readOnly == rhs.readOnly
             && lhs.chatSearch === rhs.chatSearch && lhs.groupSoul == rhs.groupSoul
             && lhs.navigationUnderlap == rhs.navigationUnderlap
-            && lhs.navigationUnderlapHeight == rhs.navigationUnderlapHeight && lhs.inputs == rhs.inputs
+            && lhs.navigationUnderlapHeight == rhs.navigationUnderlapHeight
+            && lhs.pinsReplyStart == rhs.pinsReplyStart && lhs.inputs == rhs.inputs
     }
     @State private var searchNavigationGeneration = 0
     @State private var toolDetail: MinisLegacyToolDetailTarget?
@@ -7735,7 +7750,7 @@ struct MinisLegacyTranscript: View, Equatable {
                     .frame(width: max(0, viewport.size.width - 36), alignment: .leading)
                     .padding(.horizontal, 18)
                     .background(MinisLegacyScrollFollow(
-                        replyID: inputs.processing && !inputs.restoring && vm.messages.last?.role == .assistant ? vm.messages.last?.id : nil,
+                        replyID: pinsReplyStart && inputs.processing && !inputs.restoring && vm.messages.last?.role == .assistant ? vm.messages.last?.id : nil,
                         canRevealOlder: (legacyFollowing
                             ? max(0, vm.messages.count - displayPageSize) : displayStart) > 0,
                         anchors: pageAnchors,
@@ -7747,6 +7762,7 @@ struct MinisLegacyTranscript: View, Equatable {
                             }
                         },
                         onFollowingChanged: { follows in
+                            guard inputs.anchorRequest == vm.latestSessionAnchorRequest else { return }
                             if legacyFollowing != follows {
                                 if follows {
                                     resetDisplayWindowToLatest()
@@ -8175,7 +8191,7 @@ private struct MinisLegacyScrollFollow: UIViewRepresentable {
             if heldReply == nil {
                 heldReply = replyID
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.heldReply == replyID else { return }
+                    guard let self, self.window != nil, self.heldReply == replyID else { return }
                     self.onFollowingChanged?(false)
                 }
             }
