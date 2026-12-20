@@ -2651,7 +2651,12 @@ struct ModernContentView: View {
             sessionList(useNavigationLinks: false)
                 .appFontScale()
         } detail: {
+            // NavigationSplitView columns are separate hosting boundaries on
+            // iOS 15. Re-bridge the share coordinator at the detail boundary;
+            // injecting it only above NavigationSplitView leaves AIChatView's
+            // @EnvironmentObject unresolved in the split detail path.
             detailView
+                .environmentObject(shareCoordinator)
                 .appFontScale()
         }
     }
