@@ -131,19 +131,24 @@ class SystemResourceMonitor: ObservableObject {
     private var prevCPUTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
 
     func start() {
+        // ToolLiveSheet can re-evaluate onAppear and isLive repeatedly while
+        // SwiftUI rebuilds its graph. Never stack another 2-second timer on
+        // the same monitor; duplicate timers were a direct wakeup multiplier.
+        guard timer == nil else { return }
         sampleCPU() // prime the previous ticks
         updateMemory()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.sampleCPU()
-                self?.updateMemory()
-            }
+            // Timer callbacks run on the main run loop. Do not enqueue a
+            // second main-queue hop for every sample.
+            self?.sampleCPU()
+            self?.updateMemory()
         }
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        prevCPUTicks = nil
     }
 
     private func sampleCPU() {

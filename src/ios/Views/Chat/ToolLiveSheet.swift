@@ -900,6 +900,7 @@ struct ToolLiveSheet: View {
             }
         }
     }
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var resourceMonitor = SystemResourceMonitor()
     /// Only an explicit tap opens the complete archived snapshot. Historical
     /// thumbnails and the tool sheet itself keep their bounded previews.
@@ -1011,8 +1012,10 @@ struct ToolLiveSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(UIColor.systemGroupedBackground))
         .onAppear {
-            startBrowserTimer()
-            if isLive && isCurrentShell { resourceMonitor.start() }
+            if scenePhase == .active {
+                startBrowserTimer()
+                if isLive && isCurrentShell { resourceMonitor.start() }
+            }
             MinisOpenURLBroker.shared.toolSheetVisible = true
         }
         .onDisappear {
@@ -1037,7 +1040,16 @@ struct ToolLiveSheet: View {
             MinisOpenURLBroker.shared.consume()
         }
         .onChange(of: isLive) { live in
-            if live && isCurrentShell { resourceMonitor.start() } else { resourceMonitor.stop() }
+            if live && isCurrentShell && scenePhase == .active { resourceMonitor.start() } else { resourceMonitor.stop() }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                startBrowserTimer()
+                if isLive && isCurrentShell { resourceMonitor.start() }
+            } else {
+                stopBrowserTimer()
+                resourceMonitor.stop()
+            }
         }
         .onReceive(block.objectWillChange) { _ in
             blockUpdateTick += 1
@@ -2795,6 +2807,7 @@ struct ToolLiveSheet: View {
     // MARK: - Browser snapshot timer
 
     private func startBrowserTimer() {
+        guard snapshotTimer == nil, scenePhase == .active else { return }
         guard case .browserTool = block.kind else { return }
         takeBrowserSnapshot()
         let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
@@ -2826,6 +2839,7 @@ private struct ToolPreviewThumbnail: View {
     var onTap: () -> Void
     @State private var browserSnapshot: UIImage?
     @State private var snapshotTimer: Timer?
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var resourceMonitor = SystemResourceMonitor()
 
     /// True while the SUB AGENT IS RUNNING A TOOL — any tool, not just the
@@ -2943,11 +2957,11 @@ private struct ToolPreviewThumbnail: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .onAppear {
-            if isLive && isShell { resourceMonitor.start() }
+            if scenePhase == .active && isLive && isShell { resourceMonitor.start() }
         }
         .onDisappear { resourceMonitor.stop() }
         .onChange(of: isLive) { live in
-            if live && isShell { resourceMonitor.start() } else { resourceMonitor.stop() }
+            if live && isShell && scenePhase == .active { resourceMonitor.start() } else { resourceMonitor.stop() }
         }
     }
 
@@ -3092,10 +3106,13 @@ private struct ToolPreviewThumbnail: View {
             }
         }
         .onAppear {
-            startBrowserTimer()
+            if scenePhase == .active { startBrowserTimer() }
             loadThumbnailIfNeeded()
         }
         .onDisappear { stopBrowserTimer() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { startBrowserTimer() } else { stopBrowserTimer() }
+        }
         .onChange(of: block.imageFilePath) { _ in
             loadThumbnailIfNeeded()
         }
@@ -3123,6 +3140,7 @@ private struct ToolPreviewThumbnail: View {
     }
 
     private func startBrowserTimer() {
+        guard snapshotTimer == nil, scenePhase == .active else { return }
         takeBrowserSnapshot()
         let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             takeBrowserSnapshot()
