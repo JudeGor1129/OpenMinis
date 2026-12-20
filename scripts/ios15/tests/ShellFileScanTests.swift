@@ -1,6 +1,6 @@
 import Foundation
 
-private func require(_ ok: @autoclosure () -> Bool, _ description: String) {
+private func require(_ ok: Bool, _ description: String) {
     if !ok { fatalError(description) }
 }
 
