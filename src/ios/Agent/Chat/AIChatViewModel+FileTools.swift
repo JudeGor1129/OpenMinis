@@ -93,28 +93,39 @@ extension AIChatViewModel {
 
     private nonisolated static func visitMinisFiles(at base: URL, _ visit: (String, Date) -> Void) {
         let fm = FileManager.default
-        let root = base.resolvingSymlinksInPath()
-        let prefix = root.path + "/"
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let root = base.resolvingSymlinksInPath().standardizedFileURL
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        // Request only resource keys that are stable across iOS/macOS. The
+        // symbolic-link key can make resourceValues throw for a mounted
+        // provider directory; destinationOfSymbolicLink is used only as a
+        // fallback probe for each entry instead.
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .contentModificationDateKey]
         guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),
                                           options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
         while autoreleasepool(invoking: { () -> Bool in
             guard let entry = entries.nextObject() else { return false }
-            guard let url = entry as? URL, let values = try? url.resourceValues(forKeys: keys),
+            guard let url = entry as? URL,
+                  let values = try? url.resourceValues(forKeys: keys),
                   values.isDirectory != true else { return true }
-            let path: String
-            if values.isSymbolicLink == true {
-                var isDirectory: ObjCBool = false
-                guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory),
-                      !isDirectory.boolValue else { return true }
-                path = url.resolvingSymlinksInPath().path
+
+            let resolved: URL
+            if let target = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+                let targetURL = target.hasPrefix("/")
+                    ? URL(fileURLWithPath: target)
+                    : url.deletingLastPathComponent().appendingPathComponent(target)
+                resolved = targetURL.resolvingSymlinksInPath().standardizedFileURL
             } else {
-                path = url.path
+                resolved = url.standardizedFileURL
             }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue else { return true }
             // Do not fabricate a tool link to a symlink target outside this bucket.
-            guard path.hasPrefix(prefix) else { return true }
-            let guestPath = Self.minisLinuxBaseDir + "/" + String(path.dropFirst(prefix.count))
-            visit(guestPath, values.contentModificationDate ?? .distantPast)
+            guard resolved.path.hasPrefix(prefix) else { return true }
+            let guestPath = Self.minisLinuxBaseDir + "/" + String(resolved.path.dropFirst(prefix.count))
+            let date = (try? resolved.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                ?? values.contentModificationDate ?? .distantPast
+            visit(guestPath, date)
             return true
         }) {}
     }
