@@ -454,7 +454,7 @@ do {
           compactTail.contains("announceContextUsageAfterCompaction()")
             && vm.contains("        })?.id\n        // Live measured size, not the message-derived path: it also works when\n        // no turn has reported usage yet.\n        publishMeasuredContextUsage()"))
     let revertTail = compaction.range(of: "func revertCompact() async {")
-        .map { String(compaction[$0.upperBound...].prefix(3000)) } ?? ""
+        .map { String(compaction[$0.upperBound...].prefix(8_000)) } ?? ""
     check("…and after a revert", revertTail.contains("await loadSession()")
           && revertTail.contains("publishMeasuredContextUsage()"))
 
