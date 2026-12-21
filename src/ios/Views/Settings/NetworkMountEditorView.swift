@@ -15,6 +15,12 @@ import UIKit
 
 private let logger = AppLogger(category: "NetworkMountUI")
 
+private enum NetworkMountEditorAlert: String, Identifiable {
+    case saveUntested
+    case removeNetworkDisk
+    var id: String { rawValue }
+}
+
 struct NetworkMountEditorView: View {
     /// nil = add a new network disk.
     let existing: NetworkMountEntry?
@@ -33,8 +39,9 @@ struct NetworkMountEditorView: View {
     /// The config the last test ran with; a change to any field invalidates it.
     @State private var testedConfig: String?
     @State private var errorText: String?
-    @State private var confirmSaveUntested = false
-    @State private var confirmDelete = false
+    @State private var activeAlert: NetworkMountEditorAlert?
+    @State private var testGeneration: UInt64 = 0
+    @State private var editorIsActive = false
 
     @State private var status: NetworkMountIO.Status?
     @State private var cacheBytes: Int64 = 0
@@ -54,16 +61,17 @@ struct NetworkMountEditorView: View {
                 connectionSection(b)
                 folderSection(b)
                 testSection
-                if let r = testResult, r.cert != nil {
+                if let r = testResult, currentConfigTested, r.cert != nil {
                     certificateSection(r)
                 }
             }
             if isEditing {
                 statusSection
                 Section {
-                    Button(role: .destructive) { confirmDelete = true } label: {
+                    Button(role: .destructive) { activeAlert = .removeNetworkDisk } label: {
                         Text(AppLocalized("Remove Network Disk"))
                     }
+                    .disabled(isTesting)
                 }
             }
             if let errorText {
@@ -80,27 +88,42 @@ struct NetworkMountEditorView: View {
                     .disabled(!canSave || isTesting)
             }
         }
-        .alert(AppLocalized("Couldn't Connect"), isPresented: $confirmSaveUntested) {
-            Button(AppLocalized("Save Anyway")) { save() }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLocalized("The server didn't answer the test. You can save the disk anyway; it shows as offline until the server can be reached."))
-        }
-        .alert(AppLocalized("Remove Network Disk"), isPresented: $confirmDelete) {
-            Button(AppLocalized("Remove"), role: .destructive) {
-                do {
-                    if let e = existing { try NetworkMountStore.shared.remove(id: e.id) }
-                    onDone()
-                    dismiss()
-                } catch {
-                    errorText = error.localizedDescription
-                }
+        .alert(item: $activeAlert) { alert in
+            switch alert {
+            case .saveUntested:
+                return Alert(
+                    title: Text(AppLocalized("Couldn't Connect")),
+                    message: Text(AppLocalized("The server didn't answer the test. You can save the disk anyway; it shows as offline until the server can be reached.")),
+                    primaryButton: .default(Text(AppLocalized("Save Anyway"))) { save() },
+                    secondaryButton: .cancel(Text(AppLocalized("Cancel")))
+                )
+            case .removeNetworkDisk:
+                return Alert(
+                    title: Text(AppLocalized("Remove Network Disk")),
+                    message: Text(AppLocalized("The disk is unmounted and its saved login and cache are deleted. Files on the server are not touched.")),
+                    primaryButton: .destructive(Text(AppLocalized("Remove"))) {
+                        do {
+                            if let e = existing { try NetworkMountStore.shared.remove(id: e.id) }
+                            onDone()
+                            dismiss()
+                        } catch {
+                            errorText = error.localizedDescription
+                        }
+                    },
+                    secondaryButton: .cancel(Text(AppLocalized("Cancel")))
+                )
             }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLocalized("The disk is unmounted and its saved login and cache are deleted. Files on the server are not touched."))
         }
-        .onAppear(perform: loadExisting)
+        .onAppear {
+            editorIsActive = true
+            loadExisting()
+        }
+        .onDisappear {
+            editorIsActive = false
+            testGeneration &+= 1
+            isTesting = false
+            activeAlert = nil
+        }
     }
 
     // MARK: - Sections
@@ -429,12 +452,15 @@ struct NetworkMountEditorView: View {
 
     @MainActor
     private func runTest() async {
-        guard !isTesting else { return }
+        guard !isTesting, editorIsActive else { return }
+        testGeneration &+= 1
+        let generation = testGeneration
         isTesting = true
         errorText = nil
         let json: String
         do { json = try testConfigJSON() }
         catch {
+            guard editorIsActive, generation == testGeneration else { return }
             errorText = error.localizedDescription
             testResult = nil
             testedConfig = nil
@@ -443,6 +469,9 @@ struct NetworkMountEditorView: View {
         }
         let signature = formSignature
         let result = await Task.detached(priority: .userInitiated) { NetworkMountIO.test(configJSON: json) }.value
+        // The synchronous network call itself cannot be cancelled, but its
+        // result must not mutate a dismissed/reopened editor or a newer test.
+        guard editorIsActive, generation == testGeneration else { return }
         testResult = result
         testedConfig = signature
         isTesting = false
@@ -454,9 +483,13 @@ struct NetworkMountEditorView: View {
             save()
             return
         }
-        Task {
+        Task { @MainActor in
+            let expectedGeneration = testGeneration &+ 1
             await runTest()
-            if testResult?.ok == true { save() } else { confirmSaveUntested = true }
+            guard editorIsActive, testGeneration == expectedGeneration else { return }
+            if let testedConfig, testedConfig != formSignature { return }
+            if testResult?.ok == true { save() }
+            else { activeAlert = .saveUntested }
         }
     }
 

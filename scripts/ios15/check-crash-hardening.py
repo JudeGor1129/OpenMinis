@@ -28,6 +28,27 @@ def main():
         code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
         assert ".task { await refreshLoop() }" in code, relative
         assert ".onReceive(timer" not in code
+    editor = (IOS / "Views/Settings/NetworkMountEditorView.swift").read_text()
+    assert "private enum NetworkMountEditorAlert: String, Identifiable" in editor
+    assert editor.count(".alert(item: $activeAlert)") == 1
+    assert "confirmSaveUntested" not in editor and "confirmDelete" not in editor
+    assert "@State private var testGeneration: UInt64 = 0" in editor
+    assert "editorIsActive = false\n            testGeneration &+= 1\n            isTesting = false\n            activeAlert = nil" in editor
+    assert "guard editorIsActive, generation == testGeneration else { return }" in editor
+    assert "if let testedConfig, testedConfig != formSignature { return }" in editor
+    assert "if let r = testResult, currentConfigTested, r.cert != nil" in editor
+
+    math = (IOS / "Agent/Markdown/SwiftMathRenderer.swift").read_text()
+    assert "cache.countLimit = 128" in math
+    assert "cache.totalCostLimit = 24 * 1024 * 1024" in math
+    assert "cache.removeAllObjects()" in math
+    assert "maximumCachedImageBytes = 8 * 1024 * 1024" in math
+    assert "guard isSupportedRasterSize(size) else { return nil }" in math
+    assert math.count("guard Thread.isMainThread else { return nil }") == 2
+    assert math.count("cache.setObject(result, forKey: key, cost: cost)") == 2
+    assert math.count("guard cost <= maximumCachedImageBytes else { return result }") == 2
+    assert "guard isSupportedRasterSize(pixelSize) else { return nil }" in math
+
     ast.parse(Path(__file__).read_text(), filename=__file__)
-    print("PASS: split EnvironmentObject bridge, idempotent timer, scene-phase suspension, cancellable sync refresh")
+    print("PASS: split bridge, timer lifecycle, async alert invalidation, single alert state and bounded main-thread math cache")
 if __name__ == "__main__": main()

@@ -6,9 +6,50 @@ private let logger = AppLogger(category: "SwiftMathRenderer")
 /// Renders LaTeX math formulas to UIImage using SwiftMath (pure native, no WebView).
 enum SwiftMathRenderer {
 
-    /// LRU-style cache keyed by "D:<latex>" or "I:<latex>".
+    /// Recomputable formula bitmaps only. Bound by both count and decoded
+    /// image cost; a count-only limit lets a handful of large equations retain
+    /// hundreds of MiB on high-scale displays.
     private static let cache = NSCache<NSString, SwiftMathRenderResult>()
-    private static let cacheSetup: Void = { cache.countLimit = 256 }()
+    private static let maximumCachedImageBytes = 8 * 1024 * 1024
+    private static let cacheSetup: Void = {
+        cache.countLimit = 128
+        cache.totalCostLimit = 24 * 1024 * 1024
+        _ = memoryWarningObserver
+    }()
+    private static let memoryWarningObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification,
+        object: nil,
+        queue: .main
+    ) { _ in
+        cache.removeAllObjects()
+        logger.info("[MathCache] dropped cached formula bitmaps after memory warning")
+    }
+
+    /// Refuse pathological raster dimensions before UIKit allocates their
+    /// backing store. The estimate is intentionally conservative (8 B/pixel).
+    private static func isSupportedRasterSize(_ size: CGSize) -> Bool {
+        guard size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0,
+              size.width <= 4096, size.height <= 4096 else { return false }
+        let rendererScale = UIGraphicsImageRendererFormat.default().scale
+        let scale = rendererScale > 0 ? rendererScale : UIScreen.main.scale
+        let width = (size.width * scale).rounded(.up)
+        let height = (size.height * scale).rounded(.up)
+        return width.isFinite && height.isFinite && width > 0 && height > 0
+            && width <= 8192 && height <= 8192
+            && width * height <= CGFloat(maximumCachedImageBytes / 8)
+    }
+
+    private static func makeRenderer(size: CGSize) -> UIGraphicsImageRenderer? {
+        guard isSupportedRasterSize(size) else { return nil }
+        return UIGraphicsImageRenderer(size: size)
+    }
+
+    private static func cacheCost(of image: UIImage) -> Int {
+        guard let cgImage = image.cgImage else { return maximumCachedImageBytes + 1 }
+        let (cost, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+        return overflow ? maximumCachedImageBytes + 1 : cost
+    }
 
     /// [T-ios-math-invisible-dark-mode] The interface style the formula bitmaps
     /// must be drawn for.
@@ -73,6 +114,11 @@ enum SwiftMathRenderer {
             return nil
         }
 
+        // MTMathUILabel and the bitmap draw path are UIKit-backed. Cache hits
+        // are safe from any thread; all misses stay on main rather than relying
+        // on the current call sites to preserve that invariant forever.
+        guard Thread.isMainThread else { return nil }
+
         // Use MTMathUILabel for rendering — more reliable on iOS 18 than MTMathImage.
         let label = MTMathUILabel()
         label.latex = preprocessed
@@ -114,6 +160,7 @@ enum SwiftMathRenderer {
             width: ceil(size.width + hPad),
             height: ceil(max(size.height, minLayoutHeight))
         )
+        guard isSupportedRasterSize(pixelSize) else { return nil }
         label.frame = CGRect(origin: .zero, size: pixelSize)
         // [issue #117-4] Setting `frame` only MARKS layout dirty — SwiftMath's
         // `_layoutSubviews` (which builds and positions `displayList`) runs on
@@ -128,7 +175,7 @@ enum SwiftMathRenderer {
         // Render the label to an image.
         // MTMathUILabel draws in a flipped CG coordinate system, so
         // we flip the context before rendering via the CALayer.
-        let renderer = UIGraphicsImageRenderer(size: pixelSize)
+        guard let renderer = makeRenderer(size: pixelSize) else { return nil }
         let image = renderer.image { ctx in
             let cgCtx = ctx.cgContext
             cgCtx.saveGState()
@@ -167,7 +214,9 @@ enum SwiftMathRenderer {
         }
 
         let result = SwiftMathRenderResult(image: image, size: pixelSize, baselineFromBottom: baselineFromBottom)
-        cache.setObject(result, forKey: key)
+        let cost = cacheCost(of: image)
+        guard cost <= maximumCachedImageBytes else { return result }
+        cache.setObject(result, forKey: key, cost: cost)
         return result
     }
 
@@ -243,6 +292,8 @@ enum SwiftMathRenderer {
     /// and drawing with the system font. Handles CJK inside \text{} and
     /// common math operators that SwiftMath's Latin Modern font can't show.
     static func renderFallback(latex: String, displayMode: Bool, fontSize: CGFloat = 17) -> SwiftMathRenderResult? {
+        _ = cacheSetup
+        guard Thread.isMainThread else { return nil }
         let key = ("F:" + cacheKey(latex: latex, displayMode: displayMode, fontSize: fontSize)) as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
@@ -279,14 +330,14 @@ enum SwiftMathRenderer {
             width: ceil(boundingRect.width) + 4,
             height: min(ceil(boundingRect.height) + scriptPad * 2, maxHeight) + 2
         )
-        guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
-
-        let renderer = UIGraphicsImageRenderer(size: pixelSize)
+        guard let renderer = makeRenderer(size: pixelSize) else { return nil }
         let image = renderer.image { _ in
             attributed.draw(in: CGRect(origin: CGPoint(x: 2, y: 1 + scriptPad), size: boundingRect.size))
         }
         let result = SwiftMathRenderResult(image: image, size: pixelSize)
-        cache.setObject(result, forKey: key)
+        let cost = cacheCost(of: image)
+        guard cost <= maximumCachedImageBytes else { return result }
+        cache.setObject(result, forKey: key, cost: cost)
         return result
     }
 
