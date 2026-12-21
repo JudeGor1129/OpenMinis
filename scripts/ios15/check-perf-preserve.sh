@@ -19,6 +19,27 @@ final class BPETokenizer {
  func countImageTokens(_ data: Data) -> Int { fatalError("Image tokenizer not covered by this harness") }
 }
 struct BrowserResourceMonitor { static func currentAppCPUPercent() -> Double { 0 } }
+// Narrow host/bridge doubles: the harness type-checks PerfProbe's formatting
+// and aggregation; it does not claim to execute real iSH runtime counters.
+struct ISHKernel {
+ static func runtimeJITStatus() -> [String: NSNumber] { [:] }
+ static func aojitStatusReport() -> String { "" }
+}
+struct AOJITRuntimeStatus {
+ struct Coverage { var hits = 0 }
+ var accepted: Set<String> = []
+ var rejected: Set<String> = []
+ var hits: [String: Coverage] = [:]
+ init(report: String) {}
+}
+struct MinisShellObservationDiagnostics {
+ var activeParticipants = 0
+ var completedWindows = 0
+ var overlappingWindows = 0
+ var lastWindowPeakParticipants = 0
+ var overflowFlags = 0
+}
+func MinisShellObservationCopyDiagnostics(_ value: inout MinisShellObservationDiagnostics) {}
 struct AppLogger {
  init(category: String) {}
  private static let lock = NSLock()
@@ -57,7 +78,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
 fi
 swiftc -swift-version 5 -O -parse-as-library "$TMP/Dependencies.swift" \
  src/ios/Agent/Chat/ContextPolicy.swift src/ios/Diagnostics/PerfProbe.swift \
- src/ios/Agent/BrowserUse/BrowserSnapshotPolicy.swift \
+ src/ios/iSH/RuntimeJITStatus.swift src/ios/Agent/BrowserUse/BrowserSnapshotPolicy.swift \
  scripts/ios15/tests/test-perf-preserve.swift -o "$TMP/contract"
 "$TMP/contract"
 for test in ContextMeasureOutboundTests ToolPairingInvariantTests ParallelToolResultImageOrderTests StreamDropNoFinishTests SwitchModelNextRequestTests; do
