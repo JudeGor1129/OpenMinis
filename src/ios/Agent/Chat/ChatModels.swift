@@ -76,6 +76,9 @@ final class ChatMessage: Identifiable, ObservableObject {
     var systemIcon: String?
     /// LLM-generated compact summary (for display in info sheet on compact divider).
     var compactSummary: String?
+    /// SQLite id retained only for stable transcript page merges and row actions.
+    /// Draft/live rows remain nil; this never changes their in-memory UUID.
+    var persistedMessageId: String?
     /// sort_order of the FIRST raw message that contributed to this UI message.
     /// Used by Phase 2.5 to locate the compact divider position on reload.
     var sourceSortOrder: Int?

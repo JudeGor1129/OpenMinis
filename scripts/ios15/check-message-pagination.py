@@ -4,6 +4,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 store = (root / "src/ios/Agent/Chat/ChatStore.swift").read_text()
 persist = (root / "src/ios/Agent/Chat/AIChatViewModel+Persistence.swift").read_text()
+vm = (root / "src/ios/Agent/Chat/AIChatViewModel.swift").read_text()
+compact = (root / "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift").read_text()
 view = (root / "src/ios/Agent/MessageList/CollectionViewMessageListV3.swift").read_text()
 chat = (root / "src/ios/Views/Chat/AIChatView.swift").read_text()
 
@@ -13,6 +15,29 @@ assert "loadedHistory.append(agentMsg)" in persist
 assert "agentHistory = loadedHistory" in persist
 assert "agentHistory = display" not in persist and "agentHistory = page" not in persist
 assert "messages = loadedUIMessages" in persist  # full source retained in VM
+assert "func restoreHistoryThen(" in vm
+assert "let historyReady = await ensureAgentHistoryLoaded()" in vm
+assert vm.count("guard agentHistoryLoaded, !isRestoringFullHistory else {") >= 5
+assert "guard historyReady else" in vm and "runAgentLoopCore(resumingAt:" in vm
+assert compact.count("restoreHistoryThen { [weak self] in") >= 3
+assert "self.compactAll()" in compact and "self.compactAndSend()" in compact
+assert "self.retryFailedCompact()" in compact
+assert compact.count("await ensureAgentHistoryLoaded()") >= 2
+assert "func cancelPendingHistoryRestores()" in vm
+assert "cancelPendingHistoryRestores()" in vm and "cancelPendingHistoryRestores()" in (root / "src/ios/Agent/Chat/AIChatViewModel+BackgroundTask.swift").read_text()
+assert "var isReady: Bool" in vm and "!isRestoringFullHistory" in vm.split("var isReady: Bool", 1)[1].split("// MARK: - Send Message", 1)[0]
+programmatic = (root / "src/ios/Agent/Chat/AIChatViewModel+ProgrammaticPrompt.swift").read_text()
+assert "session_history_restoring" in programmatic and "guard agentHistoryLoaded, !isRestoringFullHistory" in programmatic
+assert "if loadGeneration == historyLoadGeneration" in persist
+assert "guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }" in persist
+assert "func loadInitialDisplayPageIfNeeded(expectedGeneration: UInt64? = nil) async -> Bool" in persist
+assert "if loaded {\n            displayLoadCompleted = true\n        } else if messages.isEmpty" in persist
+assert "if let stamp, stamp.count == 0" in persist
+assert "guard loadGeneration == historyLoadGeneration else { return }" not in persist
+assert "guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }" in persist
+assert "guard !isRestoringFullHistory" in vm
+assert "oldValue != sessionId && !isActiveDraftPromotion" in vm
+assert "cancelPendingHistoryRestores()" in vm.split("func cancel()", 1)[1].split("// MARK: -", 1)[0]
 
 # All rendered items and layout lookups use the bounded display window.
 assert "let displaySource = boundedDisplayMessages(from: rawMessages)" in view

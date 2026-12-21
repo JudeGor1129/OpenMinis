@@ -1,8 +1,29 @@
 import Foundation
+import Darwin
 import SQLite3
 import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
+
+// Metadata-only shell scan records; intentionally file-scoped so detached
+// serial enumerator work does not depend on MainActor-isolated nested types.
+struct MinisShellFileScanStamp: Equatable, Sendable {
+    let modificationDate: Date
+    let changeDate: Date
+    let fileSize: Int?
+    let fileIdentity: String?
+}
+
+struct ShellFileScanSnapshot: Sendable {
+    let files: [String: MinisShellFileScanStamp]
+    /// False means absence from the map is not authoritative.
+    let complete: Bool
+}
+
+struct ShellFileScanDelta: Sendable {
+    let paths: [String]
+    let complete: Bool
+}
 
 // MARK: - File Tool Execution
 
@@ -59,57 +80,141 @@ extension AIChatViewModel {
     }
 
     /// The fakefs event feed is asynchronous and may drop events; native writes
-    /// can also bypass it. Keep both observations, but stream the enumeration
-    /// and only retain changed paths in the second pass.
+    /// can also bypass it. Ordinary shell commands therefore keep the streamed
+    /// full-scan fallback. Only exact, side-effect-free /bin/sh builtins can
+    /// bypass scanning; this executor sends a non-interactive script on stdin,
+    /// so login/interactive profile files are not evaluated on that path.
     func snapshotMinisFiles() async -> [String: Date] {
-        guard let base = resolveHostPath(Self.minisLinuxBaseDir) else { return [:] }
-        return await withCheckedContinuation { continuation in
-            Self.shellScanQueue.async {
-                var dates: [String: Date] = [:]
-                Self.visitMinisFiles(at: base) { path, date in
-                    if dates[path].map({ $0 < date }) ?? true { dates[path] = date }
-                }
-                continuation.resume(returning: dates)
-            }
-        }
+        let snapshot = await snapshotMinisFileScan()
+        return snapshot.files.mapValues(\.modificationDate)
     }
 
     func changedMinisFiles(since before: [String: Date]) async -> [String] {
-        guard let base = resolveHostPath(Self.minisLinuxBaseDir) else { return [] }
-        return await withCheckedContinuation { continuation in
+        let baseline = ShellFileScanSnapshot(
+            files: before.mapValues {
+                MinisShellFileScanStamp(
+                    modificationDate: $0, changeDate: .distantPast,
+                    fileSize: nil, fileIdentity: nil
+                )
+            },
+            complete: true
+        )
+        let delta = await changedMinisFiles(since: baseline)
+        return delta.complete ? delta.paths : []
+    }
+
+    func snapshotMinisFileScan() async -> ShellFileScanSnapshot {
+        guard let base = resolveHostPath(Self.minisLinuxBaseDir) else {
+            return ShellFileScanSnapshot(files: [:], complete: false)
+        }
+        var snapshot = await Self.scanMinisFiles(at: base)
+        // One bounded retry helps with transient provider/mount enumeration
+        // errors. Persistent failures are surfaced, never treated as empty.
+        if !snapshot.complete {
+            snapshot = await Self.scanMinisFiles(at: base)
+        }
+        return snapshot
+    }
+
+    /// Incremental delta pass: one bounded enumerator, one autorelease pool per
+    /// entry, and only changed paths retained. A failed pass gets one retry.
+    func changedMinisFiles(since before: ShellFileScanSnapshot) async -> ShellFileScanDelta {
+        guard before.complete, let base = resolveHostPath(Self.minisLinuxBaseDir) else {
+            return ShellFileScanDelta(paths: [], complete: false)
+        }
+        var delta = await Self.scanMinisFileChanges(at: base, baseline: before.files)
+        if !delta.complete {
+            delta = await Self.scanMinisFileChanges(at: base, baseline: before.files)
+        }
+        return delta
+    }
+
+    /// Keep this whitelist deliberately tiny. No arguments, separators,
+    /// redirections, substitutions, shell variables, scripts, or external
+    /// executables are accepted. `true`, `false`, and `:` are POSIX shell
+    /// builtins and the executor does not launch an interactive/login shell.
+    static func canSkipShellFileScan(command: String) -> Bool {
+        switch command.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case ":", "true", "false": return true
+        default: return false
+        }
+    }
+
+    // Preserve serialization and bounded memory use: only one enumerator runs
+    // at once, and each entry is released before the next one is visited.
+    private nonisolated static let shellScanQueue = DispatchQueue(label: "com.openminis.shell-files", qos: .userInitiated)
+
+    private nonisolated static func scanMinisFiles(at base: URL) async -> ShellFileScanSnapshot {
+        await withCheckedContinuation { continuation in
             Self.shellScanQueue.async {
-                var changes: Set<String> = []
-                Self.visitMinisFiles(at: base) { path, date in
-                    if before[path].map({ $0 < date }) ?? true { changes.insert(path) }
+                var files: [String: MinisShellFileScanStamp] = [:]
+                let complete = Self.visitMinisFiles(at: base) { path, stamp in
+                    if files[path].map({ $0.modificationDate < stamp.modificationDate }) ?? true {
+                        files[path] = stamp
+                    }
                 }
-                continuation.resume(returning: changes.sorted())
+                continuation.resume(returning: ShellFileScanSnapshot(files: files, complete: complete))
             }
         }
     }
 
-    // Preserve the old serialization of filesystem scans without making
-    // the main actor enumerate paths, or running ten enumerators at once.
-    private nonisolated static let shellScanQueue = DispatchQueue(label: "com.openminis.shell-files", qos: .userInitiated)
+    private nonisolated static func scanMinisFileChanges(
+        at base: URL, baseline: [String: MinisShellFileScanStamp]
+    ) async -> ShellFileScanDelta {
+        await withCheckedContinuation { continuation in
+            Self.shellScanQueue.async {
+                var changes: Set<String> = []
+                let complete = Self.visitMinisFiles(at: base) { path, stamp in
+                    guard let old = baseline[path] else {
+                        changes.insert(path)
+                        return
+                    }
+                    // The compatibility Date-only API has nil size. Production
+                    // scans include size + file identity to catch coarse-mtime
+                    // and same-size inode replacement cases.
+                    let unchanged = old.fileSize == nil
+                        ? old.modificationDate == stamp.modificationDate
+                        : old == stamp
+                    if !unchanged { changes.insert(path) }
+                }
+                continuation.resume(returning: ShellFileScanDelta(paths: changes.sorted(), complete: complete))
+            }
+        }
+    }
 
-    private nonisolated static func visitMinisFiles(at base: URL, _ visit: (String, Date) -> Void) {
+    private nonisolated static func visitMinisFiles(
+        at base: URL, _ visit: (String, MinisShellFileScanStamp) -> Void
+    ) -> Bool {
         let fm = FileManager.default
         let root = base.resolvingSymlinksInPath().standardizedFileURL
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        // Request only resource keys that are stable across iOS/macOS. The
-        // symbolic-link key can make resourceValues throw for a mounted
-        // provider directory; destinationOfSymbolicLink is used only as a
-        // fallback probe for each entry instead.
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .contentModificationDateKey]
-        guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),
-                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
+        let keys: Set<URLResourceKey> = [
+            .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey
+        ]
+        var complete = true
+        guard let entries = fm.enumerator(
+            at: root, includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in complete = false; return true }
+        ) else { return false }
+
         while autoreleasepool(invoking: { () -> Bool in
             guard let entry = entries.nextObject() else { return false }
             guard let url = entry as? URL,
-                  let values = try? url.resourceValues(forKeys: keys),
-                  values.isDirectory != true else { return true }
+                  let values = try? url.resourceValues(forKeys: keys) else {
+                complete = false
+                return true
+            }
+            if values.isDirectory == true { return true }
 
             let resolved: URL
-            if let target = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+            if values.isSymbolicLink == true {
+                guard let target = try? fm.destinationOfSymbolicLink(atPath: url.path) else {
+                    // Broken links are intentionally invisible; unreadable
+                    // existing targets make this pass incomplete.
+                    if fm.fileExists(atPath: url.path) { complete = false }
+                    return true
+                }
                 let targetURL = target.hasPrefix("/")
                     ? URL(fileURLWithPath: target)
                     : url.deletingLastPathComponent().appendingPathComponent(target)
@@ -118,16 +223,48 @@ extension AIChatViewModel {
                 resolved = url.standardizedFileURL
             }
             var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
-                  !isDirectory.boolValue else { return true }
-            // Do not fabricate a tool link to a symlink target outside this bucket.
+            guard fm.fileExists(atPath: resolved.path, isDirectory: &isDirectory) else {
+                if values.isSymbolicLink != true { complete = false }
+                return true
+            }
+            if isDirectory.boolValue {
+                // A directory symlink may be an external/user-mounted volume.
+                // Do not enumerate or expose it; mark the pass uncertain so the
+                // caller reports the conservative fallback rather than claiming
+                // that the visible bucket was fully covered.
+                if values.isSymbolicLink == true && !resolved.path.hasPrefix(prefix) {
+                    complete = false
+                }
+                return true
+            }
+            // Keep symlinks confined to this bucket; external provider mounts
+            // are not followed into results or another session's namespace.
             guard resolved.path.hasPrefix(prefix) else { return true }
+            let resolvedValues = try? resolved.resourceValues(forKeys: keys)
+            let date = resolvedValues?.contentModificationDate ?? values.contentModificationDate
+            guard let date else {
+                complete = false
+                return true
+            }
+            var fileStatus = stat()
+            guard lstat(resolved.path, &fileStatus) == 0 else {
+                complete = false
+                return true
+            }
+            let size = Int(fileStatus.st_size)
+            let changeDate = Date(
+                timeIntervalSince1970: Double(fileStatus.st_ctimespec.tv_sec)
+                    + Double(fileStatus.st_ctimespec.tv_nsec) / 1_000_000_000
+            )
             let guestPath = Self.minisLinuxBaseDir + "/" + String(resolved.path.dropFirst(prefix.count))
-            let date = (try? resolved.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                ?? values.contentModificationDate ?? .distantPast
-            visit(guestPath, date)
+            let identity = "\(fileStatus.st_dev):\(fileStatus.st_ino)"
+            visit(guestPath, MinisShellFileScanStamp(
+                modificationDate: date, changeDate: changeDate,
+                fileSize: size, fileIdentity: identity
+            ))
             return true
         }) {}
+        return complete
     }
 
     /// Resolve a minis:// URL string to a host filesystem URL.

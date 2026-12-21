@@ -741,6 +741,11 @@ extension AIChatViewModel {
     }
 
     func clearChat() {
+        cancelPendingHistoryRestores()
+        agentHistoryLoaded = true
+        historyPageOlderCursor = nil
+        historyPageStamp = nil
+        didFinishInitialDisplayPage = true
         messages.removeAll()
         agentHistory.removeAll()
         toolSnapshots.removeAll()

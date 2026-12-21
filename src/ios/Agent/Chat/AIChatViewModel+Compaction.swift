@@ -309,6 +309,13 @@ extension AIChatViewModel {
 
     /// Compact then send the pending message.
     func compactAndSend() {
+        guard agentHistoryLoaded else {
+            restoreHistoryThen { [weak self] in
+                guard let self else { return }
+                self.compactAndSend()
+            }
+            return
+        }
         showCompactBeforeSendPrompt = false
         let text = pendingSendText ?? ""
         let atts = pendingSendAttachments
@@ -532,6 +539,13 @@ extension AIChatViewModel {
     func compactAll() {
         guard !isProcessing else {
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
+            return
+        }
+        guard agentHistoryLoaded else {
+            restoreHistoryThen { [weak self] in
+                guard let self else { return }
+                self.compactAll()
+            }
             return
         }
         let activeMessages = messages.filter {
@@ -763,6 +777,10 @@ extension AIChatViewModel {
             appendSystemInfo("Cannot revert compact while compaction is in progress.", icon: "arrow.uturn.backward")
             return
         }
+        guard await ensureAgentHistoryLoaded() else {
+            errorMessage = "无法恢复完整会话历史，暂不能撤销压缩。"
+            return
+        }
         guard let marker = cachedLatestMarker else {
             logger.info("[Compact] revert: no marker to revert")
             appendSystemInfo("Nothing to revert — no compact marker on this session.", icon: "arrow.uturn.backward")
@@ -817,6 +835,13 @@ extension AIChatViewModel {
     ///   effectiveAgentHistory() on its next API call — so no special resume
     ///   handoff is needed.
     func retryFailedCompact() {
+        guard agentHistoryLoaded else {
+            restoreHistoryThen { [weak self] in
+                guard let self else { return }
+                self.retryFailedCompact()
+            }
+            return
+        }
         guard let failed = failedCompact, failed.session == sessionId,
               !isProcessing, !isCompacting, !Task.isCancelled else { return }
         failedCompact = nil
@@ -839,6 +864,10 @@ extension AIChatViewModel {
             return
         }
         guard let sessionId else { return }
+        guard await ensureAgentHistoryLoaded() else {
+            appendSystemInfo("Cannot compact before full session history is restored.", icon: "arrow.down.right.and.arrow.up.left")
+            return
+        }
         failedCompact = nil
         // [T-ios-compact-model-fallback] Per-RUN state: a model that was out of
         // quota an hour ago may be fine now, so the burn list must not persist

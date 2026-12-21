@@ -85,6 +85,13 @@ extension AIChatViewModel {
             logger.warning("\(tag) REJECTED — read-only remote session")
             return .rejected(reason: "read_only_remote_session")
         }
+        // This API is synchronous: accepting now would make send() report
+        // rejection while a deferred restore later starts the prompt anyway.
+        // Require the caller to retry after first-load restoration completes.
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            logger.warning("\(tag) REJECTED — full history is still restoring")
+            return .rejected(reason: "session_history_restoring")
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // send() prunes non-ready attachments before its own guard, so a
         // pure-attachment prompt whose files never loaded would pass a naive

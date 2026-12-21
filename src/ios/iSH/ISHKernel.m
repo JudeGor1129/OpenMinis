@@ -559,11 +559,34 @@ static void jit_crash_handler(int sig, siginfo_t *info, void *ctx) {
 // [shell-observation-begin]
 static pthread_mutex_t shellObservationLock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t shellParticipants;
+static uint64_t shellWindowPeakParticipants;
+static uint64_t shellCompletedWindows;
+static uint64_t shellOverlappingWindows;
+static uint64_t shellLastWindowPeakParticipants;
+static uint32_t shellObservationOverflowFlags;
 static MinisShellObservation shellWindow;
+
+static void minis_shell_saturating_increment(uint64_t *value, uint32_t flag) {
+    if (*value == UINT64_MAX) {
+        shellObservationOverflowFlags |= flag;
+        return;
+    }
+    (*value)++;
+}
 
 void MinisShellObservationBegin(void) {
     pthread_mutex_lock(&shellObservationLock);
-    if (shellParticipants++ == 0) shellWindow = (MinisShellObservation){0};
+    if (shellParticipants == 0) {
+        shellWindow = (MinisShellObservation){0};
+        shellWindowPeakParticipants = 0;
+    }
+    if (shellParticipants == UINT64_MAX) {
+        shellObservationOverflowFlags |= 1u << 0;
+    } else {
+        shellParticipants++;
+    }
+    if (shellParticipants > shellWindowPeakParticipants)
+        shellWindowPeakParticipants = shellParticipants;
     pthread_mutex_unlock(&shellObservationLock);
 }
 
@@ -571,10 +594,18 @@ static void minis_note_shell_sample(uint64_t footprint, bool critical) {
     if (pthread_mutex_trylock(&shellObservationLock) != 0) return;
     if (shellParticipants) {
         if (footprint) {
-            shellWindow.samples++;
+            if (shellWindow.samples == UINT64_MAX)
+                shellObservationOverflowFlags |= 1u << 1;
+            else
+                shellWindow.samples++;
             if (footprint > shellWindow.sampledPeakBytes) shellWindow.sampledPeakBytes = footprint;
         }
-        if (critical) shellWindow.criticalTicks++;
+        if (critical) {
+            if (shellWindow.criticalTicks == UINT64_MAX)
+                shellObservationOverflowFlags |= 1u << 2;
+            else
+                shellWindow.criticalTicks++;
+        }
     }
     pthread_mutex_unlock(&shellObservationLock);
 }
@@ -582,13 +613,30 @@ static void minis_note_shell_sample(uint64_t footprint, bool critical) {
 MinisShellObservation MinisShellObservationEnd(void) {
     MinisShellObservation result = {0};
     pthread_mutex_lock(&shellObservationLock);
-    if (shellParticipants && --shellParticipants == 0) result = shellWindow;
+    if (shellParticipants && --shellParticipants == 0) {
+        result = shellWindow;
+        shellLastWindowPeakParticipants = shellWindowPeakParticipants;
+        minis_shell_saturating_increment(&shellCompletedWindows, 1u << 3);
+        if (shellWindowPeakParticipants > 1)
+            minis_shell_saturating_increment(&shellOverlappingWindows, 1u << 3);
+    }
     pthread_mutex_unlock(&shellObservationLock);
     // Read launch state, not a guest instruction counter. Don't initialize JIT.
     struct minis_jit_status status = {0};
     minis_jit_get_status(&status);
     result.jitState = status.state;
     return result;
+}
+
+void MinisShellObservationCopyDiagnostics(MinisShellObservationDiagnostics *diagnostics) {
+    if (diagnostics == NULL) return;
+    pthread_mutex_lock(&shellObservationLock);
+    diagnostics->activeParticipants = shellParticipants;
+    diagnostics->completedWindows = shellCompletedWindows;
+    diagnostics->overlappingWindows = shellOverlappingWindows;
+    diagnostics->lastWindowPeakParticipants = shellLastWindowPeakParticipants;
+    diagnostics->overflowFlags = shellObservationOverflowFlags;
+    pthread_mutex_unlock(&shellObservationLock);
 }
 // [shell-observation-end]
 

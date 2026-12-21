@@ -717,6 +717,7 @@ actor ChatStore {
         """)
 
         exec("CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, sort_order)")
+        exec("CREATE INDEX IF NOT EXISTS idx_transcript_cursor ON messages(session_id, sort_order, created_at, id)")
         // [T-ios-listsessions-part-flags] Supports listSessions' per-role
         // preview subqueries: SEARCH … (session_id=? AND role=?) ORDER BY
         // sort_order DESC LIMIT 1. Measured ~30ms vs ~58ms on the plain
@@ -3678,7 +3679,161 @@ actor ChatStore {
         return (count, maxSo)
     }
 
+    // MARK: - Transcript reads (shared decoding; browse never mutates model history)
+    private func decodeTranscriptRow(_ stmt: OpaquePointer?, decoder: JSONDecoder, strict: Bool) -> RawMessage? {
+        let id = String(cString: sqlite3_column_text(stmt, 0))
+        let sessId = String(cString: sqlite3_column_text(stmt, 1))
+        let roleStr = String(cString: sqlite3_column_text(stmt, 2))
+        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+        guard let role = MessageRole(rawValue: roleStr),
+              let bytes = sqlite3_column_blob(stmt, 3) else { return nil }
+        let payload = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 3)))
+        let decoded = try? decoder.decode([ContentPart].self, from: payload)
+        if strict && decoded == nil { return nil }
+        let parts = decoded ?? []
+        var tokenUsage: StoredTokenUsage?
+        if let bytes = sqlite3_column_blob(stmt, 5) {
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 5)))
+            tokenUsage = try? decoder.decode(StoredTokenUsage.self, from: data)
+        }
+        let reasoningContent = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
+
+        let streamInterruptCount = Int(sqlite3_column_int64(stmt, 7))
+        let sortOrder = Int(sqlite3_column_int64(stmt, 8))
+        let errorInfo = sqlite3_column_text(stmt, 9).map { String(cString: $0) }  // [T-error-persist-ios]
+        var msg = RawMessage(
+            id: id, sessionId: sessId, role: role, parts: parts,
+            createdAt: createdAt, tokenUsage: tokenUsage,
+            reasoningContent: reasoningContent,
+            streamInterruptCount: streamInterruptCount
+        )
+        msg.sortOrder = sortOrder
+        msg.errorInfo = errorInfo
+        // [T-token-attribution-snapshot] Hydrated because backup export
+        // serializes RawMessage straight through — dropping these here
+        // would silently strip attribution from every exported package.
+        msg.modelId = sqlite3_column_text(stmt, 10).map { String(cString: $0) }
+        msg.modelDisplayName = sqlite3_column_text(stmt, 11).map { String(cString: $0) }
+        // [T-responses-echo-persist] Rehydrate the native reasoning
+        // head so a reopened session can replay REAL server-minted ids
+        // instead of falling back to the id-less placeholder.
+        msg.reasoningEchoJSON = sqlite3_column_text(stmt, 14).map { String(cString: $0) }
+        msg.providerType = sqlite3_column_text(stmt, 12).map { String(cString: $0) }
+        msg.providerInstanceId = sqlite3_column_text(stmt, 13).map { String(cString: $0) }
+        return msg
+    }
+
+    struct TranscriptStamp: Equatable {
+        var count = 0
+        var lastOrder = 0
+        var orderHash = 0
+        var revision = 0
+    }
+
+    /// Check for reordering / deletes without materialising any parts or media.
+    /// `orderHash` must agree with AIChatViewModel.computeOrderHash.
+    func transcriptStamp(sessionId: String) -> TranscriptStamp? {
+        let sql = """
+            SELECT id, sort_order, created_at, updated_at FROM messages
+            WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC
+            """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, transient) == SQLITE_OK else { return nil }
+        var sequence = Hasher(), revision = Hasher(), result = TranscriptStamp()
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            let id = String(cString: sqlite3_column_text(stmt, 0))
+            result.lastOrder = Int(sqlite3_column_int64(stmt, 1))
+            result.count += 1
+            sequence.combine(id)
+            sequence.combine(result.lastOrder)
+            revision.combine(sqlite3_column_double(stmt, 2).bitPattern)
+            revision.combine(sqlite3_column_double(stmt, 3).bitPattern)
+            rc = sqlite3_step(stmt)
+        }
+        guard rc == SQLITE_DONE else { return nil }
+        result.orderHash = sequence.finalize()
+        result.revision = revision.finalize()
+        return result
+    }
+
+    struct TranscriptPage {
+        let rows: [RawMessage]
+        let olderThanID: String?
+        let stamp: TranscriptStamp
+    }
+
+    /// Backwards keyset, exact SQLite tuple from the anchor (never convert the
+    /// REAL timestamp through Date). No OFFSET or persistent decoded-page cache.
+    /// A page always starts on a non-tool user turn or at the start of history.
+    /// If a single turn is enormous, fall back rather than orphan tool results.
+    func transcriptPage(sessionId: String, before: String?, tailLimit: Int,
+                        expected: TranscriptStamp? = nil) -> TranscriptPage? {
+        guard let stamp = transcriptStamp(sessionId: sessionId),
+              expected == nil || stamp == expected else { return nil }
+        let predicate = before == nil ? "" : """
+             AND (sort_order, created_at, id) < (
+                SELECT sort_order, created_at, id FROM messages WHERE session_id = ?1 AND id = ?2
+             )
+            """
+        let sql = """
+            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content,
+                   stream_interrupt_count, sort_order, error_info, model_id, model_display_name,
+                   provider_type, provider_instance_id, reasoning_echo
+            FROM messages WHERE session_id = ?1 \(predicate)
+            ORDER BY sort_order DESC, created_at DESC, id DESC LIMIT 193
+            """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, transient) == SQLITE_OK else { return nil }
+        if let before {
+            guard sqlite3_bind_text(stmt, 2, (before as NSString).utf8String, -1, transient) == SQLITE_OK else { return nil }
+        }
+        let decoder = JSONDecoder()
+        let target = min(max(tailLimit, 1), 128)
+        var rows: [RawMessage] = []
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            guard rows.count < 192, let row = decodeTranscriptRow(stmt, decoder: decoder, strict: true) else { return nil }
+            rows.append(row)
+            rc = sqlite3_step(stmt)
+            if rows.count >= target && row.role == .user && !row.isToolResultOnly { break }
+        }
+        guard rc == SQLITE_DONE || rc == SQLITE_ROW, let oldest = rows.last else { return nil }
+        return TranscriptPage(rows: Array(rows.reversed()), olderThanID: rc == SQLITE_ROW ? oldest.id : nil, stamp: stamp)
+    }
+
+    /// Single-pass metadata for the usage sheet; a browse never hydrates old images.
+    func transcriptUsage(sessionId: String) -> (input: Int, output: Int, read: Int, write: Int, turns: Int)? {
+        let sql = "SELECT token_usage FROM messages WHERE session_id = ? AND role = 'assistant'"
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, transient) == SQLITE_OK else { return nil }
+        var input = 0, output = 0, read = 0, write = 0, turns = 0
+        let decoder = JSONDecoder()
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            turns += 1
+            if let bytes = sqlite3_column_blob(stmt, 0),
+               let u = try? decoder.decode(StoredTokenUsage.self, from: Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))) {
+                input += u.inputTokens; output += u.outputTokens
+                read += u.cacheReadTokens; write += u.cacheCreationTokens
+            }
+            rc = sqlite3_step(stmt)
+        }
+        guard rc == SQLITE_DONE else { return nil }
+        return (input, output, read, write, turns)
+    }
+
     func loadMessages(sessionId: String, tailLimit: Int? = nil) -> [RawMessage] {
+        let decoder = JSONDecoder()
         let totalStart = CFAbsoluteTimeGetCurrent()
         // Limit in SQL BEFORE decoding JSON; the full-context path stays unchanged.
         let source: String
@@ -3700,55 +3855,9 @@ actor ChatStore {
             sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
 
             while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = String(cString: sqlite3_column_text(stmt, 0))
-                let sessId = String(cString: sqlite3_column_text(stmt, 1))
-                let roleStr = String(cString: sqlite3_column_text(stmt, 2))
-                let partsStr = String(cString: sqlite3_column_text(stmt, 3))
-                let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
-                let usageStr = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
-
-                guard let role = MessageRole(rawValue: roleStr) else { continue }
-
                 let decodeStart = CFAbsoluteTimeGetCurrent()
-                let parts: [ContentPart]
-                if let data = partsStr.data(using: .utf8) {
-                    parts = (try? JSONDecoder().decode([ContentPart].self, from: data)) ?? []
-                } else {
-                    parts = []
-                }
-
-                let tokenUsage: StoredTokenUsage?
-                if let usageData = usageStr?.data(using: .utf8) {
-                    tokenUsage = try? JSONDecoder().decode(StoredTokenUsage.self, from: usageData)
-                } else {
-                    tokenUsage = nil
-                }
+                guard let msg = decodeTranscriptRow(stmt, decoder: decoder, strict: false) else { continue }
                 jsonDecodeTime += CFAbsoluteTimeGetCurrent() - decodeStart
-
-                let reasoningContent = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
-
-                let streamInterruptCount = Int(sqlite3_column_int64(stmt, 7))
-                let sortOrder = Int(sqlite3_column_int64(stmt, 8))
-                let errorInfo = sqlite3_column_text(stmt, 9).map { String(cString: $0) }  // [T-error-persist-ios]
-                var msg = RawMessage(
-                    id: id, sessionId: sessId, role: role, parts: parts,
-                    createdAt: createdAt, tokenUsage: tokenUsage,
-                    reasoningContent: reasoningContent,
-                    streamInterruptCount: streamInterruptCount
-                )
-                msg.sortOrder = sortOrder
-                msg.errorInfo = errorInfo
-                // [T-token-attribution-snapshot] Hydrated because backup export
-                // serializes RawMessage straight through — dropping these here
-                // would silently strip attribution from every exported package.
-                msg.modelId = sqlite3_column_text(stmt, 10).map { String(cString: $0) }
-                msg.modelDisplayName = sqlite3_column_text(stmt, 11).map { String(cString: $0) }
-                // [T-responses-echo-persist] Rehydrate the native reasoning
-                // head so a reopened session can replay REAL server-minted ids
-                // instead of falling back to the id-less placeholder.
-                msg.reasoningEchoJSON = sqlite3_column_text(stmt, 14).map { String(cString: $0) }
-                msg.providerType = sqlite3_column_text(stmt, 12).map { String(cString: $0) }
-                msg.providerInstanceId = sqlite3_column_text(stmt, 13).map { String(cString: $0) }
                 messages.append(msg)
             }
         } else {
@@ -3758,8 +3867,8 @@ actor ChatStore {
             sqlite3_finalize(stmt)
             stmt = nil
             let fallbackSql = """
-                SELECT id, session_id, role, parts_json, created_at, token_usage
-                FROM messages WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC
+                SELECT id, session_id, role, parts_json, created_at, token_usage, sort_order
+                FROM \(source) ORDER BY sort_order ASC, created_at ASC, id ASC
             """
             if sqlite3_prepare_v2(db, fallbackSql, -1, &stmt, nil) == SQLITE_OK {
                 logger.info("[ChatStore.loadMessages] Fallback query succeeded for session \(sessionId)")
@@ -3793,7 +3902,7 @@ actor ChatStore {
                         id: id, sessionId: sessId, role: role, parts: parts,
                         createdAt: createdAt, tokenUsage: tokenUsage,
                         reasoningContent: nil,
-                        streamInterruptCount: 0
+                        streamInterruptCount: 0, sortOrder: Int(sqlite3_column_int64(stmt, 6))
                     ))
                 }
             } else {
@@ -3815,18 +3924,8 @@ actor ChatStore {
         // Tail previews must not run the full-history anomaly scan.
         if tailLimit != nil { return messages }
 
-        // DIAG: Detect sortOrder anomalies (duplicates, gaps). Small cost — O(n) scan.
-        // loadMessages doesn't populate sortOrder on RawMessage, so re-query it.
-        var sortOrders: [Int] = []
-        let soSql = "SELECT sort_order FROM messages WHERE session_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC"
-        var soStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, soSql, -1, &soStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(soStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            while sqlite3_step(soStmt) == SQLITE_ROW {
-                sortOrders.append(Int(sqlite3_column_int64(soStmt, 0)))
-            }
-        }
-        sqlite3_finalize(soStmt)
+        // Sort-order diagnostics reuse already decoded rows.
+        let sortOrders = messages.map(\.sortOrder)
         if !sortOrders.isEmpty {
             let uniq = Set(sortOrders)
             let dupCount = sortOrders.count - uniq.count

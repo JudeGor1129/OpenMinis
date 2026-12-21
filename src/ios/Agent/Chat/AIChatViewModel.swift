@@ -1096,6 +1096,55 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// A tail preview is display-only; never use it as request context.
     @Published var isRestoringFullHistory = false
     var isShowingHistoryPreview = false
+    var historyPageOlderCursor: String?
+    var historyPageStamp: ChatStore.TranscriptStamp?
+    var didFinishInitialDisplayPage = false
+    var isLoadingOlderHistoryPage = false
+    /// True only when agentHistory is complete enough for model/tool actions.
+    /// A display-only tail never flips this flag.
+    var agentHistoryLoaded = true
+    var historyLoadGeneration: UInt64 = 0
+    private var historyRestoreGeneration: UInt64 = 0
+    private var pendingHistoryRestoreTask: Task<Void, Never>?
+    private var pendingHistoryActions: [@MainActor () -> Void] = []
+
+    /// Coalesce model-facing actions that arrive while the display-only tail is
+    /// loaded. Every caller is resumed after the same full-history restore.
+    func restoreHistoryThen(_ action: @escaping @MainActor () -> Void) {
+        guard !agentHistoryLoaded else { action(); return }
+        pendingHistoryActions.append(action)
+        guard pendingHistoryRestoreTask == nil else { return }
+        historyRestoreGeneration &+= 1
+        let requestGeneration = historyRestoreGeneration
+        pendingHistoryRestoreTask = Task { [weak self] in
+            guard let self else { return }
+            let restored = await self.ensureAgentHistoryLoaded()
+            guard requestGeneration == self.historyRestoreGeneration else { return }
+            let actions = self.pendingHistoryActions
+            self.pendingHistoryActions.removeAll(keepingCapacity: true)
+            self.pendingHistoryRestoreTask = nil
+            guard restored else {
+                self.errorMessage = "完整会话历史恢复失败，请重新进入会话后重试。"
+                return
+            }
+            for action in actions { action() }
+        }
+    }
+
+    /// Invalidate any in-flight history read and discard actions tied to its
+    /// snapshot. Used by Stop and clearChat so a stale loader cannot resurrect
+    /// a transcript or launch a deferred action after cancellation.
+    func cancelPendingHistoryRestores() {
+        historyRestoreGeneration &+= 1
+        historyLoadGeneration &+= 1
+        pendingHistoryRestoreTask?.cancel()
+        pendingHistoryRestoreTask = nil
+        pendingHistoryActions.removeAll(keepingCapacity: true)
+        if !agentHistoryLoaded {
+            isLoadingSession = false
+            isRestoringFullHistory = false
+        }
+    }
     /// False until the FIRST loadSession() for this vm completes. Lets the view
     /// distinguish "entering the session, nothing rendered yet" (show the soft
     /// centered loading card) from every later reload — iCloud sync, compaction,
@@ -2621,6 +2670,19 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Session ID for persistence integration. Set by the view on appear.
     var sessionId: String? {
         didSet {
+            // send() promotes a new draft after inserting its pending user
+            // bubble. Do not mark that brand-new, still-running turn as a
+            // display-only session; its DB history is intentionally empty.
+            let isActiveDraftPromotion = oldValue == nil && sessionId != nil && isProcessing
+            if oldValue != sessionId && !isActiveDraftPromotion {
+                historyLoadGeneration &+= 1
+                cancelPendingHistoryRestores()
+                historyPageOlderCursor = nil
+                historyPageStamp = nil
+                didFinishInitialDisplayPage = false
+                hasCompletedInitialLoad = false
+                agentHistoryLoaded = sessionId == nil
+            }
             // A helper shares its parent's pool; never restamp it with the
             // child's id (that would move tab persistence to the child).
             if helperConfig == nil { browserTabPool.sessionId = sessionId }
@@ -2918,7 +2980,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Credential validity is checked at send time, not here — avoids blocking the
     /// send button due to Keychain/OAuth state that SwiftUI can't observe.
     var isReady: Bool {
-        !isRestoringFullHistory && ProviderConfigStore.shared.instances.contains { $0.isEnabled }
+        !isRestoringFullHistory
+            && ProviderConfigStore.shared.instances.contains { $0.isEnabled }
     }
 
     // MARK: - Send Message
@@ -2930,6 +2993,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     ///   the text here keeps a background turn from reading, overwriting, or
     ///   emptying whatever the user is typing at that moment.
     func send(overrideText: String? = nil) {
+        // A display-only page is never a valid context baseline. Preserve the
+        // composer and attachments while the full persisted history is restored,
+        // then resume the same send through the normal validation path.
+        guard agentHistoryLoaded else {
+            let requestedText = overrideText
+            restoreHistoryThen { [weak self] in
+                guard let self else { return }
+                self.send(overrideText: requestedText)
+            }
+            return
+        }
         guard !isRestoringFullHistory else {
             errorMessage = "正在恢复完整历史，请稍后发送；输入内容已保留。"
             return
@@ -3191,6 +3265,16 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
             // Lazily create session before persisting anything
             await self.ensureSession()
+
+            // A display-only session load deliberately leaves agentHistory empty.
+            // Restore it before writing the new user turn or starting the loop;
+            // otherwise a tail-only VM could silently send an incomplete context.
+            let historyReady = await self.ensureAgentHistoryLoaded()
+            guard historyReady, !Task.isCancelled, self.sessionId != nil else {
+                self.isProcessing = false
+                self.endBackgroundProcessing()
+                return
+            }
 
             // Defensive: ensure tracker reflects the real session ID after draft→real migration.
             if let sid = self.sessionId, self.isProcessing {
@@ -3544,7 +3628,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Retry the next agent loop iteration (continue from where the error occurred,
     /// keeping all previously completed tool blocks and conversation history).
     func retry() {
-        guard !isRestoringFullHistory else { return }
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
+            return
+        }
         guard !isProcessing else { return }
         guard let lastMsg = messages.last, lastMsg.role == .assistant else { return }
 
@@ -3750,7 +3837,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Resume an interrupted agent loop. Injects a "Continue" user message
     /// into agentHistory so the model knows to pick up where it left off.
     func resume() {
-        guard !isRestoringFullHistory else { return }
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
+            return
+        }
         guard !isProcessing, canResume else { return }
         // [T-ios-orphan-user-tail GH#262/#263] A tail of "user turn with no
         // reply at all" has no assistant row to resume INTO — the reply never
@@ -4047,7 +4137,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     func retryFromMessage(_ messageId: UUID, replacementAttachments: [InputAttachment]? = nil) {
-        guard !isRestoringFullHistory else { return }
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
+            return
+        }
         guard !isProcessing else { return }
         // [T-ios-retry-keyboard] Re-running from an existing user message is a
         // retry, not a new send.
@@ -4183,6 +4276,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// (`keepUpTo - 1`), so the surviving history ends on the PREVIOUS
     /// assistant turn — still a valid, self-consistent context.
     func deleteFromMessage(_ messageId: UUID) {
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
+            return
+        }
         guard !isProcessing else { return }
         // Same truncation guard as retry: a deferred iCloud-sync reload landing
         // mid-truncation would rebuild `messages` from a stale DB snapshot and
@@ -4439,7 +4536,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// truncating at the preceding user message — delegate to
     /// retryFromMessage(precedingUser) and skip the sub-message rewrite.
     func retryFromToolBlock(blockId: UUID) {
-        guard !isRestoringFullHistory else { return }
+        guard agentHistoryLoaded, !isRestoringFullHistory else {
+            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
+            return
+        }
         guard !isProcessing else { return }
 
         // Locate the assistant UI message + the target block's index within it.
@@ -4883,6 +4983,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     func cancel() {
+        cancelPendingHistoryRestores()
         cancelPendingUserAsk()
         let lastBlocks = (messages.last?.role == .assistant) ? messages.last!.blocks.count : -1
         let lastRole = messages.last.map { $0.role == .assistant ? "assistant" : "user" } ?? "nil"
@@ -5927,6 +6028,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     }
 
     private func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+        let historyReady = await ensureAgentHistoryLoaded()
+        guard historyReady else {
+            if Task.isCancelled { throw CancellationError() }
+            throw NSError(domain: "com.openminis.session-history", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "完整会话历史尚未恢复，已阻止发送不完整上下文。"])
+        }
         do {
             try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
         } catch {
@@ -7626,10 +7733,24 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             PerfProbe.recordPipeline(.streamToDispatch, since: streamFinished, until: batchStarted)
             let toolsSnapshot = tools
             var outcomesByIndex: [Int: ToolExecOutcome] = [:]
+            // Stable index order within each class; light tasks are submitted first.
+            // This prevents queued heavy work from occupying the local cap before
+            // lightweight calls later in the same tool batch have been scheduled.
+            let orderedToolEntries = toolEntries.enumerated().map { indexed in
+                (index: indexed.offset,
+                 entry: indexed.element,
+                 isHeavy: HeavyToolAdmission.isHeavy(toolName: indexed.element.name, arguments: indexed.element.args))
+            }.sorted { lhs, rhs in
+                if lhs.isHeavy != rhs.isHeavy { return !lhs.isHeavy }
+                return lhs.index < rhs.index
+            }
             await withTaskGroup(of: (Int, ToolExecOutcome).self) { group in
                 var added = 0
                 var harvested = 0
-                for (idx, tu) in toolEntries.enumerated() {
+                for pending in orderedToolEntries {
+                    let idx = pending.index
+                    let tu = pending.entry
+                    let isHeavy = pending.isHeavy
                     // Rate-limit: hold here until we're below the in-flight cap.
                     while added - harvested >= Self.maxConcurrentTools {
                         if let pair = await group.next() {
@@ -7650,8 +7771,46 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                                 snapshotEntry: nil, snapshotItem: nil, cancelled: true
                             ))
                         }
+                        if isHeavy {
+                            do {
+                                let permit = try await HeavyToolAdmission.shared.acquire()
+                                defer { permit.release() }
+                                let outcome = await self.executeSingleToolUse(
+                                    tu: tu, msgIdx: msgIdx, tools: toolsSnapshot,
+                                    batchBudget: imageBudgetActor, queuedAt: batchStarted
+                                )
+                                return (idx, outcome)
+                            } catch {
+                                let wasCancelled = error is CancellationError
+                                let admissionMessage = wasCancelled
+                                    ? "<system-reminder>The user cancelled this operation while it was waiting for heavy-work capacity.</system-reminder>"
+                                    : "<system-reminder>Heavy-work admission timed out before this tool could start. Retry after resources are available.</system-reminder>"
+                                let admissionBlockIndex = tu.blockIdx
+                                await MainActor.run {
+                                    if self.messages.indices.contains(msgIdx),
+                                       self.messages[msgIdx].blocks.indices.contains(admissionBlockIndex) {
+                                        self.messages[msgIdx].blocks[admissionBlockIndex].content = admissionMessage
+                                        self.messages[msgIdx].blocks[admissionBlockIndex].toolStatus = wasCancelled
+                                            ? .cancelled : .failed(message: admissionMessage)
+                                    }
+                                }
+                                let snapshot = ToolSnapshot(type: .text, text: admissionMessage, mediaRef: nil, duration: nil)
+                                let item = ToolSnapshotItem(
+                                    id: tu.id, toolName: tu.name, snapshot: snapshot,
+                                    mediaResolver: await ChatStore.shared.mediaFileURLResolver()
+                                )
+                                let outcome = ToolExecOutcome(
+                                    toolId: tu.id, toolName: tu.name,
+                                    resultPart: .toolResult(id: tu.id, name: tu.name, content: admissionMessage, isError: true),
+                                    snapshotEntry: (toolName: tu.name, snapshot: snapshot),
+                                    snapshotItem: item, cancelled: wasCancelled
+                                )
+                                return (idx, outcome)
+                            }
+                        }
                         let outcome = await self.executeSingleToolUse(
-                            tu: tu, msgIdx: msgIdx, tools: toolsSnapshot, batchBudget: imageBudgetActor, queuedAt: batchStarted
+                            tu: tu, msgIdx: msgIdx, tools: toolsSnapshot,
+                            batchBudget: imageBudgetActor, queuedAt: batchStarted
                         )
                         return (idx, outcome)
                     }

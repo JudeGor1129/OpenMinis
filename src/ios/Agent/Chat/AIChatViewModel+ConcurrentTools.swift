@@ -583,9 +583,24 @@ extension AIChatViewModel {
                                    criticalTicks: sample.criticalTicks, jitState: sample.jitState,
                                    clipped: shellClipped)
             }
-            let preScanStarted = PerfProbe.pipelineTick()
-            let preSnapshot = await snapshotMinisFiles()
-            PerfProbe.recordShell(.beforeScan, since: preScanStarted)
+            let canSkipFileScan = Self.canSkipShellFileScan(command: command)
+            let scanSessionId = fsSessionId
+            let scanEventGeneration: UInt64?
+            if let scanSessionId {
+                scanEventGeneration = await SessionFileChangeTracker.shared.shellFileEventGeneration(for: scanSessionId)
+            } else {
+                scanEventGeneration = nil
+            }
+            let preSnapshot: ShellFileScanSnapshot?
+            if canSkipFileScan {
+                // Exact builtin only; no shell syntax can run a script, expand
+                // a command substitution, redirect output, or invoke a profile.
+                preSnapshot = nil
+            } else {
+                let preScanStarted = PerfProbe.pipelineTick()
+                preSnapshot = await snapshotMinisFileScan()
+                PerfProbe.recordShell(.beforeScan, since: preScanStarted)
+            }
             if commandCancelledByUser || Task.isCancelled { throw CancellationError() }
             let result: CommandResult
             do {
@@ -696,26 +711,60 @@ extension AIChatViewModel {
             }
             toolSuccess = result.exitCode == 0
 
-            // Compare while enumerating: no second dictionary of unchanged paths.
-            let postScanStarted = PerfProbe.pipelineTick()
-            let newOrModified = await changedMinisFiles(since: preSnapshot)
-            PerfProbe.recordShell(.afterScan, since: postScanStarted)
-            shellClipped = result.captureTruncated
-            if !newOrModified.isEmpty {
-                for path in newOrModified {
-                    var isDir: ObjCBool = false
-                    if let hostURL = resolveHostPath(path) {
-                        FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
+            // Full scans remain authoritative for every script, external command,
+            // unknown shell form and mount-sensitive case. A positive fakefs event
+            // merely asks for a bounded extra post-scan; lack of an event never
+            // skips the fallback because delivery is asynchronous and lossy.
+            if let before = preSnapshot {
+                let postScanStarted = PerfProbe.pipelineTick()
+                var delta = await changedMinisFiles(since: before)
+                var eventRetries: UInt64 = 0
+                if let scanSessionId, let scanEventGeneration {
+                    var observedGeneration = scanEventGeneration
+                    for _ in 0..<2 {
+                        let currentGeneration = await SessionFileChangeTracker.shared
+                            .shellFileEventGeneration(for: scanSessionId)
+                        guard currentGeneration != observedGeneration else { break }
+                        let retry = await changedMinisFiles(since: before)
+                        if retry.complete || !delta.complete { delta = retry }
+                        eventRetries &+= 1
+                        observedGeneration = currentGeneration
                     }
-                    ensureParentDirsInMetaDB(for: path)
-                    ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
                 }
-                toolOutput += "\n\n[minis] New/modified files:"
-                for path in newOrModified {
-                    if let url = linuxPathToMinisURL(path) {
-                        toolOutput += "\n  \(url)"
+                PerfProbe.recordShell(.afterScan, since: postScanStarted)
+                let scanIncomplete = !before.complete || !delta.complete
+                await SessionFileChangeTracker.shared.recordShellScanResult(
+                    fullScan: true, eventRetries: eventRetries, incomplete: scanIncomplete
+                )
+                let newOrModified = scanIncomplete ? [] : delta.paths
+                shellClipped = result.captureTruncated
+                if !newOrModified.isEmpty {
+                    for path in newOrModified {
+                        var isDir: ObjCBool = false
+                        if let hostURL = resolveHostPath(path) {
+                            FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
+                        }
+                        ensureParentDirsInMetaDB(for: path)
+                        ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
+                    }
+                    toolOutput += "\n\n[minis] New/modified files:"
+                    for path in newOrModified {
+                        if let url = linuxPathToMinisURL(path) {
+                            toolOutput += "\n  \(url)"
+                        }
                     }
                 }
+                if scanIncomplete {
+                    toolOutput += "\n\n[minis] File scan was incomplete; changes could not be verified."
+                }
+            } else {
+                // Exact pure builtins are the only no-scan fast path. Their
+                // command body itself cannot write files; scripts and all other
+                // commands continue through baseline + post-scan comparison.
+                await SessionFileChangeTracker.shared.recordShellScanResult(
+                    fullScan: false, eventRetries: 0, incomplete: false
+                )
+                shellClipped = result.captureTruncated
             }
 
             if result.captureTruncated {

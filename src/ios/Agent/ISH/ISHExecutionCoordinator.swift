@@ -10,13 +10,20 @@ struct ISHCommandResult: @unchecked Sendable { // Transcripts own immutable prea
     let exitCode: Int
     let captureTruncated: Bool
     let transcripts: [ISHShellTranscript]
+    let timedOut: Bool
+    let cancelled: Bool
+    let launchFailed: Bool
 
     init(output: String, exitCode: Int, captureTruncated: Bool = false,
-         transcripts: [ISHShellTranscript] = []) {
+         transcripts: [ISHShellTranscript] = [], timedOut: Bool = false,
+         cancelled: Bool = false, launchFailed: Bool = false) {
         self.output = output
         self.exitCode = exitCode
         self.captureTruncated = captureTruncated
         self.transcripts = transcripts
+        self.timedOut = timedOut
+        self.cancelled = cancelled
+        self.launchFailed = launchFailed
     }
 }
 
@@ -141,6 +148,7 @@ actor ISHExecutionCoordinator {
         var pid: Int32 = 0
         let startTime: Date
         var preempted: Bool = false
+        var cancelRequested: Bool = false
         var waiterContinuation: CheckedContinuation<Void, Error>?
     }
     private var perSessionInflight: [String: [InflightExec]] = [:]
@@ -203,17 +211,31 @@ actor ISHExecutionCoordinator {
             }
         }
 
-        try Task.checkCancellation()
-        return try await runCommand(
-            sessionId: sessionId,
-            myId: myId,
-            fsContext: fsContext,
-            command: command,
-            timeout: timeout,
-            boundedOutput: boundedOutput,
-            lineCallback: lineCallback,
-            pidCallback: pidCallback
-        )
+        do {
+            try Task.checkCancellation()
+            let result = try await runCommand(
+                sessionId: sessionId,
+                myId: myId,
+                fsContext: fsContext,
+                command: command,
+                timeout: timeout,
+                boundedOutput: boundedOutput,
+                lineCallback: lineCallback,
+                pidCallback: pidCallback
+            )
+            let cancelRequested = perSessionInflight[sessionId]?.first(where: { $0.id == myId })?.cancelRequested ?? false
+            PerfProbe.recordEngineOutcome(timedOut: result.timedOut, launchFailed: result.launchFailed,
+                                          cancelRequested: cancelRequested || result.cancelled || Task.isCancelled,
+                                          exitCode: result.exitCode)
+            return result
+        } catch {
+            let cancelRequested = error is CancellationError
+                || (perSessionInflight[sessionId]?.first(where: { $0.id == myId })?.cancelRequested ?? false)
+                || Task.isCancelled
+            PerfProbe.recordEngineOutcome(timedOut: false, launchFailed: false,
+                                          cancelRequested: cancelRequested, exitCode: -1)
+            throw error
+        }
     }
 
     /// Called from loadSession() for UI readiness. Per-session buckets are
@@ -288,17 +310,15 @@ actor ISHExecutionCoordinator {
     /// Kill all currently-running commands across every session. Kept as the
     /// "broad stop" used by emergency cancel paths.
     func stopCurrentCommand() {
-        for (sid, queue) in perSessionInflight {
-            for entry in queue where entry.pid > 0 {
-                let pid = entry.pid
-                // [T-ish-killpg-main-thread-watchdog] Off the actor's executor:
-                // killProcessGroup can block on the kernel's pids_lock, and
-                // holding the coordinator actor for that stalls every other
-                // session's command dispatch behind it.
-                Self.killQueue.async {
-                    logger.info("Coordinator stopping command pid=\(pid) sid=\(sid)")
-                    ISHShellExecutor.killProcessGroup(pid)
-                }
+        let targets = markCancellationRequested(for: nil)
+        for (sid, pid) in targets {
+            // [T-ish-killpg-main-thread-watchdog] Off the actor's executor:
+            // killProcessGroup can block on the kernel's pids_lock, and
+            // holding the coordinator actor for that stalls every other
+            // session's command dispatch behind it.
+            Self.killQueue.async {
+                logger.info("Coordinator stopping command pid=\(pid) sid=\(sid)")
+                ISHShellExecutor.killProcessGroup(pid)
             }
         }
     }
@@ -306,15 +326,31 @@ actor ISHExecutionCoordinator {
     /// Kill any in-flight command(s) for the given session only. Used by the
     /// per-session cancel path.
     func stopCurrentCommand(sessionId: String) {
-        guard let queue = perSessionInflight[sessionId] else { return }
-        for entry in queue where entry.pid > 0 {
-            let pid = entry.pid
+        let targets = markCancellationRequested(for: sessionId)
+        for (sid, pid) in targets {
             // [T-ish-killpg-main-thread-watchdog] See stopCurrentCommand().
             Self.killQueue.async {
-                logger.info("Coordinator stopping command pid=\(pid) sid=\(sessionId)")
+                logger.info("Coordinator stopping command pid=\(pid) sid=\(sid)")
                 ISHShellExecutor.killProcessGroup(pid)
             }
         }
+    }
+
+    /// Mark requests before dispatching the existing kill operation. This is
+    /// diagnostic only; a normal completion racing a stop remains a request,
+    /// not proof that the signal caused the command to exit.
+    private func markCancellationRequested(for sessionId: String?) -> [(String, Int32)] {
+        let sessions = sessionId.map { [$0] } ?? Array(perSessionInflight.keys)
+        var targets: [(String, Int32)] = []
+        for sid in sessions {
+            guard var queue = perSessionInflight[sid] else { continue }
+            for index in queue.indices where queue[index].pid > 0 {
+                queue[index].cancelRequested = true
+                targets.append((sid, queue[index].pid))
+            }
+            perSessionInflight[sid] = queue
+        }
+        return targets
     }
 
     /// Drop in-flight state when a session is deleted/cleared. Does not kill
@@ -378,7 +414,8 @@ actor ISHExecutionCoordinator {
             ? ISHShellOutputCapture(archiveEnabled: !privateAtLaunch && customEnv.isEmpty)
             : nil
 
-        func boundedResult(_ capture: ISHShellOutputCapture, exitCode: Int, timedOut: Bool) -> ISHCommandResult {
+        func boundedResult(_ capture: ISHShellOutputCapture, exitCode: Int,
+                           timedOut: Bool, cancelled: Bool = false) -> ISHCommandResult {
             let started = PerfProbe.pipelineTick()
             defer { PerfProbe.recordShell(.seal, since: started) }
             let snapshot = capture.seal()
@@ -402,7 +439,8 @@ actor ISHExecutionCoordinator {
             }
             return ISHCommandResult(output: body, exitCode: exitCode,
                                     captureTruncated: snapshot.truncated,
-                                    transcripts: privacy ? [] : snapshot.transcripts)
+                                    transcripts: privacy ? [] : snapshot.transcripts,
+                                    timedOut: timedOut, cancelled: cancelled)
         }
 
         // Feed the command as a script via stdin pipe to /bin/sh.
@@ -529,6 +567,7 @@ actor ISHExecutionCoordinator {
                 return (partialLines[partialHead...].joined(separator: "\n"), partialTruncated)
             }
 
+            let engineTiming = PerfProbe.EngineMeasurement()
             let pid = ISHShellExecutor.executeExecutable(
                 "/bin/sh",
                 arguments: nil,
@@ -545,6 +584,7 @@ actor ISHExecutionCoordinator {
                 lineCallback(line)
             }, completion: { [weak self] result in
                 guard claimResume() else { return }
+                let cleanupStarted = engineTiming.commandFinished()
 
                 Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
                 if let capture {
@@ -553,7 +593,9 @@ actor ISHExecutionCoordinator {
                     // Sealing can contend with the pipe's last disk write.
                     // Do not wait on that lock from the main queue.
                     DispatchQueue.global(qos: .utility).async {
-                        continuation.resume(returning: boundedResult(capture, exitCode: code, timedOut: endedByTimeout))
+                        let sealed = boundedResult(capture, exitCode: code, timedOut: endedByTimeout)
+                        engineTiming.cleanupFinished(since: cleanupStarted)
+                        continuation.resume(returning: sealed)
                     }
                     return
                 }
@@ -573,11 +615,16 @@ actor ISHExecutionCoordinator {
                 }
 
                 logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.count) chars")
+                engineTiming.cleanupFinished(since: cleanupStarted)
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
             })
 
+            let launchReturnedAt = PerfProbe.pipelineTick()
+            engineTiming.launchReturned(at: launchReturnedAt)
+
             if pid < 0 {
                 guard claimResume() else { return }
+                let cleanupStarted = PerfProbe.pipelineTick()
                 let errorMsg: String
                 switch ISHShellExecutorError(rawValue: Int(pid)) {
                 case .processCreationFailed:

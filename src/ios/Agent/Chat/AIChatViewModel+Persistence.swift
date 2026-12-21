@@ -164,57 +164,199 @@ extension AIChatViewModel {
         }
     }
 
-    /// For UI, we merge consecutive assistant + tool-result turns into a single ChatMessage,
+    /// First paint is a bounded database tail only. Model/tool context is restored
+    /// independently on demand; remote mirrors retain their existing full-load path.
+    func loadInitialSessionForDisplay() async {
+        guard let sessionId, !hasCompletedInitialLoad else { return }
+        if remoteDeviceId != nil {
+            await loadSession()
+            return
+        }
+        guard !isLoadingSession else { return }
+        let loadGeneration = historyLoadGeneration
+        var displayLoadCompleted = false
+        isLoadingSession = true
+        agentHistoryLoaded = false
+        defer {
+            if loadGeneration == historyLoadGeneration {
+                isShowingHistoryPreview = false
+                isLoadingSession = false
+                hasCompletedInitialLoad = displayLoadCompleted
+            }
+        }
+        SessionBadgeStore.shared.remove(.unread, for: sessionId)
+        if !isProcessing { await refreshGroupContext() }
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        _ = await ChatStore.shared.repairSessionIfNeeded(sessionId: sessionId)
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        let loadedMemoryEnabled = await ChatStore.shared.getMemoryEnabled(sessionId: sessionId)
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        memoryEnabled = loadedMemoryEnabled
+        let loaded = await loadInitialDisplayPageIfNeeded(expectedGeneration: loadGeneration)
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        if loaded {
+            displayLoadCompleted = true
+        } else if messages.isEmpty {
+            // transcriptPage has no cursor for zero rows, so distinguish a
+            // confirmed empty session from a failed page/decode query. Only a
+            // stable zero-row stamp completes the first paint.
+            let stamp = await ChatStore.shared.transcriptStamp(sessionId: sessionId)
+            guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+            if let stamp, stamp.count == 0 {
+                historyPageStamp = stamp
+                historyPageOlderCursor = nil
+                didFinishInitialDisplayPage = true
+                displayLoadCompleted = true
+            } else {
+                didFinishInitialDisplayPage = false
+            }
+        }
+        if let stamp = historyPageStamp {
+            lastKnownDbSortOrder = stamp.lastOrder
+            lastKnownDbCount = stamp.count
+            lastKnownDbOrderHash = stamp.orderHash
+        }
+        mountMinis(for: sessionId)
+        logger.info("[SessionLoad] display tail ready sid=\(sessionId.prefix(8)) bubbles=\(messages.count)")
+    }
+
+    /// Wait for an in-flight display/full load, then restore complete persisted
+    /// history. Every model-facing caller must pass this gate before using it.
+    func ensureAgentHistoryLoaded() async -> Bool {
+        while !agentHistoryLoaded && !Task.isCancelled {
+            if isLoadingSession || isRestoringFullHistory {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            } else {
+                await loadSession()
+                if !agentHistoryLoaded && !isLoadingSession { return false }
+            }
+        }
+        return agentHistoryLoaded && !Task.isCancelled
+    }
+
+    /// Populate only the tail needed for the visible transcript. No DB rows are
+    /// copied into `agentHistory`; model context is restored separately.
+    func loadInitialDisplayPageIfNeeded(expectedGeneration: UInt64? = nil) async -> Bool {
+        guard let sessionId, remoteDeviceId == nil, messages.isEmpty,
+              !didFinishInitialDisplayPage, !isProcessing,
+              expectedGeneration == nil || expectedGeneration == historyLoadGeneration else { return false }
+        let page = await ChatStore.shared.transcriptPage(sessionId: sessionId, before: nil, tailLimit: 48)
+        guard self.sessionId == sessionId, !isProcessing,
+              expectedGeneration == nil || expectedGeneration == historyLoadGeneration,
+              let page else { return false }
+        let resolver = await ChatStore.shared.mediaFileURLResolver()
+        guard self.sessionId == sessionId, !isProcessing,
+              expectedGeneration == nil || expectedGeneration == historyLoadGeneration else { return false }
+        let preview = Self.mergeTranscriptPage(
+            page.rows, mediaResolver: resolver,
+            showThinking: ProviderConfigStore.shared.inferenceConfig(for: sessionId)?.thinkingLevel.isEnabled ?? false
+        )
+        guard self.sessionId == sessionId, !isProcessing, messages.isEmpty,
+              expectedGeneration == nil || expectedGeneration == historyLoadGeneration else { return false }
+        // The list sink intentionally defers snapshots during a load unless
+        // this bounded display-only page is explicitly allowed through.
+        isShowingHistoryPreview = !preview.isEmpty
+        messages = preview
+        historyPageStamp = page.stamp
+        historyPageOlderCursor = page.olderThanID
+        didFinishInitialDisplayPage = true
+        return true
+    }
+
+    /// One bounded turn-aligned SQLite keyset page; browsing never touches the
+    /// LLM context or token/accounting state.
+    func loadOlderDisplayPage() async -> Bool {
+        guard !isLoadingOlderHistoryPage, !isLoadingSession, !isProcessing, !isCompacting,
+              !isTruncatingForRetry, let sessionId, remoteDeviceId == nil,
+              let cursor = historyPageOlderCursor else { return false }
+        isLoadingOlderHistoryPage = true
+        defer { isLoadingOlderHistoryPage = false }
+        guard let page = await ChatStore.shared.transcriptPage(
+            sessionId: sessionId, before: cursor, tailLimit: 48, expected: historyPageStamp
+        ), self.sessionId == sessionId, !isProcessing, !isCompacting,
+           page.stamp == historyPageStamp else { return false }
+        let resolver = await ChatStore.shared.mediaFileURLResolver()
+        let older = Self.mergeTranscriptPage(
+            page.rows, mediaResolver: resolver,
+            showThinking: ProviderConfigStore.shared.inferenceConfig(for: sessionId)?.thinkingLevel.isEnabled ?? false
+        )
+        guard self.sessionId == sessionId, !isProcessing, page.stamp == historyPageStamp else { return false }
+        let loadedIds = Set(messages.compactMap(\.persistedMessageId))
+        let additions = older.filter { message in
+            guard let rowID = message.persistedMessageId else { return true }
+            return !loadedIds.contains(rowID)
+        }
+        guard !additions.isEmpty else {
+            historyPageOlderCursor = page.olderThanID
+            return false
+        }
+        messages.insert(contentsOf: additions, at: 0)
+        historyPageOlderCursor = page.olderThanID
+        return true
+    }
+
+    private static func mergeTranscriptPage(
+        _ rows: [RawMessage], mediaResolver: (MediaRef) -> URL, showThinking: Bool
+    ) -> [ChatMessage] {
+        var result: [ChatMessage] = []
+        var currentAssistant: ChatMessage?
+        for raw in rows where !raw.isInternalBridge {
+            if raw.role == .user && raw.isToolResultOnly {
+                if let currentAssistant {
+                    applyToolResults(from: raw, to: currentAssistant, mediaResolver: mediaResolver)
+                }
+                continue
+            }
+            let message = raw.toChatMessage(mediaResolver: mediaResolver, showThinking: showThinking)
+            message.persistedMessageId = raw.id
+            message.sourceSortOrder = raw.sortOrder
+            message.lastSourceSortOrder = raw.sortOrder
+            if raw.role == .assistant, let currentAssistant {
+                currentAssistant.blocks.append(contentsOf: message.blocks)
+                currentAssistant.lastSourceSortOrder = raw.sortOrder
+                if let usage = message.usage {
+                    currentAssistant.usage = usage
+                    currentAssistant.completedAt = message.completedAt
+                }
+            } else {
+                currentAssistant = raw.role == .assistant ? message : nil
+                result.append(message)
+            }
+        }
+        return result
+    }
+
+
     /// matching how they appeared during the live session.
     func loadSession() async {
         guard let sessionId, !isLoadingSession, !isRestoringFullHistory else { return }
+        historyLoadGeneration &+= 1
+        let loadGeneration = historyLoadGeneration
+        var fullHistoryRestored = false
+        agentHistoryLoaded = false
         isRestoringFullHistory = true
         isLoadingSession = true
+        isShowingHistoryPreview = !messages.isEmpty
         defer {
-            isRestoringFullHistory = false
-            isShowingHistoryPreview = false
-            isLoadingSession = false
-            hasCompletedInitialLoad = true
-        }
-        // Display-only preview. agentHistory is NEVER assigned from this query.
-        // Runs whenever there is nothing to show yet (first entry, or a cached
-        // VM whose messages were cleared) — the full rebuild still follows.
-        if messages.isEmpty && !isProcessing && remoteDeviceId == nil {
-            let previewStart = CFAbsoluteTimeGetCurrent()
-            let tail = await ChatStore.shared.loadMessages(sessionId: sessionId, tailLimit: 48)
-            let resolver = await ChatStore.shared.mediaFileURLResolver()
-            var preview: [ChatMessage] = []
-            var assistant: ChatMessage?
-            for raw in tail where !raw.isInternalBridge {
-                if raw.role == .user && raw.isToolResultOnly {
-                    if let assistant { Self.applyToolResults(from: raw, to: assistant, mediaResolver: resolver) }
-                    continue
+            if loadGeneration == historyLoadGeneration {
+                agentHistoryLoaded = fullHistoryRestored
+                if fullHistoryRestored {
+                    historyPageOlderCursor = nil
+                    historyPageStamp = nil
+                    didFinishInitialDisplayPage = true
                 }
-                let msg = raw.toChatMessage(mediaResolver: resolver, showThinking: ProviderConfigStore.shared.inferenceConfig(for: sessionId)?.thinkingLevel.isEnabled ?? false)
-                msg.sourceSortOrder = raw.sortOrder
-                msg.lastSourceSortOrder = raw.sortOrder
-                if raw.role == .assistant, let current = assistant {
-                    current.blocks.append(contentsOf: msg.blocks)
-                    current.lastSourceSortOrder = raw.sortOrder
-                    if let usage = msg.usage { current.usage = usage }
-                } else {
-                    assistant = raw.role == .assistant ? msg : nil
-                    preview.append(msg)
-                }
+                isRestoringFullHistory = false
+                isShowingHistoryPreview = false
+                isLoadingSession = false
+                hasCompletedInitialLoad = true
             }
-            // The renderer must see the preview permission before $messages
-            // publishes; otherwise the loading guard drops the first screenful.
-            isShowingHistoryPreview = !preview.isEmpty
-            messages = preview
-            logger.info("[SessionLoad] tail preview: \(preview.count) bubbles in \(Int((CFAbsoluteTimeGetCurrent() - previewStart) * 1000))ms")
-            // Give SwiftUI a frame before full reconstruction. This is not a
-            // detached actor: published ChatMessage mutations stay on MainActor.
-            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         if remoteDeviceId == nil {
             _ = await ChatStore.shared.repairSessionIfNeeded(sessionId: sessionId)
         }
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
         if !isProcessing { await refreshGroupContext() }
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
 
         let sinceAppear = (CFAbsoluteTimeGetCurrent() - Self.onAppearTimestamp) * 1000
         logger.info("[SessionLoad] loadSession START T+\(String(format: "%.0f", sinceAppear))ms session=\(sessionId) msgs=\(self.messages.count)")
@@ -271,8 +413,10 @@ extension AIChatViewModel {
         // Loop detector state is per-runtime; reload of a session clears it.
         toolLoopDetector.reset()
 
-        // Load persisted memory-write toggle
-        memoryEnabled = await ChatStore.shared.getMemoryEnabled(sessionId: sessionId)
+        // Load persisted memory-write toggle without accepting a stale session read.
+        let loadedMemoryEnabled = await ChatStore.shared.getMemoryEnabled(sessionId: sessionId)
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        memoryEnabled = loadedMemoryEnabled
         // [T-memory-enabled-new-session-bug DIAG] confirm loadSession set
         // vm.memoryEnabled from the DB/global default, and which session.
         AppLogger(category: "MemDiag").info("[MemDiag] loadSession sid=\(sessionId.prefix(8)) → vm.memoryEnabled=\(self.memoryEnabled)")
@@ -295,6 +439,18 @@ extension AIChatViewModel {
 
         // Phase 1: Load raw messages from DB
         let dbStart = CFAbsoluteTimeGetCurrent()
+        let expectedLocalStamp: ChatStore.TranscriptStamp?
+        if remoteDeviceId == nil {
+            guard let stamp = await ChatStore.shared.transcriptStamp(sessionId: sessionId) else {
+                guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+                errorMessage = "无法核对会话历史，请稍后重试。"
+                logger.error("[SessionLoad] transcript stamp unavailable; refusing incomplete model history")
+                return
+            }
+            expectedLocalStamp = stamp
+        } else {
+            expectedLocalStamp = nil
+        }
         let rawMessages: [RawMessage]
         if let remoteDeviceId {
             rawMessages = await ChatStore.shared.loadRemoteMessages(sessionId: sessionId, deviceId: remoteDeviceId)
@@ -302,6 +458,19 @@ extension AIChatViewModel {
             rawMessages = await ChatStore.shared.loadMessages(sessionId: sessionId)
         }
         let dbElapsed = (CFAbsoluteTimeGetCurrent() - dbStart) * 1000
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+        if let expectedLocalStamp {
+            let verifiedStamp = await ChatStore.shared.transcriptStamp(sessionId: sessionId)
+            guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
+            let matchesLoadedRows = expectedLocalStamp.count == rawMessages.count
+                && expectedLocalStamp.orderHash == Self.computeOrderHash(of: rawMessages)
+            guard matchesLoadedRows, verifiedStamp == expectedLocalStamp else {
+                historyPageStamp = nil
+                errorMessage = "会话正在同步，完整历史尚未稳定；请稍后重试。"
+                logger.error("[SessionLoad] raw history stamp mismatch expectedCount=\(expectedLocalStamp.count) got=\(rawMessages.count); refusing truncated context")
+                return
+            }
+        }
         // Track the highest sortOrder and count so iCloud sync reload triggers for new or removed messages.
         lastKnownDbSortOrder = rawMessages.last?.sortOrder ?? 0
         lastKnownDbCount = rawMessages.count
@@ -317,10 +486,12 @@ extension AIChatViewModel {
         sessionCacheReadTokens = 0
         sessionCacheWriteTokens = 0
         guard !rawMessages.isEmpty else {
+            guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
             logger.info("[SessionLoad] \(sessionId) — empty session, DB query took \(String(format: "%.1f", dbElapsed))ms")
             // Still mount minis even for empty sessions so /var/minis works in terminal
             logger.info("🔍MOUNT loadSession empty-session fallback, still mounting for \(sessionId)")
             mountMinis(for: sessionId)
+            fullHistoryRestored = true
             return
         }
 
@@ -434,6 +605,7 @@ extension AIChatViewModel {
                 } else {
                     // First assistant message in this turn
                     let msg = raw.toChatMessage(mediaResolver: resolver, showThinking: showThinking)
+                    msg.persistedMessageId = raw.id
                     msg.sourceSortOrder = raw.sortOrder
                     msg.lastSourceSortOrder = raw.sortOrder
                     currentAssistant = msg
@@ -452,6 +624,7 @@ extension AIChatViewModel {
             }
             currentAssistant = nil
             let msg = raw.toChatMessage(mediaResolver: resolver, showThinking: showThinking)
+            msg.persistedMessageId = raw.id
             if msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                msg.attachments.isEmpty,
                msg.blocks.isEmpty {
@@ -726,6 +899,7 @@ extension AIChatViewModel {
 
         // Defer assigning messages until after Phase 3 (tool snapshots) so the
         // UI never sees messages without their corresponding snapshot data.
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
         agentHistory = loadedHistory
 
         // [T-ios-unread-dot-reappears] Opening the session means the user has
@@ -864,6 +1038,7 @@ extension AIChatViewModel {
         }
         // Assign snapshots and messages together so the UI renders with
         // complete data — prevents tables/images from rendering without snapshots.
+        guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
         toolSnapshots = loadedSnapshots
         messages = loadedUIMessages
         markLostQueuedDelegations()
@@ -995,6 +1170,7 @@ extension AIChatViewModel {
         let totalElapsed = (CFAbsoluteTimeGetCurrent() - loadStart) * 1000
         let totalSinceAppear = (CFAbsoluteTimeGetCurrent() - Self.onAppearTimestamp) * 1000
         logger.info("[SessionLoad] \(sessionId) — TOTAL: \(String(format: "%.1f", totalElapsed))ms T+\(String(format: "%.0f", totalSinceAppear))ms [DB: \(String(format: "%.1f", dbElapsed)) | Build: \(String(format: "%.1f", buildElapsed)) | Snapshots: \(String(format: "%.1f", snapshotElapsed)) | Mount: \(String(format: "%.1f", mountElapsed))]")
+        fullHistoryRestored = true
     }
 
     /// [T-ios-paused-badge-desync] Lightweight interrupted-loop tail check.

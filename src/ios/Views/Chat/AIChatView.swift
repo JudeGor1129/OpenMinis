@@ -1581,8 +1581,8 @@ struct AIChatView: View {
                     // ChatStore actor queue over background sidebar-refresh
                     // listSessions() scans that would otherwise starve it.
                     Task(priority: .userInitiated) {
-                        // Full repair runs after the display-only tail preview.
-                        await vm.loadSession()
+                        // Existing sessions paint a bounded tail; full context is loaded only at a model/tool boundary.
+                        await vm.loadInitialSessionForDisplay()
                     }
                 } else if vm.messages.isEmpty && vm.isLoadingSession {
                     // iOS 16 edge case: a previous view instance started loadSession()
@@ -1598,8 +1598,8 @@ struct AIChatView: View {
                         }
                         // If messages are still empty after the load completed, retry
                         if vm.messages.isEmpty && !vm.isLoadingSession {
-                            minisLogger.warning("🔄SESSION AIChatView.onAppear RETRY load — messages still empty after in-flight load for \(sessionId)")
-                            await vm.loadSession()
+                            minisLogger.warning("🔄SESSION AIChatView.onAppear RETRY display load — messages still empty after in-flight load for \(sessionId)")
+                            await vm.loadInitialSessionForDisplay()
                         }
                     }
                 } else {
@@ -7594,6 +7594,7 @@ struct MinisLegacyTranscript: View, Equatable {
         let compacting: Bool
         let loading: Bool
         let restoring: Bool
+        let historyReady: Bool
         let commandStartTime: Date?
         let browserPool: ObjectIdentifier
     }
@@ -7616,6 +7617,7 @@ struct MinisLegacyTranscript: View, Equatable {
                         anchorRequest: vm.latestSessionAnchorRequest, sessionID: vm.sessionId,
                         processing: vm.isProcessing, compacting: vm.isCompacting,
                         loading: vm.isLoadingSession, restoring: vm.isRestoringFullHistory,
+                        historyReady: vm.agentHistoryLoaded,
                         commandStartTime: vm.commandStartTime, browserPool: ObjectIdentifier(vm.browserTabPool))
     }
 
@@ -7635,6 +7637,7 @@ struct MinisLegacyTranscript: View, Equatable {
     @State private var pendingHistoryJump: UUID?
     @State private var pageAnchors = MinisLegacyPageAnchors()
     @State private var pageRevision: UInt = 0
+    @State private var loadingDatabasePage = false
     private let displayPageSize = 64
     private let displayPageStep = 64
 
@@ -7683,8 +7686,27 @@ struct MinisLegacyTranscript: View, Equatable {
         guard isAtOldestEdge, !legacyFollowing, !vm.isLoadingSession, !vm.messages.isEmpty else { return false }
         let resolvedStart = min(max(0, displayStart), vm.messages.count - 1)
         if resolvedStart == 0 {
-            if !vm.isAtFirstTurn { vm.isAtFirstTurn = true }
-            return false
+            guard vm.historyPageOlderCursor != nil else {
+                if !vm.isAtFirstTurn { vm.isAtFirstTurn = true }
+                return false
+            }
+            guard !loadingDatabasePage, !vm.isLoadingOlderHistoryPage else { return false }
+            loadingDatabasePage = true
+            Task { @MainActor in
+                let oldCount = vm.messages.count
+                let loaded = await vm.loadOlderDisplayPage()
+                loadingDatabasePage = false
+                guard loaded else { return }
+                let inserted = max(0, vm.messages.count - oldCount)
+                guard inserted > 0 else { return }
+                // Keep one overlap from the prior window so its captured native
+                // anchor remains in the diff and UIKit can preserve the viewport.
+                displayStart = 0
+                browseEndIndex = min(vm.messages.count - 1, max(displayPageSize - 1, inserted))
+                pageRevision &+= 1
+                vm.isAtFirstTurn = vm.historyPageOlderCursor == nil
+            }
+            return true
         }
         let target = max(0, resolvedStart - displayPageStep)
         let lower = max(0, target - 24)
@@ -7731,7 +7753,7 @@ struct MinisLegacyTranscript: View, Equatable {
                                 detailTarget: $toolDetail, groupSoul: groupSoul,
                                 messageIdentity: ObjectIdentifier(message),
                                 sessionID: inputs.sessionID,
-                                actionsBlocked: inputs.processing || inputs.restoring,
+                                actionsBlocked: inputs.processing || inputs.restoring || !inputs.historyReady,
                                 isActiveMessage: inputs.processing && vm.messages.last?.id == message.id,
                                 commandStartTime: inputs.commandStartTime,
                                 snapshotsRevision: inputs.snapshots, browserPoolID: inputs.browserPool,
@@ -7756,7 +7778,7 @@ struct MinisLegacyTranscript: View, Equatable {
                     .padding(.horizontal, 18)
                     .background(MinisLegacyScrollFollow(
                         replyID: pinsReplyStart && inputs.processing && !inputs.restoring && vm.messages.last?.role == .assistant ? vm.messages.last?.id : nil,
-                        canRevealOlder: (legacyFollowing
+                        canRevealOlder: vm.historyPageOlderCursor != nil || (legacyFollowing
                             ? max(0, vm.messages.count - displayPageSize) : displayStart) > 0,
                         anchors: pageAnchors,
                         pageRevision: pageRevision,

@@ -29,9 +29,28 @@ def check_wiring():
     assert 'if (proxyEnv.count) [outputCapture disableArchive];' in executor
     assert 'if (ctx.outputCapture)' in executor and '[self readBoundedPipe:' in executor
     assert 'boundedOutput: true' in tools
-    assert 'let preSnapshot = await snapshotMinisFiles()' in tools
-    assert 'let newOrModified = await changedMinisFiles(since: preSnapshot)' in tools
+    assert 'let canSkipFileScan = Self.canSkipShellFileScan(command: command)' in tools
+    assert 'let preSnapshot: ShellFileScanSnapshot?' in tools
+    assert 'snapshotMinisFileScan()' in tools
+    assert 'var delta = await changedMinisFiles(since: before)' in tools
+    file_tools = (IOS / 'Agent/Chat/AIChatViewModel+FileTools.swift').read_text()
+    assert 'private nonisolated static func scanMinisFileChanges(' in file_tools
+    assert 'let complete = Self.visitMinisFiles(at: base)' in file_tools
+    assert 'shellFileEventGeneration(for: scanSessionId)' in tools
+    assert 'recordShellScanResult(' in tools
+    assert 'lack of an event never' in tools
     assert 'let postSnapshot' not in tools
+    assert 'case ":", "true", "false": return true' in file_tools
+    assert 'lstat(resolved.path, &fileStatus) == 0' in file_tools
+    assert 'let size = Int(fileStatus.st_size)' in file_tools and 'fileStatus.st_ctimespec.tv_nsec' in file_tools
+    assert 'fileIdentity: identity' in file_tools and 'fileStatus.st_dev' in file_tools and 'fileStatus.st_ino' in file_tools
+    assert 'errorHandler: { _, _ in complete = false; return true }' in file_tools
+    assert 'if !snapshot.complete' in file_tools
+    tracker = (IOS / 'Agent/Sync/V2/SessionFileChangeTracker.swift').read_text()
+    assert 'shellFileEventGenerations[sid, default: 0] &+= 1' in tracker
+    assert 'drainAllWithMtimeFilter' in tracker  # sync drain remains separate
+    assert 'func shellFileEventGeneration(for sessionId: String)' in tracker
+    assert 'func recordShellScanResult(' in tracker
     assert '8 * 1024 * 1024' in capture
     assert capture.index('unlink(name)') < capture.index('ISHWriteAll(_fd,')
     assert 'O_EXCL | O_CLOEXEC | O_NOFOLLOW' in capture
@@ -58,6 +77,9 @@ def check_observation(compiler, tmp):
     header = (IOS/'iSH/ISHKernel.h').read_text()
     kernel = (IOS/'iSH/ISHKernel.m').read_text()
     shape = header[header.index('typedef struct {', header.index('/// One aggregate')):header.index('FOUNDATION_EXPORT void MinisShellObservationBegin')]
+    diagnostics_start = header.index('typedef struct {', header.index('// Process-wide diagnostics'))
+    diagnostics_end = header.index('FOUNDATION_EXPORT void MinisShellObservationCopyDiagnostics', diagnostics_start)
+    diagnostics = header[diagnostics_start:diagnostics_end]
     body = kernel.split('// [shell-observation-begin]', 1)[1].split('// [shell-observation-end]', 1)[0]
     assert 'task_info(' not in body and 'dispatch_source_create' not in body
     assert 'minis_note_shell_sample(footprint, pressureCritical);' in kernel
@@ -69,7 +91,7 @@ def check_observation(compiler, tmp):
 #include <stdio.h>
 struct minis_jit_status { uint32_t state; };
 static void minis_jit_get_status(struct minis_jit_status *s) { s->state = 6; }
-''' + shape + body + '''
+''' + shape + diagnostics + body + '''
 int main(void) {
     minis_note_shell_sample(999, true); // idle ignored
     MinisShellObservationBegin();
@@ -151,9 +173,12 @@ func verify(_ url: URL) -> Bool {
         print('PASS: Swift imports the native capture interface', flush=True)
         # Compile the production helpers, not a second implementation of them.
         src = (IOS/'Agent/Chat/AIChatViewModel+FileTools.swift').read_text()
+        type_start = src.index('struct MinisShellFileScanStamp:')
+        type_end = src.index('// MARK: - File Tool Execution', type_start)
+        scan_types = src[type_start:type_end]
         methods = src.split('    func snapshotMinisFiles()', 1)[1].split('    /// Resolve a minis:// URL', 1)[0]
         extracted = tmp / 'ScanProduction.swift'
-        extracted.write_text('''import Foundation
+        extracted.write_text('''import Foundation\n''' + scan_types + '''
 @MainActor final class AIChatViewModel {
     nonisolated static let minisLinuxBaseDir = "/var/minis"
     let fixture: URL

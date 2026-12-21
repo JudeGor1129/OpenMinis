@@ -59,16 +59,21 @@ enum PerfProbe {
         var cpuMax: Double = 0
         var durSum: TimeInterval = 0
         var durMax: TimeInterval = 0
+        var overflowed = false
 
         mutating func record(cpu: Double, duration: TimeInterval, outcome: String?) {
-            count += 1
-            if cpu >= 0 {
-                cpuSum += cpu
-                cpuSamples += 1
+            if count == Int.max { overflowed = true } else { count += 1 }
+            if cpu.isFinite && cpu >= 0 {
+                let nextCPU = cpuSum + cpu
+                if nextCPU.isFinite { cpuSum = nextCPU } else { cpuSum = Double.greatestFiniteMagnitude; overflowed = true }
+                if cpuSamples == Int.max { overflowed = true } else { cpuSamples += 1 }
                 cpuMax = max(cpuMax, cpu)
             }
-            durSum += duration
-            durMax = max(durMax, duration)
+            if duration.isFinite && duration >= 0 {
+                let nextDuration = durSum + duration
+                if nextDuration.isFinite { durSum = nextDuration } else { durSum = Double.greatestFiniteMagnitude; overflowed = true }
+                durMax = max(durMax, duration)
+            }
             // [T-perf-cpu-probe] These strings are `AgentJobState.rawValue`,
             // so they must match that enum: `done` / `cancelled` / `failed` /
             // `timeout`. An earlier version matched "ok", which no state ever
@@ -80,9 +85,9 @@ enum PerfProbe {
             // its budget did not deliver a result, and lumping it with `done`
             // would hide exactly the case worth seeing next to a CPU figure.
             switch outcome {
-            case "done": okCount += 1
-            case "cancelled": cancelCount += 1
-            case .some: errCount += 1      // failed, timeout, anything new
+            case "done": if okCount == Int.max { overflowed = true } else { okCount += 1 }
+            case "cancelled": if cancelCount == Int.max { overflowed = true } else { cancelCount += 1 }
+            case .some: if errCount == Int.max { overflowed = true } else { errCount += 1 }
             case nil: break
             }
         }
@@ -92,7 +97,7 @@ enum PerfProbe {
             let cpuMaxS = cpuSamples > 0 ? String(format: "%.1f%%", cpuMax) : "n/a"
             let durAvg = count > 0 ? String(format: "%.1fs", durSum / Double(count)) : "n/a"
             return "n=\(count) cpu_avg=\(cpuAvg) cpu_max=\(cpuMaxS) "
-                + "dur_avg=\(durAvg) dur_max=\(String(format: "%.1fs", durMax))"
+                + "dur_avg=\(durAvg) dur_max=\(String(format: "%.1fs", durMax)) overflow=\(overflowed ? 1 : 0)"
         }
     }
 
@@ -105,6 +110,8 @@ enum PerfProbe {
     nonisolated(unsafe) private static var didStart = false
     // Fixed cardinality: no session ids, model names, arguments or content.
     nonisolated(unsafe) private static var pipelineBuckets: [PipelinePhase: PipelineBucket] = [:]
+    nonisolated(unsafe) private static var engine = EngineSummary()
+    nonisolated(unsafe) private static var lastGlobalCounters: [String: UInt64] = [:]
 
     enum PipelinePhase: String, CaseIterable {
         case fixedEstimate = "fixed_estimate"
@@ -125,17 +132,97 @@ enum PerfProbe {
         private(set) var count = 0
         private(set) var sum: Double = 0
         private(set) var maximum: Double = 0
+        private(set) var overflowed = false
 
         mutating func record(seconds: Double) {
             guard seconds.isFinite, seconds >= 0 else { return }
-            count += 1
-            sum += seconds
+            if count == Int.max { overflowed = true } else { count += 1 }
+            let next = sum + seconds
+            if next.isFinite { sum = next } else { sum = Double.greatestFiniteMagnitude; overflowed = true }
             maximum = max(maximum, seconds)
         }
 
         var metrics: String {
             let average = count > 0 ? sum / Double(count) : 0
-            return "n=\(count) avg_ms=\(String(format: "%.3f", average * 1000)) max_ms=\(String(format: "%.3f", maximum * 1000))"
+            return "n=\(count) avg_ms=\(String(format: "%.3f", average * 1000)) max_ms=\(String(format: "%.3f", maximum * 1000)) overflow=\(overflowed ? 1 : 0)"
+        }
+    }
+
+    enum EnginePhase { case startup, commandExecution, cleanup }
+
+    private struct EngineSummary {
+        var started = 0
+        var completed = 0
+        var failed = 0
+        var timedOut = 0
+        var cancelRequested = 0
+        var launchFailed = 0
+        var invalidTiming = 0
+        var startup = PipelineBucket()
+        var commandExecution = PipelineBucket()
+        var cleanup = PipelineBucket()
+        var overflowed = false
+
+        mutating func increment(_ keyPath: WritableKeyPath<EngineSummary, Int>) {
+            let oldValue = self[keyPath: keyPath]
+            if oldValue == Int.max { overflowed = true } else { self[keyPath: keyPath] = oldValue + 1 }
+        }
+
+        var metrics: String {
+            "started=\(started) completed=\(completed) failed=\(failed) timeout=\(timedOut) "
+                + "cancel_requested=\(cancelRequested) launch_failed=\(launchFailed) "
+                + "invalid_timing=\(invalidTiming) overflow=\(overflowed ? 1 : 0) "
+                + "startup[\(startup.metrics)] execution[\(commandExecution.metrics)] cleanup[\(cleanup.metrics)]"
+        }
+    }
+
+    /// One token per executeExecutable call. Its lock only protects the two
+    /// timestamps that can race with the executor's completion callback.
+    /// Startup is host call -> PID result; execution is PID result -> callback;
+    /// cleanup is output sealing/formatting -> continuation resume.
+    final class EngineMeasurement: @unchecked Sendable {
+        private let lock = NSLock()
+        private let startedAt: UInt64
+        private var launchReturnedAt: UInt64?
+        private var commandFinishedAt: UInt64?
+        private var didRecordExecution = false
+
+        init(startedAt: UInt64 = PerfProbe.pipelineTick()) {
+            self.startedAt = startedAt
+            PerfProbe.engineStarted()
+        }
+
+        func launchReturned(at ended: UInt64 = PerfProbe.pipelineTick()) {
+            lock.lock()
+            launchReturnedAt = ended
+            let completed = commandFinishedAt
+            let shouldRecordExecution = completed != nil && !didRecordExecution
+            if shouldRecordExecution { didRecordExecution = true }
+            lock.unlock()
+
+            PerfProbe.recordEngine(.startup, since: startedAt, until: ended)
+            if shouldRecordExecution, let completed {
+                PerfProbe.recordEngine(.commandExecution, since: ended, until: completed)
+            }
+        }
+
+        @discardableResult
+        func commandFinished(at ended: UInt64 = PerfProbe.pipelineTick()) -> UInt64 {
+            lock.lock()
+            commandFinishedAt = ended
+            let launched = launchReturnedAt
+            let shouldRecordExecution = launched != nil && !didRecordExecution
+            if shouldRecordExecution { didRecordExecution = true }
+            lock.unlock()
+
+            if shouldRecordExecution, let launched {
+                PerfProbe.recordEngine(.commandExecution, since: launched, until: ended)
+            }
+            return ended
+        }
+
+        func cleanupFinished(since started: UInt64, until ended: UInt64 = PerfProbe.pipelineTick()) {
+            PerfProbe.recordEngine(.cleanup, since: started, until: ended)
         }
     }
 
@@ -152,6 +239,130 @@ enum PerfProbe {
         bucket.record(seconds: seconds)
         pipelineBuckets[phase] = bucket
         lock.unlock()
+    }
+
+    private static func engineStarted() {
+        lock.lock(); defer { lock.unlock() }
+        engine.increment(\.started)
+    }
+
+    static func recordEngine(_ phase: EnginePhase, since started: UInt64, until ended: UInt64 = pipelineTick()) {
+        guard ended >= started else {
+            lock.lock(); engine.increment(\.invalidTiming); lock.unlock()
+            return
+        }
+        let seconds = Double(ended - started) / 1_000_000_000
+        lock.lock(); defer { lock.unlock() }
+        switch phase {
+        case .startup: engine.startup.record(seconds: seconds)
+        case .commandExecution: engine.commandExecution.record(seconds: seconds)
+        case .cleanup: engine.cleanup.record(seconds: seconds)
+        }
+    }
+
+    static func recordEngineOutcome(timedOut: Bool, launchFailed: Bool,
+                                    cancelRequested: Bool, exitCode: Int) {
+        lock.lock(); defer { lock.unlock() }
+        if timedOut { engine.increment(\.timedOut) }
+        else if launchFailed { engine.increment(\.launchFailed) }
+        else if cancelRequested { engine.increment(\.cancelRequested) }
+        else if exitCode == 0 { engine.increment(\.completed) }
+        else { engine.increment(\.failed) }
+    }
+
+    private static func globalCounter(_ key: String, current: UInt64) -> String {
+        lock.lock()
+        let previous = lastGlobalCounters[key]
+        lastGlobalCounters[key] = current
+        lock.unlock()
+        guard let previous else { return "baseline:\(current)" }
+        guard current >= previous else { return "reset:\(current)" }
+        return "+\(current - previous)"
+    }
+
+    private static func reportCounter(after marker: String, in report: String) -> UInt64? {
+        guard let range = report.range(of: marker) else { return nil }
+        let digits = report[range.upperBound...].prefix(while: { $0.isNumber })
+        guard !digits.isEmpty else { return nil }
+        return UInt64(digits)
+    }
+
+    private static func saturatedSum(_ values: [UInt64]) -> (value: UInt64, overflowed: Bool) {
+        var total: UInt64 = 0
+        var overflowed = false
+        for value in values {
+            let (next, overflow) = total.addingReportingOverflow(value)
+            total = overflow ? UInt64.max : next
+            overflowed = overflowed || overflow
+        }
+        return (total, overflowed)
+    }
+
+    /// Read-only snapshots of real C counters. Both runtime JIT and AOJIT values
+    /// are process-global cumulative counters; never attribute their deltas to
+    /// an overlapping shell command. Empty/unknown reports stay explicitly n/a.
+    private static func engineRuntimeDiagnostics() -> String {
+        let runtime = RuntimeJITStatus(ISHKernel.runtimeJITStatus())
+        let runtimeFields: String
+        if runtime.valid, let state = runtime.state {
+            let stateName: String
+            switch state {
+            case .notStarted: stateName = "not_started"
+            case .disabled: stateName = "disabled"
+            case .buildDisabled: stateName = "build_disabled"
+            case .permissionDenied: stateName = "permission_denied"
+            case .starting: stateName = "starting"
+            case .unavailable: stateName = "unavailable"
+            case .ready: stateName = "ready"
+            case .environmentDisabled: stateName = "environment_disabled"
+            }
+            let activity = runtime.generatedSegments > 0 ? "observed" : (state == .ready ? "none_observed" : "not_ready")
+            runtimeFields = "jit_state=\(stateName) jit_activity=\(activity) "
+                + "jit_segments_global=\(globalCounter("jit_segments", current: runtime.generatedSegments)) "
+                + "jit_code_bytes_global=\(globalCounter("jit_code_bytes", current: runtime.codeBytes))"
+        } else {
+            runtimeFields = "jit_state=unavailable jit_activity=unavailable jit_segments_global=n/a jit_code_bytes_global=n/a"
+        }
+
+        let report = ISHKernel.aojitStatusReport()
+        guard report.contains("images:") else {
+            return runtimeFields + " aojit=unavailable(no_report) aojit_blocks_global=n/a aojit_installs_global=n/a "
+                + "aojit_hits_global=n/a cache_reset=unavailable(no_counter) "
+                + "compile_time=unavailable(no_per_command_counter) syscall_count=unavailable(no_per_command_counter) "
+                + "fakefs_time=unavailable(no_per_command_counter)"
+        }
+
+        let parsed = AOJITRuntimeStatus(report: report)
+        let blocks = reportCounter(after: "blocks translated or looked up: ", in: report)
+        let installs = reportCounter(after: "AOT installs: ", in: report)
+        let moved = reportCounter(after: "(moved: ", in: report)
+        let hitsSum = saturatedSum(parsed.hits.values.map { UInt64(max(0, $0.hits)) })
+        let aotOn = report.contains("\nAOT: on")
+        let fallback: String
+        if !aotOn { fallback = "aot_off_path_unobserved" }
+        else if parsed.accepted.isEmpty && !parsed.rejected.isEmpty { fallback = "all_images_rejected" }
+        else if parsed.accepted.isEmpty { fallback = "no_accepted_image_observed" }
+        else if hitsSum.value == 0 { fallback = "no_hits_observed" }
+        else { fallback = "none_observed" }
+        let blocksField = blocks.map { globalCounter("aojit_blocks", current: $0) } ?? "n/a(counter_missing_or_overflow)"
+        let installsField = installs.map { globalCounter("aojit_installs", current: $0) } ?? "n/a(counter_missing_or_overflow)"
+        let hitsField = globalCounter("aojit_hits", current: hitsSum.value)
+        let movedField = moved.map { globalCounter("aojit_moved", current: $0) } ?? "n/a(counter_missing_or_overflow)"
+        return runtimeFields + " aojit=\(aotOn ? "on" : "off") aojit_fallback=\(fallback) "
+            + "aojit_accepted_images=\(parsed.accepted.count) aojit_rejected_images=\(parsed.rejected.count) "
+            + "aojit_blocks_translated_or_looked_up_global=\(blocksField) aojit_installs_global=\(installsField) "
+            + "aojit_hits_global=\(hitsField) aojit_moved_global=\(movedField) "
+            + "aojit_counter_overflow=\(hitsSum.overflowed ? 1 : 0) cache_reset=unavailable(no_counter) "
+            + "compile_time=unavailable(no_per_command_counter) syscall_count=unavailable(no_per_command_counter) "
+            + "fakefs_time=unavailable(no_per_command_counter)"
+    }
+
+    private static func sharedWindowDiagnostics() -> String {
+        var diagnostics = MinisShellObservationDiagnostics()
+        MinisShellObservationCopyDiagnostics(&diagnostics)
+        return "shared_window_scope=process_global active=\(diagnostics.activeParticipants) "
+            + "windows=\(diagnostics.completedWindows) overlap_windows=\(diagnostics.overlappingWindows) "
+            + "last_window_peak=\(diagnostics.lastWindowPeakParticipants) overflow_flags=\(diagnostics.overflowFlags)"
     }
 
     /// Time each real provider attempt, including failures, without changing its
@@ -175,6 +386,7 @@ enum PerfProbe {
         var samples: UInt64 = 0
         var criticalTicks: UInt64 = 0
         var lastJITState: UInt32 = 0
+        var counterOverflowed = false
     }
     nonisolated(unsafe) private static var shell = ShellSummary()
     enum ShellPhase { case beforeScan, afterScan, seal }
@@ -194,11 +406,16 @@ enum PerfProbe {
     static func endShell(peakBytes: UInt64, samples: UInt64, criticalTicks: UInt64,
                          jitState: UInt32, clipped: Bool) {
         lock.lock(); defer { lock.unlock() }
-        shell.commands += 1
-        if clipped { shell.clipped += 1 }
+        if shell.commands == Int.max { shell.counterOverflowed = true } else { shell.commands += 1 }
+        if clipped {
+            if shell.clipped == Int.max { shell.counterOverflowed = true } else { shell.clipped += 1 }
+        }
         shell.sampledPeakBytes = max(shell.sampledPeakBytes, peakBytes)
-        shell.samples &+= samples
-        shell.criticalTicks &+= criticalTicks
+        let (sampleTotal, samplesOverflow) = shell.samples.addingReportingOverflow(samples)
+        shell.samples = samplesOverflow ? UInt64.max : sampleTotal
+        let (tickTotal, ticksOverflow) = shell.criticalTicks.addingReportingOverflow(criticalTicks)
+        shell.criticalTicks = ticksOverflow ? UInt64.max : tickTotal
+        shell.counterOverflowed = shell.counterOverflowed || samplesOverflow || ticksOverflow
         shell.lastJITState = jitState
     }
 
@@ -224,6 +441,8 @@ enum PerfProbe {
         let pipeline = pipelineBuckets
         let shellSample = shell
         shell = ShellSummary()
+        let engineSample = engine
+        engine = EngineSummary()
         toolBuckets.removeAll(keepingCapacity: true)
         agentBuckets.removeAll(keepingCapacity: true)
         pipelineBuckets.removeAll(keepingCapacity: true)
@@ -242,6 +461,9 @@ enum PerfProbe {
             logger.info("[ShellPerf] finished=\(shellSample.commands) clipped=\(shellSample.clipped) last_jit_state=\(state) "
                 + "app_peak_sampled_bytes=\(peak) samples=\(shellSample.samples) critical_ticks=\(shellSample.criticalTicks) "
                 + "pre[\(shellSample.before.metrics)] post[\(shellSample.after.metrics)] seal[\(shellSample.seal.metrics)]")
+        }
+        if engineSample.started > 0 {
+            logger.info("[ShellEnginePerf] \(engineSample.metrics) \(engineRuntimeDiagnostics()) \(sharedWindowDiagnostics())")
         }
         for phase in PipelinePhase.allCases {
             if let bucket = pipeline[phase] {

@@ -23,6 +23,19 @@ typedef struct {
 FOUNDATION_EXPORT void MinisShellObservationBegin(void);
 FOUNDATION_EXPORT MinisShellObservation MinisShellObservationEnd(void);
 
+// Process-wide diagnostics for the existing overlapping observation window.
+// Kept as a separate pointer API so MinisShellObservation's return ABI stays
+// unchanged. Counters are cumulative since process launch; they do not identify
+// a single command when participants overlap.
+typedef struct {
+    uint64_t activeParticipants;
+    uint64_t completedWindows;
+    uint64_t overlappingWindows;
+    uint64_t lastWindowPeakParticipants;
+    uint32_t overflowFlags; // bit 0 participants, bit 1 samples, bit 2 ticks, bit 3 window totals
+} MinisShellObservationDiagnostics;
+FOUNDATION_EXPORT void MinisShellObservationCopyDiagnostics(MinisShellObservationDiagnostics * _Nullable diagnostics);
+
 typedef void (^ISHOutputCallback)(NSData *data);
 typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullable error);
 

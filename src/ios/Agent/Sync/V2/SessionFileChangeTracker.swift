@@ -41,8 +41,49 @@ actor SessionFileChangeTracker {
 
     /// Total events received (diagnostic).
     private(set) var totalRecorded: UInt64 = 0
-    /// Total events ignored (path didn't parse to sessionId+rel).
     private(set) var totalIgnored: UInt64 = 0
+    /// Non-consuming per-session activity generations for shell scan retries.
+    /// They are hints only: readers must retain a complete filesystem fallback
+    /// because fakefs events are asynchronous, lossy, and do not cover native IO.
+    private var shellFileEventGenerations: [String: UInt64] = [:]
+
+    /// Fixed-cardinality diagnostics. No paths, session IDs, or event rows are
+    /// retained or logged by this counter set.
+    struct ShellScanDiagnostics {
+        let fullScans: UInt64
+        let safeBuiltinSkips: UInt64
+        let eventTriggeredRetries: UInt64
+        let incompleteScans: UInt64
+    }
+    private var shellScanFullCount: UInt64 = 0
+    private var shellScanSafeSkipCount: UInt64 = 0
+    private var shellScanEventRetryCount: UInt64 = 0
+    private var shellScanIncompleteCount: UInt64 = 0
+
+    func shellFileEventGeneration(for sessionId: String) -> UInt64 {
+        shellFileEventGenerations[sessionId, default: 0]
+    }
+
+    /// This is intentionally separate from drainAll/drainAllWithMtimeFilter:
+    /// shell observation must never consume the iCloud sync queue.
+    func recordShellScanResult(fullScan: Bool, eventRetries: UInt64, incomplete: Bool) {
+        if fullScan {
+            shellScanFullCount &+= 1
+        } else {
+            shellScanSafeSkipCount &+= 1
+        }
+        shellScanEventRetryCount &+= eventRetries
+        if incomplete { shellScanIncompleteCount &+= 1 }
+    }
+
+    func shellScanDiagnostics() -> ShellScanDiagnostics {
+        ShellScanDiagnostics(
+            fullScans: shellScanFullCount,
+            safeBuiltinSkips: shellScanSafeSkipCount,
+            eventTriggeredRetries: shellScanEventRetryCount,
+            incompleteScans: shellScanIncompleteCount
+        )
+    }
 
     private init() {}
 
@@ -79,6 +120,7 @@ actor SessionFileChangeTracker {
                 lastTouchedAt: Date()
             )
             pending[sid, default: [:]][rel] = change
+            shellFileEventGenerations[sid, default: 0] &+= 1
             accepted += 1
             if isDelete { deletes += 1 } else { upserts += 1 }
             if firstSid == nil { firstSid = sid; firstRel = rel }
