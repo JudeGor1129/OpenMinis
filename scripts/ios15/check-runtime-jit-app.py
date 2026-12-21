@@ -105,7 +105,11 @@ def source_checks():
                           '          && revertTail.contains("publishMeasuredContextUsage()"))').encode()
             new_revert = ('    check("…and after a revert", revertTail.contains("await loadSession()")\n'
                           '          && revertTail.contains("publishMeasuredContextUsage()"))').encode()
-            assert expected.count(old_revert) == 1 and current == expected.replace(old_revert, new_revert, 1), 'unreviewed context measurement fixture drift'
+            assert expected.count(old_revert) == 1
+            expected = expected.replace(old_revert, new_revert, 1)
+            old_window = b'.map { String(compaction[$0.upperBound...].prefix(3000)) } ?? ""'
+            new_window = b'.map { String(compaction[$0.upperBound...].prefix(8_000)) } ?? ""'
+            assert expected.count(old_window) == 1 and current == expected.replace(old_window, new_window, 1), 'unreviewed context measurement fixture drift'
             original=current
         elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'
