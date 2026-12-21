@@ -97,7 +97,15 @@ def source_checks():
                  b'          && !vm.contains("pendingContextSkill")\n'
                  b'          && !vm.contains("contextTriggeredFragment")\n'
                  b'          && vm.contains("var fixedContextCache = FixedContextTokenCache()")\n')
-            assert original.count(old)==1 and current == original.replace(old,new,1), 'unreviewed context measurement fixture drift'
+            expected = original.replace(old, new, 1)
+            # The revert contract remains the same; allow only its assertion to
+            # avoid pinning an incidental explanatory comment between the call
+            # and the measured-publication contract.
+            old_revert = ('    check("…and after a revert", revertTail.contains("await loadSession()\\n        // [T-ctx-measure-outbound]")\n'
+                          '          && revertTail.contains("publishMeasuredContextUsage()"))').encode()
+            new_revert = ('    check("…and after a revert", revertTail.contains("await loadSession()")\n'
+                          '          && revertTail.contains("publishMeasuredContextUsage()"))').encode()
+            assert expected.count(old_revert) == 1 and current == expected.replace(old_revert, new_revert, 1), 'unreviewed context measurement fixture drift'
             original=current
         elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'
