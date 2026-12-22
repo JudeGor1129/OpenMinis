@@ -82,9 +82,15 @@ assert engine.count('Self.nativeInspection(request: request, provider: providerI
 assert '$0.id == request.provider' in engine
 chat=Path('src/ios/Agent/Chat/AIChatViewModel+BuildTools.swift').read_text()
 assert chat.count('request.provider?.isNativeEmbedded == true') == 2
-assert 'guard safeInstallPath, installName == rootlessInstallName else' in m
+assert 'guard safeInstallPath, installName == expectedInstallName else' in m
+assert 'self.installName(for: packageScheme)' in m and 'scheme.tweakInstallNamePrefix + installPath' in m
+settings=Path('src/ios/Views/Rootfs/RootfsBuildSettingsView.swift').read_text()
+assert '@AppStorage(EmbeddedTheosPackageScheme.preferenceKey)' in settings
+assert 'EmbeddedTheosPackageScheme.preferenceKey' in chat and 'packageScheme: packageScheme' in chat
+assert 'provider == .embeddedTheos' in chat and '"provider", "package_scheme", "configuration"' in chat
 workflow=Path('.github/workflows/ios15.yml').read_text()
 assert workflow.count('bash scripts/ios15/check-native-build-entry.sh --require-swift') == 2
 assert Path('toolchain-build/scripts/test-native-build-entry.swift').is_file()
 print('PASS: BuildProvider seam, high-level tools, exit-code truth gates, verification, cache persistence and remote metadata wiring.')
 PY
+python3 -B scripts/ios15/test-deb-layout.py

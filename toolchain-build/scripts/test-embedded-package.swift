@@ -185,6 +185,59 @@ enum PackageContracts {
         let controlText = try EmbeddedTheosDebPackage.control(packageID: "com.minis.contract", name: "Contract",
             version: "1.0", maintainer: "Contract tests", description: "Immutable signed-byte verification fixture",
             depends: "firmware (>= 15.0)")
+        // Scheme switching changes the native link contract and the archive,
+        // not the selected slices. These are non-executed, synthetic bytes.
+        let rh = EmbeddedTheosPackageScheme.roothide
+        let relativeName = "Library/MobileSubstrate/DynamicLibraries/ContractTweak.dylib"
+        let loaderID = "@loader_path/.jbroot/" + relativeName
+        let rhThin = MachOFixture.image(filetype: 6, installName: loaderID)
+        _ = try EmbeddedAdapterArtifact.inspect(rhThin, name: m.dylibName, filetype: 6,
+                                              expectedInstallName: loaderID, expectedRPaths: [])
+        var rhLinked = rhThin
+        for path in rh.driverRPaths { rhLinked = MachOFixture.adding(MachOFixture.rpathCommand(path), to: rhLinked) }
+        _ = try EmbeddedAdapterArtifact.inspect(rhLinked, name: m.dylibName, filetype: 6,
+                                              expectedInstallName: loaderID, expectedRPaths: rh.driverRPaths)
+        try rejects("RootHide rpath rewritten to fixed bootstrap") {
+            _ = try EmbeddedAdapterArtifact.inspect(rhLinked, name: m.dylibName, filetype: 6,
+                                                   expectedInstallName: loaderID,
+                                                   expectedRPaths: ["/var/jb/Library/Frameworks", "@loader_path/.jbroot/usr/lib"])
+        }
+        try rejects("extra search path") {
+            _ = try EmbeddedAdapterArtifact.inspect(rhLinked, name: m.dylibName, filetype: 6,
+                                                   expectedInstallName: loaderID, expectedRPaths: [])
+        }
+        try rejects("different scheme install ID") {
+            _ = try EmbeddedAdapterArtifact.inspect(rhThin, name: m.dylibName, filetype: 6,
+                                                   expectedInstallName: "/var/jb/" + relativeName)
+        }
+        try rejects("missing planned rpaths") {
+            _ = try EmbeddedAdapterArtifact.inspect(rhThin, name: m.dylibName, filetype: 6,
+                                                   expectedInstallName: loaderID, expectedRPaths: rh.driverRPaths)
+        }
+        let converted = try EmbeddedTheosControlMetadata.parse(controlText, scheme: rh, switchingScheme: true)
+        try require(converted.filename.hasSuffix("_iphoneos-arm64e.deb") &&
+                    converted.controlText.contains("Architecture: iphoneos-arm64e\n"), "RootHide control")
+        let rhEntry = EmbeddedTheosDebEntry(path: relativeName, bytes: rhLinked, mode: 0o755)
+        let rhDeb = try EmbeddedTheosDebPackage.build(files: [rhEntry], controlText: converted.controlText, scheme: rh)
+        let rhFiles = try EmbeddedTheosDebPackage.inspect(rhDeb, scheme: rh)
+        try require(rhFiles == [relativeName], "RootHide archive used a fixed prefix")
+        try rhDeb.write(to: fixtureURL.deletingLastPathComponent().appendingPathComponent("contract-roothide.deb"))
+        func rejectsArchive(_ label: String, _ body: () throws -> Void) throws {
+            do { try body() } catch is EmbeddedTheosDebPackageError { checks += 1; return }
+            throw PackageContractFailure(description: "accepted invalid scheme: " + label)
+        }
+        try rejectsArchive("cross-scheme read") { _ = try EmbeddedTheosDebPackage.inspect(rhDeb) }
+        for badControl in [controlText, converted.controlText + "architecture: iphoneos-arm64e\n"] {
+            try rejectsArchive("wrong or duplicate control field") {
+                _ = try EmbeddedTheosDebPackage.build(files: [rhEntry], controlText: badControl, scheme: rh)
+            }
+        }
+        for badPath in ["var/jb/" + relativeName, "Library/.jbroot/foo", "/usr/foo", "usr/../foo", "DEBIAN/control", "rootfs/etc/hosts"] {
+            try rejectsArchive(badPath) {
+                let entry = EmbeddedTheosDebEntry(path: badPath, bytes: rhThin, mode: 0o755)
+                _ = try EmbeddedTheosDebPackage.build(files: [entry], controlText: converted.controlText, scheme: rh)
+            }
+        }
         let signedPath = "var/jb/Library/MobileSubstrate/DynamicLibraries/PetSmoke.dylib"
         let signedRequirement = EmbeddedTheosSigningRequirement(path: signedPath, name: "PetSmoke.dylib",
             filetype: 6, entitlements: nil)

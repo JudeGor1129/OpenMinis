@@ -225,7 +225,25 @@ struct NativeEntryContracts {
             let result = try EmbeddedTheosManifestParser.inspect(makefile: input)
             try require(result.targets[0].architectures == expected, "parser lost ARCHS: " + declaration)
             try result.targets[0].validate()
+            let switched = try EmbeddedTheosManifestParser.inspect(makefile: input, schemeOverride: .roothide)
+            try require(switched.packageScheme == .roothide && switched.targets[0].architectures == expected,
+                        "switching scheme changed Mach-O ARCHS: " + declaration)
+            try switched.targets[0].validate(packageScheme: .roothide)
+            try require(switched.targets[0].installName == "@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/MinisSmoke.dylib",
+                        "RootHide install ID must be relative to the bootstrap")
+            try rejects(switched.targets[0])
         }
+        let declared = makefile.replacingOccurrences(of: "rootless", with: "roothide")
+        let hidden = try EmbeddedTheosManifestParser.inspect(makefile: declared)
+        try require(hidden.packageScheme == .roothide && hidden.packageScheme.debArchitecture == "iphoneos-arm64e",
+                    "Makefile selection lost")
+        let back = try EmbeddedTheosManifestParser.inspect(makefile: declared, schemeOverride: .rootless)
+        try require(back == graph, "reverse scheme selection did not preserve the project")
+        let unknown = makefile.replacingOccurrences(of: "rootless", with: "other")
+        do {
+            _ = try EmbeddedTheosManifestParser.inspect(makefile: unknown, schemeOverride: .roothide)
+            try require(false, "unknown Makefile scheme silently overridden")
+        } catch is EmbeddedTheosManifestError { }
         let defaultGraph = try EmbeddedTheosManifestParser.inspect(makefile:
             makefile.replacingOccurrences(of: "ARCHS = arm64 arm64e", with: ""))
         try require(defaultGraph.targets[0].architectures == [.arm64, .arm64e], "missing ARCHS changed legacy default")

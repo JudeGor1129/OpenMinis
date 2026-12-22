@@ -61,4 +61,33 @@ assert hashlib.sha256(fat).hexdigest() == evidence['universal']['sha256']
 assert hashlib.sha256(deb).hexdigest() == evidence['sha256']
 assert evidence['bytes'] == len(deb)
 print('PASS: independent Python ar/ustar/plist/FAT payload, permissions and per-slice hashes')
+# Cross-check Swift's alternative scheme without trusting Swift's reader.
+import subprocess
+rh = root/'contract-roothide.deb'
+def member(name):
+    return tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['ar', 'p', str(rh), name])), mode='r:')
+with member('control.tar') as tar:
+    fields = tar.extractfile('control').read().decode().splitlines()
+    assert [s for s in fields if s.lower().startswith('architecture:')] == ['Architecture: iphoneos-arm64e']
+with member('data.tar') as tar:
+    path = 'Library/MobileSubstrate/DynamicLibraries/ContractTweak.dylib'
+    assert tar.getnames() == ['Library', 'Library/MobileSubstrate', path.rsplit('/', 1)[0], path]
+    assert tar.getmember(path).isfile() and tar.getmember(path).mode == 0o755
+    thin = tar.extractfile(path).read()
+magic, cpu, subtype, kind, count, size = struct.unpack_from('<6I', thin)
+assert (magic, cpu, subtype, kind) == (0xfeedfacf, 0x100000c, 0, 6)
+off, ids, rpaths = 32, [], []
+for _ in range(count):
+    cmd, length = struct.unpack_from('<II', thin, off)
+    assert length >= 8 and off + length <= 32 + size <= len(thin)
+    if cmd in (0xd, 0x8000001c):
+        start = struct.unpack_from('<I', thin, off + 8)[0]
+        assert (24 if cmd == 0xd else 12) <= start < length
+        value, terminator, _ = thin[off+start:off+length].partition(b'\0')
+        assert terminator
+        (ids if cmd == 0xd else rpaths).append(value.decode())
+    off += length
+assert off == 32 + size and ids == ['@loader_path/.jbroot/' + path]
+assert rpaths == ['@loader_path/.jbroot/Library/Frameworks', '@loader_path/.jbroot/usr/lib']
+print('PASS: independent RootHide control, relative layout, arm64 thin slice, loader ID and RPATHs')
 print('NOTE: synthetic container evidence only; no native compiler or plugin runtime claim')

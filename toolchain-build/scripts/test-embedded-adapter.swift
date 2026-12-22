@@ -159,6 +159,12 @@ enum MachOFixture {
         var data = u32(command) + u32(UInt32(size)) + u32(24) + u32(0) + u32(0x10000) + u32(0x10000)
         data.append(text); data.append(Data(repeating: 0, count: size - data.count)); return data
     }
+    static func rpathCommand(_ path: String) -> Data {
+        var text = Data(path.utf8); text.append(0)
+        let size = (12 + text.count + 7) & ~7
+        var data = u32(0x8000001c) + u32(UInt32(size)) + u32(12)
+        data.append(text); data.append(Data(repeating: 0, count: size - data.count)); return data
+    }
     static func classicDyldInfoCommand() -> Data {
         var data = u32(0x80000022) + u32(48)
         data.append(Data(repeating: 0, count: 40))

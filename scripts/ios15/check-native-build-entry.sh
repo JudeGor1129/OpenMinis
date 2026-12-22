@@ -23,7 +23,9 @@ assert 'var isNativeEmbedded: Bool' in models
 assert tools.count('request.provider?.isNativeEmbedded == true')==2
 assert tools.count('Self.nativeInspection(request: request, provider: providerID)')==2
 assert '$0.id == request.provider' in tools
-assert 'installName == rootlessInstallName' in models
+assert 'let expectedInstallName = self.installName(for: packageScheme)' in models
+assert 'guard safeInstallPath, installName == expectedInstallName else' in models
+assert 'schemeOverride ?? manifestScheme' in models
 for token in ['testNativeWorkspaceRouting', 'testTargetAndParser', 'testLocalizedErrors']:
  assert token in Path('toolchain-build/scripts/test-native-build-entry.swift').read_text()
 parts=[between('EmbeddedToolchainBuildProvider.swift','enum EmbeddedToolchainArchitecture:','enum EmbeddedToolchainLanguage:'),
@@ -46,3 +48,9 @@ swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
   toolchain-build/scripts/test-native-build-entry.swift -o "$TMP/native-entry-contract"
 "$TMP/native-entry-contract"
 echo 'PASS: actual build/runTests, Theos parser and error contracts executed (spies; no LLVM/output execution).'
+# Separate binary: the routing test above deliberately uses an ArtifactVerifier spy.
+swiftc -swift-version 6 -strict-concurrency=complete -parse-as-library \
+  "$TMP/Dependencies.swift" src/ios/Agent/Build/BuildModels.swift \
+  src/ios/Agent/Build/BuildVerification.swift \
+  toolchain-build/scripts/test-deb-verifier.swift -o "$TMP/deb-verifier-contract"
+"$TMP/deb-verifier-contract"

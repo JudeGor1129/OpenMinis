@@ -181,7 +181,9 @@ require("static func verifySignatures(" in deb_package and
         "signed payload missing or duplicated" in deb_package,
         "the finished DEB must be re-read and every generated slice signature re-verified")
 require("EmbeddedTheosSigningRequirement(path: installed, name: containerName" in theos_provider and
-        "let signedSlices = try EmbeddedTheosDebPackage.verifySignatures(deb, requirements: requirements)" in theos_provider and
+        "let signedSlices = try EmbeddedTheosDebPackage.verifySignatures( deb, requirements: requirements, scheme: prepared.project.packageScheme)" in ' '.join(theos_provider.split()) and
+        "delivery.deb, requirements: delivery.signingRequirements, scheme: prepared.project.packageScheme)" in ' '.join(theos_provider.split()) and
+        "try validate(requirement.path, scheme: scheme)" in deb_package and
         "requirements.reduce(0) { $0 + $1.architectures.count }" in theos_provider and
         "signedSlices.count == expectedSignedSlices" in theos_provider and
         "architectures: target.architectures" in theos_provider and

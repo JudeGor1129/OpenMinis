@@ -132,14 +132,25 @@ struct EmbeddedAdapterArtifact: Codable, Sendable {
     static func inspect(_ data: Data, name: String, filetype: UInt32,
                         architecture: EmbeddedToolchainArchitecture = .arm64,
                         fixupPolicy: FixupPolicy = .any,
-                        expectedInstallName: String? = nil) throws -> Self {
+                        expectedInstallName: String? = nil,
+                        expectedRPaths: [String]? = nil) throws -> Self {
         func invalid(_ rule: String = "structure", line: Int = #line) -> EmbeddedAdapterError {
             .poisoned("Mach-O output rejected: \(rule) (check_line=\(line))")
         }
         guard [UInt32(1), 2, 6].contains(filetype) else { throw invalid("unexpected_filetype=\(filetype)") }
         let requiredInstallName = expectedInstallName ?? "@rpath/" + name
         if let expectedInstallName {
-            let pathParts = Array(expectedInstallName.split(separator: "/", omittingEmptySubsequences: false).dropFirst())
+            let rootlessPrefix = "/var/jb/"
+            let roothidePrefix = "@loader_path/.jbroot/"
+            let relative: Substring
+            if expectedInstallName.hasPrefix(rootlessPrefix) {
+                relative = expectedInstallName.dropFirst(rootlessPrefix.count)
+            } else if expectedInstallName.hasPrefix(roothidePrefix) {
+                relative = expectedInstallName.dropFirst(roothidePrefix.count)
+            } else {
+                relative = ""
+            }
+            let pathParts = relative.split(separator: "/", omittingEmptySubsequences: false)
             let validDirectory = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"
             let validDylibName = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,69}$"
             let safeDirectories = pathParts.dropLast().allSatisfy {
@@ -150,10 +161,10 @@ struct EmbeddedAdapterArtifact: Codable, Sendable {
             } ?? false
             let safeComponents = !pathParts.isEmpty && safeDirectories && safeFileName
             guard filetype == 6, expectedInstallName.utf8.count <= 200,
-                  expectedInstallName.hasPrefix("/var/jb/"),
+                  expectedInstallName.hasPrefix(rootlessPrefix) || expectedInstallName.hasPrefix(roothidePrefix),
                   !expectedInstallName.contains("\\"), !expectedInstallName.contains("\0"),
                   expectedInstallName.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
-                  pathParts.count >= 3, pathParts.count <= 10,
+                  (1...8).contains(pathParts.count),
                   safeComponents, expectedInstallName.hasSuffix("/" + name) else {
                 throw invalid("unsafe_expected_install_name")
             }
@@ -175,6 +186,7 @@ struct EmbeddedAdapterArtifact: Codable, Sendable {
         var hasSegment = false
         var dependencies: [String] = []
         var installNames: [String] = []
+        var rpathIndex = 0
         var symbolCount: UInt64?
         var symbolRanges: [(UInt64, UInt64)] = []
         var optimizationHintRange: (UInt64, UInt64)?
@@ -250,7 +262,12 @@ struct EmbeddedAdapterArtifact: Codable, Sendable {
                       let string = String(data: data[(cursor + offset)..<nul], encoding: .utf8) else { throw invalid() }
                 if command == 0xc { dependencies.append(string) }
                 else if command == 0xd { installNames.append(string) }
-                // LC_LOAD_DYLINKER / LC_RPATH: bounds-validated only, never trusted as output metadata.
+                else if command == 0x8000001c, let expectedRPaths {
+                    guard rpathIndex < expectedRPaths.count, string == expectedRPaths[rpathIndex] else {
+                        throw invalid("unexpected_rpath")
+                    }
+                    rpathIndex += 1
+                }
             } else if command == 0x2 {
                 guard size == 24, symbolCount == nil else { throw invalid() }
                 let symbols = UInt64(word(cursor + 8)), count = UInt64(word(cursor + 12))
@@ -324,6 +341,9 @@ struct EmbeddedAdapterArtifact: Codable, Sendable {
             cursor += size
         }
         guard cursor == end, hasSegment else { throw invalid() }
+        if let expectedRPaths, rpathIndex != expectedRPaths.count {
+            throw invalid("missing_rpath")
+        }
         switch fixupPolicy {
         case .any:
             break

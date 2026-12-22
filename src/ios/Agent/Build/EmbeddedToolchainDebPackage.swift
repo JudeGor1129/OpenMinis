@@ -183,7 +183,7 @@ enum EmbeddedTheosDebPackageError: Error, Equatable, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidMetadata: return "Theos package metadata is invalid or unbounded"
-        case .unsafePath(let path): return "Theos package payload path is not rootless-safe: \(path)"
+        case .unsafePath(let path): return "Theos package payload path is not safe for the selected scheme: \(path)"
         case .emptyPayload: return "Theos package has no payload files"
         case .tooLarge: return "Theos package exceeds the byte budget"
         case .invalidPackage(let detail): return "Theos package structure is invalid: \(detail)"
@@ -199,9 +199,14 @@ enum EmbeddedTheosDebPackage {
     static let maxBytes = 48 * 1024 * 1024
     static let rootlessPrefix = "var/jb/"
 
+    static func payloadPrefix(for scheme: EmbeddedTheosPackageScheme) -> String {
+        scheme.payloadPrefix
+    }
+
     static func control(packageID: String, name: String, version: String,
                         maintainer: String, description: String,
-                        depends: String) throws -> String {
+                        depends: String,
+                        scheme: EmbeddedTheosPackageScheme = .rootless) throws -> String {
         func singleLine(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.count <= 256 &&
                 value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
@@ -213,17 +218,18 @@ enum EmbeddedTheosDebPackage {
             throw EmbeddedTheosDebPackageError.invalidMetadata
         }
         return "Package: \(packageID)\nName: \(name)\nVersion: \(version)\n" +
-            "Architecture: iphoneos-arm64\nMaintainer: \(maintainer)\n" +
+            "Architecture: \(scheme.debArchitecture)\nMaintainer: \(maintainer)\n" +
             "Description: \(description)\nSection: Tweaks\nPriority: optional\n" +
             "Depends: \(depends)\n"
     }
 
     static func build(files: [EmbeddedTheosDebEntry], controlText: String,
-                      maintainerScripts: [String: String] = [:]) throws -> Data {
+                      maintainerScripts: [String: String] = [:],
+                      scheme: EmbeddedTheosPackageScheme = .rootless) throws -> Data {
         guard !files.isEmpty else { throw EmbeddedTheosDebPackageError.emptyPayload }
         var seen = Set<String>()
         for file in files {
-            try validate(file.path)
+            try validate(file.path, scheme: scheme)
             guard seen.insert(file.path).inserted, (0...0o777).contains(file.mode), !file.bytes.isEmpty else {
                 throw EmbeddedTheosDebPackageError.unsafePath(file.path)
             }
@@ -263,14 +269,14 @@ enum EmbeddedTheosDebPackage {
         let deb = try PackageArchive.ar([("debian-binary", Data("2.0\n".utf8)),
                                          ("control.tar", control), ("data.tar", payload)])
         guard deb.count <= maxBytes else { throw EmbeddedTheosDebPackageError.tooLarge }
-        _ = try inspect(deb)
+        _ = try inspect(deb, scheme: scheme)
         return deb
     }
 
-    /// Structural read-back: verifies ar members, control layout and that every
-    /// payload file stays inside the rootless /var/jb prefix.
+    /// Structural read-back: verifies ar members, control layout and the
+    /// scheme-specific payload root (fixed /var/jb or bootstrap-relative paths).
     @discardableResult
-    static func inspect(_ deb: Data) throws -> [String] {
+    static func inspect(_ deb: Data, scheme: EmbeddedTheosPackageScheme = .rootless) throws -> [String] {
         guard deb.count <= maxBytes else { throw EmbeddedTheosDebPackageError.tooLarge }
         let archives = try PackageArchive.readAr(deb)
         guard archives.map(\.0) == ["debian-binary", "control.tar", "data.tar"],
@@ -284,21 +290,28 @@ enum EmbeddedTheosDebPackage {
             throw EmbeddedTheosDebPackageError.invalidPackage("control.tar layout")
         }
         let payload = try PackageArchive.readTar(archives[2].1)
-        guard !payload.isEmpty else { throw EmbeddedTheosDebPackageError.emptyPayload }
-        for entry in payload where !entry.directory {
-            guard entry.path.hasPrefix(rootlessPrefix), entry.mode == 0o755 || entry.mode == 0o644 else {
-                throw EmbeddedTheosDebPackageError.invalidPackage("payload file \(entry.path)")
+        guard payload.contains(where: { !$0.directory }) else { throw EmbeddedTheosDebPackageError.emptyPayload }
+        for entry in payload {
+            guard scheme.acceptsPayloadPath(entry.path, isDirectory: entry.directory),
+                  (entry.directory && entry.mode == 0o755) ||
+                    (!entry.directory && (entry.mode == 0o755 || entry.mode == 0o644)) else {
+                throw EmbeddedTheosDebPackageError.invalidPackage("payload file/directory \(entry.path)")
             }
         }
-        return payload.map(\.path)
+        guard let controlText = String(data: control[0].bytes, encoding: .utf8),
+              try EmbeddedTheosControlMetadata.parse(controlText, scheme: scheme).controlText == controlText else {
+            throw EmbeddedTheosDebPackageError.invalidPackage("noncanonical control or Architecture does not match package scheme")
+        }
+        return payload.filter { !$0.directory }.map(\.path)
     }
 
     /// Independently verifies the actual FAT slices read back from the finished
     /// DEB. This proves generated Mach-O signatures, not a DEB-container signature,
     /// developer identity, trust-cache admission or successful device loading.
     static func verifySignatures(_ deb: Data,
-                                 requirements: [EmbeddedTheosSigningRequirement]) throws -> [EmbeddedTheosSignedSlice] {
-        _ = try inspect(deb)
+                                 requirements: [EmbeddedTheosSigningRequirement],
+                                 scheme: EmbeddedTheosPackageScheme = .rootless) throws -> [EmbeddedTheosSignedSlice] {
+        _ = try inspect(deb, scheme: scheme)
         guard !requirements.isEmpty, requirements.count <= 32,
               Set(requirements.map(\.path)).count == requirements.count else {
             throw EmbeddedTheosDebPackageError.invalidPackage("signature requirements are empty or duplicated")
@@ -307,7 +320,7 @@ enum EmbeddedTheosDebPackage {
         let payload = try PackageArchive.readTar(archives[2].1)
         var evidence: [EmbeddedTheosSignedSlice] = []
         for requirement in requirements {
-            try validate(requirement.path)
+            try validate(requirement.path, scheme: scheme)
             let matches = payload.filter { !$0.directory && $0.path == requirement.path }
             guard matches.count == 1 else {
                 throw EmbeddedTheosDebPackageError.invalidPackage("signed payload missing or duplicated: \(requirement.path)")
@@ -332,13 +345,8 @@ enum EmbeddedTheosDebPackage {
         return evidence
     }
 
-    private static func validate(_ path: String) throws {
-        guard path.hasPrefix(rootlessPrefix), !path.hasSuffix("/"), !path.contains("//"),
-              path.utf8.count <= 200, !path.contains("\\") else {
-            throw EmbeddedTheosDebPackageError.unsafePath(path)
-        }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+    private static func validate(_ path: String, scheme: EmbeddedTheosPackageScheme = .rootless) throws {
+        guard scheme.acceptsPayloadPath(path, isDirectory: false) else {
             throw EmbeddedTheosDebPackageError.unsafePath(path)
         }
     }
@@ -356,10 +364,13 @@ struct EmbeddedTheosControlMetadata: Equatable, Sendable {
     let maintainer: String
     let description: String
     let depends: String
+    let packageScheme: EmbeddedTheosPackageScheme
 
-    static func parse(_ text: String) throws -> EmbeddedTheosControlMetadata {
+    static func parse(_ text: String, scheme: EmbeddedTheosPackageScheme = .rootless,
+                      switchingScheme: Bool = false) throws -> EmbeddedTheosControlMetadata {
         guard text.utf8.count <= maxBytes else { throw EmbeddedTheosDebPackageError.invalidMetadata }
         var fields: [String: String] = [:]
+        var seen = Set<String>()
         for raw in text.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if line.isEmpty { continue }
@@ -368,11 +379,11 @@ struct EmbeddedTheosControlMetadata: Equatable, Sendable {
             guard let colon = line.firstIndex(of: ":") else { throw EmbeddedTheosDebPackageError.invalidMetadata }
             let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty,
+            guard !key.isEmpty, seen.insert(key.lowercased()).inserted,
                   key.range(of: "^[A-Za-z][A-Za-z0-9-]{0,31}$", options: .regularExpression) != nil else {
                 throw EmbeddedTheosDebPackageError.invalidMetadata
             }
-            fields[key] = value
+            fields[key.lowercased() == "architecture" ? "Architecture" : key] = value
         }
         func singleLine(_ value: String, _ limit: Int) -> Bool {
             !value.isEmpty && value.utf8.count <= limit && value.unicodeScalars.allSatisfy {
@@ -389,15 +400,25 @@ struct EmbeddedTheosControlMetadata: Equatable, Sendable {
             throw EmbeddedTheosDebPackageError.invalidMetadata
         }
         let depends = fields["Depends"].flatMap { singleLine($0, 256) ? $0 : nil } ?? defaultDepends
+        if let architecture = fields["Architecture"], architecture != scheme.debArchitecture {
+            // Only an explicit source-project switch may normalize a known
+            // bootstrap architecture. Archive verification never opts in.
+            guard switchingScheme, EmbeddedTheosPackageScheme.allCases.contains(where: {
+                $0.debArchitecture == architecture
+            }) else {
+                throw EmbeddedTheosDebPackageError.invalidPackage("control Architecture must be \(scheme.debArchitecture) for \(scheme.rawValue)")
+            }
+        }
         return EmbeddedTheosControlMetadata(packageID: packageID, name: name, version: version,
-                                            maintainer: maintainer, description: description, depends: depends)
+                                            maintainer: maintainer, description: description, depends: depends,
+                                            packageScheme: scheme)
     }
 
-    var filename: String { packageID + "_" + version + "_iphoneos-arm64.deb" }
+    var filename: String { packageID + "_" + version + "_" + packageScheme.debArchitecture + ".deb" }
 
     var controlText: String {
         "Package: \(packageID)\nName: \(name)\nVersion: \(version)\n" +
-            "Architecture: iphoneos-arm64\nMaintainer: \(maintainer)\n" +
+            "Architecture: \(packageScheme.debArchitecture)\nMaintainer: \(maintainer)\n" +
             "Description: \(description)\nSection: Tweaks\nPriority: optional\n" +
             "Depends: \(depends)\n"
     }
@@ -425,7 +446,7 @@ enum EmbeddedTheosFilterPlist {
 }
 
 struct EmbeddedTheosLayoutEntry: Equatable, Sendable {
-    /// Path relative to the rootless prefix, e.g. "Library/LaunchDaemons/a.plist".
+    /// Path relative to the selected rootless bootstrap, e.g. "Library/LaunchDaemons/a.plist".
     let path: String
     let bytes: Data
     let mode: Int

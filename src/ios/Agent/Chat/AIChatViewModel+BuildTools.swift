@@ -10,7 +10,8 @@ extension AIChatViewModel {
                 parameters: [
                     "tool_title": title,
                     "project_path": AgentToolParam(type: .string, description: "Absolute iSH path; native providers require the project under /var/minis/workspace in the active session workspace."),
-                    "provider": AgentToolParam(type: .string, description: "Optional provider. Use embedded_toolchain for the native no-shell path.", enumValues: BuildProviderID.allCases.map(\.rawValue)),
+                    "provider": AgentToolParam(type: .string, description: "Optional provider. Use embedded_theos for declarative Theos builds.", enumValues: BuildProviderID.allCases.map(\.rawValue)),
+                    "package_scheme": AgentToolParam(type: .string, description: "Only with provider=embedded_theos. Omit to use the user's Theos setting (default: Makefile). Specify rootless or roothide only when requested; overrides the setting and the declared scheme for this build, not ARCHS. No RootHide API devkit.", enumValues: EmbeddedTheosPackageScheme.allCases.map(\.rawValue)),
                     "configuration": AgentToolParam(type: .string, description: "Build configuration such as Debug or Release (default Debug)."),
                     "toolchain": AgentToolParam(type: .string, description: "Toolchain identity. Default auto probes the selected provider and includes it in the cache fingerprint."),
                     "command": AgentToolParam(type: .string, description: "Optional explicit build command. Never include credentials; configure them in the provider environment."),
@@ -24,7 +25,7 @@ extension AIChatViewModel {
                     "workflow_inputs": AgentToolParam(type: .string, description: "Optional JSON object of non-sensitive workflow_dispatch inputs. Credentials are refused; use GitHub secrets."),
                 ],
                 required: ["tool_title", "project_path"],
-                propertyOrdering: ["tool_title", "project_path", "provider", "configuration", "toolchain", "command", "test_command", "artifact_paths", "timeout", "cache_policy", "attempt", "max_attempts", "workflow", "workflow_inputs"]
+                propertyOrdering: ["tool_title", "project_path", "provider", "package_scheme", "configuration", "toolchain", "command", "test_command", "artifact_paths", "timeout", "cache_policy", "attempt", "max_attempts", "workflow", "workflow_inputs"]
             ),
             AgentToolDefinition(
                 name: "run_tests",
@@ -53,7 +54,7 @@ extension AIChatViewModel {
             ),
             AgentToolDefinition(
                 name: "verify_artifact",
-                description: "Verify a real IPA, DEB or binary: existence, non-zero size, SHA-256 and archive listing; inspect Mach-O architecture, encryption and signature when tools are available; parse DEB control and check rootless /var/jb payload paths. Capability gaps are reported as unavailable, never fabricated.",
+                description: "Verify a real IPA, DEB or binary: existence, non-zero size, SHA-256 and archive listing; inspect Mach-O architecture, encryption and signature when tools are available; parse DEB control and check Rootless or RootHide layout. Debian architecture does not identify Mach-O slices. Capability gaps are reported as unavailable, never fabricated.",
                 parameters: [
                     "tool_title": title,
                     "path": AgentToolParam(type: .string, description: "Artifact path in iSH/Linux."),
@@ -155,6 +156,19 @@ extension AIChatViewModel {
             guard let parsed = BuildProviderID(rawValue: raw) else { throw BuildToolError.invalidArguments("Unknown provider: \(raw)") }
             provider = parsed
         } else { provider = nil }
+        let packageScheme: EmbeddedTheosPackageScheme?
+        if args["package_scheme"] != nil {
+            guard !forTestsOnly, provider == .embeddedTheos,
+                  let raw = nonEmpty(args["package_scheme"] as? String),
+                  let parsed = EmbeddedTheosPackageScheme(rawValue: raw) else {
+                throw BuildToolError.invalidArguments("package_scheme requires build_project with embedded_theos and rootless or roothide.")
+            }
+            packageScheme = parsed
+        } else if provider == .embeddedTheos && !forTestsOnly {
+            // Snapshot the preference before the request leaves the UI actor.
+            let choice = UserDefaults.standard.string(forKey: EmbeddedTheosPackageScheme.preferenceKey) ?? ""
+            packageScheme = EmbeddedTheosPackageScheme(rawValue: choice)
+        } else { packageScheme = nil }
         let cacheRaw = (args["cache_policy"] as? String) ?? "use"
         guard let cache = BuildCachePolicy(rawValue: cacheRaw) else { throw BuildToolError.invalidArguments("Invalid cache_policy.") }
         let workflowInputs = try parseWorkflowInputs(args["workflow_inputs"] as? String)
@@ -162,6 +176,7 @@ extension AIChatViewModel {
         return BuildRequest(
             projectPath: path,
             provider: provider,
+            packageScheme: packageScheme,
             configuration: nonEmpty(args["configuration"] as? String) ?? "Debug",
             toolchain: nonEmpty(args["toolchain"] as? String) ?? "auto",
             command: nonEmpty(args["command"] as? String),

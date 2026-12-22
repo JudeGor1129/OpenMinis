@@ -167,7 +167,7 @@ enum ArtifactVerifier {
         if command -v sha256sum >/dev/null 2>&1; then sha="$(sha256sum "$artifact" | awk '{print $1}')"; emit SHA256 "$sha"; cap sha256 verified sha256sum
         elif command -v shasum >/dev/null 2>&1; then sha="$(shasum -a 256 "$artifact" | awk '{print $1}')"; emit SHA256 "$sha"; cap sha256 verified shasum
         else cap sha256 unavailable 'sha256sum/shasum missing'; emit ERROR 'SHA-256 capability unavailable.'; fi
-        tmp="${TMPDIR:-/tmp}/minis-artifact-$$"; rm -rf "$tmp"; mkdir -p "$tmp"
+        tmp="$(mktemp -d "${TMPDIR:-/tmp}/minis-artifact.XXXXXX")" || { emit ERROR 'Temporary directory unavailable.'; exit 1; }
         list="$tmp/archive.list"; control="$tmp/control"; macho="$artifact"
         if test "$kind" = ipa; then
           macho=""
@@ -190,19 +190,44 @@ enum ArtifactVerifier {
           else cap archive failed 'unzip missing or archive unreadable'; emit ERROR 'IPA archive is unreadable.'; fi
         elif test "$kind" = deb; then
           macho=""
-          if command -v dpkg-deb >/dev/null 2>&1 && dpkg-deb -c "$artifact" >"$tmp/deb.list.raw" 2>/dev/null; then
-            cap archive verified dpkg-deb
-            dpkg-deb -f "$artifact" >"$control" 2>/dev/null || true
-            sed -E 's#^.* \\.?/#/#' "$tmp/deb.list.raw" >"$list"
+          export LC_ALL=C
+          raw="$tmp/deb.list.raw"
+          # BSD and GNU tar have different verbose columns. Read names verbatim
+          # from -t; use only the type character from the corresponding -tv row.
+          names="$tmp/deb.names"
+          if command -v dpkg-deb >/dev/null 2>&1; then
+            # dpkg-deb -c/-f invoke GNU-specific tar flags internally. Ask for
+            # the raw streams instead, with no extraction into the filesystem.
+            read_control() { dpkg-deb --ctrl-tarfile "$artifact" 2>/dev/null | tar -xO -f - "$1" >"$control" 2>/dev/null && test -s "$control"; }
+            if { read_control ./control || read_control control; } &&
+               dpkg-deb --fsys-tarfile "$artifact" 2>/dev/null | tar -tvf - >"$raw" 2>/dev/null &&
+               dpkg-deb --fsys-tarfile "$artifact" 2>/dev/null | tar -tf - >"$names" 2>/dev/null; then
+              cap archive verified dpkg-deb
+            else emit ERROR 'DEB archive is unreadable.'; fi
           elif command -v ar >/dev/null 2>&1 && ar t "$artifact" >"$tmp/ar.list" 2>/dev/null; then
-            member="$(grep '^control.tar' "$tmp/ar.list" | head -1)"; data_member="$(grep '^data.tar' "$tmp/ar.list" | head -1)"
-            if test -n "$member" && test -n "$data_member" && ar p "$artifact" "$member" | tar -xO -f - ./control >"$control" 2>/dev/null && ar p "$artifact" "$data_member" | tar -tf - >"$list" 2>/dev/null; then cap archive verified ar+tar; else cap archive failed 'DEB control/data member unreadable'; emit ERROR 'DEB archive members are unreadable.'; fi
-          else cap archive failed 'dpkg-deb/ar missing or archive unreadable'; emit ERROR 'DEB archive is unreadable.'; fi
+            member="$(grep '^control[.]tar' "$tmp/ar.list")"; data_member="$(grep '^data[.]tar' "$tmp/ar.list")"
+            read_control() { ar p "$artifact" "$member" | tar -xO -f - "$1" >"$control" 2>/dev/null && test -s "$control"; }
+            if test -n "$member" && test -n "$data_member" && test "$(ar p "$artifact" debian-binary)" = 2.0 &&
+               { read_control ./control || read_control control; } &&
+               ar p "$artifact" "$data_member" | tar -tvf - >"$raw" 2>/dev/null &&
+               ar p "$artifact" "$data_member" | tar -tf - >"$names" 2>/dev/null; then
+              cap archive verified ar+tar
+            else emit ERROR 'DEB archive members are unreadable.'; fi
+          else emit ERROR 'DEB archive reader unavailable.'; fi
+          if ! awk -v bad="$tmp/unsupported" '
+            FILENAME == ARGV[1] { n=FNR; if(n<=500) type[n]=substr($0,1,1); next }
+            { rows=FNR; if(rows<=500) {
+                t=type[rows]; if(t=="d" && substr($0,length($0))!="/") $0=$0 "/"
+                if(t!="d" && (t!="-" || substr($0,length($0))=="/")) print "unsupported" > bad
+              }; print }
+            END { if(n!=rows) exit 1 }
+          ' "$raw" "$names" >"$list"; then emit ERROR 'Ambiguous DEB directory listing.'; fi
+          if test -s "$tmp/unsupported"; then emit UNSUPPORTED_ENTRY 1; fi
           if test -s "$control"; then emit CONTROL "$(cat "$control")"; cap deb_control verified control; else cap deb_control failed 'control missing'; emit ERROR 'DEB control metadata is missing.'; fi
           if test -s "$list"; then
             count="$(wc -l <"$list" | tr -d ' ')"; emit ENTRY_COUNT "$count"; head -500 "$list" | while IFS= read -r entry; do emit ENTRY "$entry"; done
-            violations="$(sed -E 's#^\\./##; s#^/##' "$list" | grep -Ev '^var/?$|^var/jb(/|$)|^$' | head -100 || true)"
-            if test -z "$violations"; then emit ROOTLESS true; cap rootless verified 'all payload paths under /var/jb'; else emit ROOTLESS false; printf '%s\\n' "$violations" | while IFS= read -r entry; do emit ROOTLESS_VIOLATION "$entry"; done; cap rootless failed 'payload contains paths outside /var/jb'; fi
+            # Swift applies the same per-scheme path policy as the native packager.
+            emit DEB_LIST_COMPLETE 1
           fi
         else
           cap archive not_applicable 'plain binary'
@@ -236,6 +261,8 @@ enum ArtifactVerifier {
         var encryption: String?
         var signature: String?
         var controlText = ""
+        var debListComplete = false
+        var unsupportedEntry = false
         var rootless: Bool?
         var violations: [String] = []
         var capabilities: [VerificationCapability] = []
@@ -257,6 +284,8 @@ enum ArtifactVerifier {
             case "ENCRYPTION": encryption = value
             case "SIGNATURE": signature = value
             case "CONTROL": controlText = value
+            case "DEB_LIST_COMPLETE": debListComplete = value == "1"
+            case "UNSUPPORTED_ENTRY": unsupportedEntry = true
             case "ROOTLESS": rootless = value == "true"
             case "ROOTLESS_VIOLATION": violations.append(value)
             case "ERROR": errors.append(value)
@@ -271,9 +300,47 @@ enum ArtifactVerifier {
         if wrapperExit != 0 { errors.append("Verification wrapper exited \(wrapperExit).") }
         if exists && (size ?? 0) <= 0 { errors.append("Artifact is empty.") }
         if exists && sha == nil { errors.append("SHA-256 was not produced.") }
-        let control = parseControl(controlText)
-        if kind == .deb && control["Package"] == nil { errors.append("DEB control has no Package field.") }
-        let architectures = parseArchitectures(fileInfo: fileInfo, otool: otoolArch, control: control)
+        let parsedControl = parseControl(controlText)
+        let control = parsedControl.fields
+        if kind == .deb {
+            for key in parsedControl.duplicates { errors.append("DEB control repeats \(key) field.") }
+            if parsedControl.malformed { errors.append("DEB control contains malformed fields.") }
+            if control["Package", default: ""].isEmpty { errors.append("DEB control has no Package field.") }
+            let architecture = control["Architecture", default: ""]
+            if architecture.isEmpty { errors.append("DEB control has no Architecture field.") }
+            if let scheme = EmbeddedTheosPackageScheme.allCases.first(where: { $0.debArchitecture == architecture }) {
+                var seen = Set<String>()
+                var hasFile = false
+                var invalid: [String] = []
+                for entry in entries where entry != "./" {
+                    var name = entry.hasPrefix("./") ? String(entry.dropFirst(2)) : entry
+                    let directory = name.hasSuffix("/")
+                    if directory { name.removeLast() }
+                    guard scheme.acceptsPayloadPath(name, isDirectory: directory), seen.insert(name).inserted else {
+                        invalid.append(entry)
+                        continue
+                    }
+                    if !directory { hasFile = true }
+                }
+                let valid = debListComplete && entryCount == entries.count && entries.count <= 500 &&
+                    !unsupportedEntry && hasFile && invalid.isEmpty && errors.isEmpty
+                let detail = valid ? "\(architecture): checked \(entries.count) payload entries" :
+                    "\(scheme.rawValue) layout incomplete, unsupported or invalid: " + invalid.prefix(4).joined(separator: ", ")
+                capabilities.append(.init(name: scheme.rawValue + "_layout", state: valid ? .verified : .failed, detail: detail))
+                if !valid { errors.append(detail) }
+                if scheme == .rootless {
+                    rootless = valid
+                    violations = Array(invalid.prefix(100))
+                }
+            } else {
+                errors.append("DEB control uses an unsupported package Architecture.")
+                capabilities.append(.init(name: "package_layout", state: .failed,
+                    detail: "Unsupported package architecture; binary slices remain independent."))
+            }
+            capabilities.append(.init(name: "macho_architectures", state: .unavailable,
+                detail: "DEB control architecture identifies a package, not its binary slices."))
+        }
+        let architectures = parseArchitectures(fileInfo: fileInfo, otool: otoolArch)
         let state: ArtifactState
         if !exists { state = .missing }
         else if errors.isEmpty { state = .available }
@@ -298,28 +365,55 @@ enum ArtifactVerifier {
         )
     }
 
-    private static func parseControl(_ text: String) -> [String: String] {
-        var result: [String: String] = [:]
-        var activeKey: String?
-        for line in text.components(separatedBy: .newlines) {
-            if line.hasPrefix(" "), let activeKey {
-                result[activeKey, default: ""] += "\n" + line.trimmingCharacters(in: .whitespaces)
-            } else if let colon = line.firstIndex(of: ":") {
-                let key = String(line[..<colon])
-                let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-                result[key] = value
-                activeKey = key
-            }
-        }
-        return result
+    private struct ParsedControl {
+        var fields: [String: String] = [:]
+        var duplicates = Set<String>()
+        var malformed = false
     }
 
-    private static func parseArchitectures(fileInfo: [String], otool: [String], control: [String: String]) -> [String] {
+    private static func parseControl(_ text: String) -> ParsedControl {
+        var parsed = ParsedControl()
+        var activeKey: String?
+        var seen = Set<String>()
+        let canonical = ["architecture": "Architecture", "package": "Package"]
+        for line in text.components(separatedBy: .newlines) {
+            if line.isEmpty { continue }
+            if line.hasPrefix(" ") || line.hasPrefix("\t") {
+                guard let activeKey, activeKey != "Architecture", activeKey != "Package" else {
+                    parsed.malformed = true
+                    continue
+                }
+                parsed.fields[activeKey, default: ""] += "\n" + line.trimmingCharacters(in: .whitespaces)
+            } else if let colon = line.firstIndex(of: ":") {
+                let rawKey = String(line[..<colon])
+                let key = canonical[rawKey.lowercased()] ?? rawKey
+                let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                guard key.range(of: "^[A-Za-z][A-Za-z0-9-]{0,63}$", options: .regularExpression) != nil else {
+                    parsed.malformed = true
+                    activeKey = nil
+                    continue
+                }
+                if !seen.insert(key.lowercased()).inserted {
+                    parsed.duplicates.insert(key)
+                    activeKey = nil
+                    continue
+                }
+                parsed.fields[key] = value
+                activeKey = key
+            } else {
+                parsed.malformed = true
+                activeKey = nil
+            }
+        }
+        return parsed
+    }
+
+    private static func parseArchitectures(fileInfo: [String], otool: [String]) -> [String] {
         let known = ["arm64e", "arm64", "aarch64", "x86_64", "i386", "armv7", "armv7s"]
-        let combined = (fileInfo + otool + [control["Architecture"] ?? ""]).joined(separator: " ").lowercased()
-        var result = known.filter { combined.contains($0) }
-        if result.contains("arm64") && result.contains("arm64e"), let index = result.firstIndex(of: "arm64") { result.remove(at: index) }
-        return result
+        let words = (fileInfo + otool).joined(separator: " ").lowercased()
+            .split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+        let observed = Set(words.map(String.init))
+        return known.filter { observed.contains($0) }
     }
 
     private static func failure(path: String, kind: ArtifactKind, message: String) -> ArtifactVerificationResult {

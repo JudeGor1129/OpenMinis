@@ -162,7 +162,8 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
         "real iPhoneOS SDK and framework header resolution",
         "multi-target Theos graph: daemon and/or tweak",
         "arm64 and arm64e native Mach-O outputs",
-        "rootless DEB staging and independent verification"
+        "rootless and RootHide package paths and control metadata",
+        "RootHide API-dependent sources require a separately pinned devkit and are rejected"
     ]
 
     private struct PreparedRequest: Sendable {
@@ -189,7 +190,7 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
             _ = try prepare(context)
         } catch {
             return unavailable(error.localizedDescription,
-                ["declarative rootless Theos project under the active session workspace"])
+                ["declarative Rootless or RootHide Theos project under the active session workspace"])
         }
         return toolchainAvailability()
     }
@@ -209,7 +210,8 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
         }
         let root = try Self.resolveWorkspaceProject(context.request.projectPath, workspace: workspace)
         let makefile = try Self.readBoundedMakefile(root)
-        let inspection = try EmbeddedTheosManifestParser.inspect(makefile: makefile)
+        let inspection = try EmbeddedTheosManifestParser.inspect(
+            makefile: makefile, schemeOverride: context.request.packageScheme)
         // Every recipe and hook is reported by the parser and deliberately not run.
         // Anything beyond the default `all` target would change the staged package,
         // so the build fails instead of silently shipping an incomplete DEB.
@@ -219,7 +221,8 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
             throw EmbeddedAdapterError.rejected(
                 "the native adapter never executes Makefile recipes or package hooks; move that staging into layout/ and delete: \(detail)")
         }
-        let control = try Self.readControl(root)
+        let control = try Self.readControl(root, scheme: inspection.packageScheme,
+                                           switchingScheme: context.request.packageScheme != nil)
         var filterPlist: Data?
         var bundleIDs: [String] = []
         if let tweak = inspection.targets.first(where: { $0.kind == .tweak }),
@@ -233,15 +236,35 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
         }
         let project = EmbeddedTheosProjectPlan(schema: 1, packageID: control.packageID,
             version: control.version, name: control.name, maintainer: control.maintainer,
-            description: control.description, bundleIDs: bundleIDs, targets: inspection.targets)
+            description: control.description, bundleIDs: bundleIDs, targets: inspection.targets,
+            packageScheme: inspection.packageScheme)
         try project.validate()
         var declared = inspection.targets.flatMap { $0.sourcePaths + $0.headerPaths }
         declared.append(contentsOf: inspection.targets.compactMap(\.entitlementsPath))
         declared.append(contentsOf: inspection.targets.compactMap(\.filterPlistPath))
         let contents = try EmbeddedToolchainProjectSnapshotBuilder.loadDeclaredTheosFiles(
             Array(Set(declared)).sorted(), root: root)
+        if project.packageScheme == .roothide {
+            // Only the base SDK is shipped. Never pretend a system header, a
+            // stub, or a fixed bootstrap path implements the RootHide file API.
+            for target in project.targets {
+                for path in target.sourcePaths + target.headerPaths {
+                    guard let text = contents[path] else { continue }
+                    if text.range(of: #"(?m)^\s*#\s*(?:import|include)\s*[<"](?:roothide(?:/[^>"\r\n]+|\.h)|rootless\.h)[>"]|\b(?:jbroot|rootfs)(?:_alloc)?\s*\("#,
+                                  options: .regularExpression) != nil {
+                        throw EmbeddedAdapterError.rejected("\(path) requires a RootHide path API devkit, not bundled with embedded_theos")
+                    }
+                }
+            }
+        }
         let plans = try EmbeddedTheosCompilePlanner.plan(project: project, fileContents: contents)
         let layout = try EmbeddedTheosLayoutLoader.load(root: root)
+        for entry in layout {
+            let path = project.packageScheme.installedPath(for: entry.path)
+            guard project.packageScheme.acceptsPayloadPath(path, isDirectory: false) else {
+                throw EmbeddedTheosDebPackageError.unsafePath(path)
+            }
+        }
         let guestOutput = "\(context.request.projectPath)/\(EmbeddedToolchainProjectPublisher.outputDirectory)/\(control.filename)"
         if !context.request.artifactPaths.isEmpty && context.request.artifactPaths != [guestOutput] {
             throw EmbeddedAdapterError.rejected("artifact_paths, when supplied, must name the generated DEB inside this project")
@@ -272,9 +295,11 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
                 let delivery = try Self.package(outcome: outcome, prepared: prepared)
                 let published = try await Task.detached(priority: .userInitiated) {
                     try EmbeddedToolchainProjectPublisher.publishVerifiedTheosDeb(
-                        delivery.deb, named: prepared.control.filename, projectRoot: prepared.root,
+                        delivery.deb, named: prepared.control.filename,
+                        scheme: prepared.project.packageScheme, projectRoot: prepared.root,
                         verification: { _ = try EmbeddedTheosDebPackage.verifySignatures(
-                            delivery.deb, requirements: delivery.signingRequirements) },
+                            delivery.deb, requirements: delivery.signingRequirements,
+                            scheme: prepared.project.packageScheme) },
                         cancellation: cancellation)
                 }.value
                 // A committed rename wins a concurrent late cancellation; the publisher
@@ -297,8 +322,9 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
                 metadata["link_count"] = String(outcome.linkCount)
                 metadata["payload_signature"] = "adhoc"
                 metadata["signed_slices"] = String(delivery.signedSlices.count)
+                metadata["package_scheme"] = prepared.project.packageScheme.rawValue
                 let execution = BuildCommandExecution(
-                    command: "embedded-theos: \(delivery.architectures.joined(separator: " + ")) -> rootless DEB", exitCode: 0,
+                    command: "embedded-theos: \(delivery.architectures.joined(separator: " + ")) -> \(prepared.project.packageScheme.rawValue) DEB", exitCode: 0,
                     durationSeconds: Date().timeIntervalSince(started),
                     stdoutSummary: Self.summary(outcome: outcome, delivery: delivery),
                     stderrSummary: "", fullLogPath: "", diagnosticExcerpt: "",
@@ -323,7 +349,7 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
     func test(context: BuildProviderContext, runID: String) async -> BuildProviderExecution {
         let availability = await availability(for: context)
         return .unavailable(.init(provider: id, state: .unavailable,
-            reason: "embedded_theos compiles and packages a rootless DEB but never runs generated code or tests on device.",
+            reason: "embedded_theos packages the selected Rootless or RootHide DEB but never runs generated code or device tests.",
             missingConfiguration: ["separate authorized device test workflow"],
             capabilities: availability.capabilities))
     }
@@ -358,17 +384,18 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
             missingConfiguration: [], capabilities: capabilities)
     }
 
-    private static func readControl(_ root: URL) throws -> EmbeddedTheosControlMetadata {
+    private static func readControl(_ root: URL, scheme: EmbeddedTheosPackageScheme,
+                                    switchingScheme: Bool) throws -> EmbeddedTheosControlMetadata {
         let data = try EmbeddedToolchainProjectSnapshotBuilder.readBoundedProjectFile(
             "control", root: root, limit: EmbeddedTheosControlMetadata.maxBytes)
         guard let text = String(data: data, encoding: .utf8) else {
             throw EmbeddedAdapterError.rejected("the Theos control file must be bounded UTF-8")
         }
-        return try EmbeddedTheosControlMetadata.parse(text)
+        return try EmbeddedTheosControlMetadata.parse(text, scheme: scheme, switchingScheme: switchingScheme)
     }
 
-    /// Preserves a single target slice or merges two verified slices, then
-    /// assembles the rootless payload. Nothing is written, signed or executed here.
+    /// Preserves each declared thin slice or merges the canonical pair, then
+    /// assembles the selected scheme's payload. Nothing runs or installs here.
     private static func package(outcome: EmbeddedTheosExecutionOutcome,
                                 prepared: PreparedRequest) throws -> PackagedDelivery {
         var slicesByTarget: [String: [String: EmbeddedTheosBuiltArtifact]] = [:]
@@ -386,7 +413,7 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
         var kinds: [String] = []
         var requirements: [EmbeddedTheosSigningRequirement] = []
         for target in prepared.project.targets {
-            try target.validate()
+            try target.validate(packageScheme: prepared.project.packageScheme)
             guard let byArchitecture = slicesByTarget[target.name],
                   Set(byArchitecture.keys) == Set(target.architectures.map(\.rawValue)) else {
                 throw EmbeddedAdapterError.rejected("Theos slices differ from declared ARCHS: \(target.name)")
@@ -413,7 +440,10 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
                 fixupPolicy: .lldCompatible, expectedInstallName: target.installName)
             let foundArchitectures = Set(architectures + verified.architectures)
             architectures = ["arm64", "arm64e"].filter { foundArchitectures.contains($0) }
-            let installed = EmbeddedTheosDebPackage.rootlessPrefix + target.installPath
+            let installed = prepared.project.packageScheme.installedPath(for: target.installPath)
+            guard !installed.isEmpty else {
+                throw EmbeddedAdapterError.rejected("RootHide packages require a verified package-relative payload path")
+            }
             entries.append(EmbeddedTheosDebEntry(path: installed, bytes: payload, mode: 0o755))
             payloadPaths.append(installed)
             requirements.append(EmbeddedTheosSigningRequirement(path: installed, name: containerName,
@@ -425,23 +455,25 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
                 guard let filter = prepared.filterPlist else {
                     throw EmbeddedAdapterError.rejected("Theos tweak has no verified filter plist: \(target.name)")
                 }
-                let installedFilter = EmbeddedTheosDebPackage.rootlessPrefix +
-                    "Library/MobileSubstrate/DynamicLibraries/" + target.name + ".plist"
+                let installedFilter = prepared.project.packageScheme.installedPath(
+                    for: "Library/MobileSubstrate/DynamicLibraries/\(target.name).plist")
                 entries.append(EmbeddedTheosDebEntry(path: installedFilter, bytes: filter, mode: 0o644))
                 payloadPaths.append(installedFilter)
             }
         }
         for layout in prepared.layout {
-            let installed = EmbeddedTheosDebPackage.rootlessPrefix + layout.path
+            let installed = prepared.project.packageScheme.installedPath(for: layout.path)
             guard !payloadPaths.contains(installed) else {
                 throw EmbeddedAdapterError.rejected("layout file collides with a generated output: \(layout.path)")
             }
             entries.append(EmbeddedTheosDebEntry(path: installed, bytes: layout.bytes, mode: layout.mode))
             payloadPaths.append(installed)
         }
-        let deb = try EmbeddedTheosDebPackage.build(files: entries, controlText: prepared.control.controlText)
-        _ = try EmbeddedTheosDebPackage.inspect(deb)
-        let signedSlices = try EmbeddedTheosDebPackage.verifySignatures(deb, requirements: requirements)
+        let deb = try EmbeddedTheosDebPackage.build(files: entries, controlText: prepared.control.controlText,
+                                                       scheme: prepared.project.packageScheme)
+        _ = try EmbeddedTheosDebPackage.inspect(deb, scheme: prepared.project.packageScheme)
+        let signedSlices = try EmbeddedTheosDebPackage.verifySignatures(
+            deb, requirements: requirements, scheme: prepared.project.packageScheme)
         let expectedSignedSlices = requirements.reduce(0) { $0 + $1.architectures.count }
         guard signedSlices.count == expectedSignedSlices,
               Set(signedSlices.map { "\($0.path)|\($0.architecture)" }).count == signedSlices.count else {
@@ -461,13 +493,14 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
                                     delivery: PackagedDelivery, control: EmbeddedTheosControlMetadata,
                                     guestPath: String) -> ArtifactVerificationResult {
         let debControl = ["Package": control.packageID, "Name": control.name, "Version": control.version,
-                          "Architecture": "iphoneos-arm64", "Maintainer": control.maintainer,
+                          "Architecture": control.packageScheme.debArchitecture, "Maintainer": control.maintainer,
                           "Description": control.description, "Section": "Tweaks", "Priority": "optional",
                           "Depends": control.depends]
         let capabilities = [
             VerificationCapability(name: "sha256", state: .verified, detail: "final file readback: " + published.sha256),
             VerificationCapability(name: "deb_archive", state: .verified, detail: "ar/control.tar/data.tar inspected in memory; final file read back byte-for-byte"),
-            VerificationCapability(name: "rootless_layout", state: .verified, detail: delivery.payloadPaths.joined(separator: ",")),
+            VerificationCapability(name: control.packageScheme.rawValue + "_layout", state: .verified,
+                                   detail: delivery.payloadPaths.joined(separator: ",")),
             VerificationCapability(name: "macho_architectures", state: .verified, detail: delivery.architectures.joined(separator: ",")),
             VerificationCapability(name: "payload_signature", state: .verified,
                 detail: "generated Mach-O payloads verified ad-hoc: " + delivery.signedSlices
@@ -480,7 +513,8 @@ struct EmbeddedTheosBuildProvider: BuildProvider {
             archiveEntries: ["debian-binary", "control.tar", "data.tar"] + delivery.payloadPaths,
             archiveEntryCount: delivery.payloadPaths.count + 3, architectures: delivery.architectures,
             encryption: nil, signature: "ad-hoc (generated Mach-O payloads only)", debControl: debControl,
-            rootlessPaths: true, rootlessViolations: [], capabilities: capabilities, errors: [])
+            rootlessPaths: control.packageScheme == .rootless ? true : nil,
+            rootlessViolations: [], capabilities: capabilities, errors: [])
     }
 
     private func failedExecution(_ reason: String, runID: String, started: Date,
@@ -607,7 +641,7 @@ struct RemoteGitHubActionsProvider: BuildProvider {
             return .unavailable(.init(provider: id, state: .unavailable, reason: "Pass a dedicated test workflow in test_command; a build workflow does not prove tests passed.", missingConfiguration: ["test_command workflow filename"], capabilities: availability.capabilities))
         }
         var request = context.request
-        request = BuildRequest(projectPath: request.projectPath, provider: request.provider, configuration: request.configuration, toolchain: request.toolchain, command: request.command, testCommand: request.testCommand, artifactPaths: request.artifactPaths, timeoutSeconds: request.timeoutSeconds, cachePolicy: request.cachePolicy, attempt: request.attempt, maxAttempts: request.maxAttempts, workflow: request.testCommand, workflowInputs: request.workflowInputs)
+        request = BuildRequest(projectPath: request.projectPath, provider: request.provider, packageScheme: request.packageScheme, configuration: request.configuration, toolchain: request.toolchain, command: request.command, testCommand: request.testCommand, artifactPaths: request.artifactPaths, timeoutSeconds: request.timeoutSeconds, cachePolicy: request.cachePolicy, attempt: request.attempt, maxAttempts: request.maxAttempts, workflow: request.testCommand, workflowInputs: request.workflowInputs)
         return await build(context: .init(inspection: context.inspection, request: request, executor: context.executor), runID: runID + "-tests")
     }
 

@@ -98,10 +98,10 @@ enum EmbeddedToolchainProjectPublisher {
             projectRoot: projectRoot, cancellation: cancellation)
     }
 
-    /// Publishes a multi-target Theos rootless DEB (daemon and/or tweak) after the
-    /// caller's own structural verification of the exact bytes being committed.
-    /// The package is never installed, signed or executed.
+    /// Publishes a multi-target Theos DEB after scheme-specific verification of
+    /// the exact bytes being committed. The package is never installed or run.
     static func publishVerifiedTheosDeb(_ data: Data, named name: String,
+                                        scheme: EmbeddedTheosPackageScheme = .rootless,
                                         projectRoot: URL,
                                         verification: () throws -> Void,
                                         cancellation: EmbeddedAdapterCancellation = EmbeddedAdapterCancellation()) throws -> EmbeddedToolchainPublishedArtifact {
@@ -109,9 +109,10 @@ enum EmbeddedToolchainProjectPublisher {
         guard data.count <= EmbeddedTheosDebPackage.maxBytes else { throw EmbeddedToolchainProjectPublisherError.outputTooLarge }
         guard !cancellation.isCancelled else { throw CancellationError() }
         do { try verification() } catch { throw EmbeddedToolchainProjectPublisherError.invalidPackage }
-        return try publishVerifiedBytes(data, named: name, architecture: "iphoneos-arm64", filetype: 0,
-            kind: "theos_rootless_deb", maximumBytes: EmbeddedTheosDebPackage.maxBytes,
-            projectRoot: projectRoot, cancellation: cancellation)
+        return try publishVerifiedBytes(data, named: name, architecture: scheme.debArchitecture, filetype: 0,
+            kind: scheme == .roothide ? "theos_roothide_deb" : "theos_rootless_deb",
+            maximumBytes: EmbeddedTheosDebPackage.maxBytes, projectRoot: projectRoot,
+            cancellation: cancellation)
     }
 
     private static func publishVerifiedBytes(_ data: Data, named name: String,

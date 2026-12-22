@@ -100,7 +100,7 @@ enum EmbeddedTheosExecutor {
         }
 
         func compile(_ source: EmbeddedTheosMaterializedSource, arch: EmbeddedToolchainArchitecture,
-                     sourceURL: URL, includeDirs: [String], objectURL: URL) throws {
+                     scheme: EmbeddedTheosPackageScheme, sourceURL: URL, includeDirs: [String], objectURL: URL) throws {
             let driverReady = status["compiler_driver_linked"] == "yes" &&
                 status["lld_linked"] == "yes" && !(resourceDir ?? "").isEmpty
             var arguments: [String]
@@ -114,6 +114,7 @@ enum EmbeddedTheosExecutor {
                     sysroot: sysroot, resourceDir: resourceDir,
                     archName: arch.rawValue, minimumIOS: minimumIOS)
             }
+            arguments.append(scheme.compilerDefine)
             for dir in includeDirs { arguments.append(contentsOf: ["-I", dir]) }
             var out: NSString?
             var err: NSString?
@@ -164,7 +165,7 @@ enum EmbeddedTheosExecutor {
                     guard let sourceURL = sourceURLs[source.path] else {
                         throw EmbeddedTheosExecutorError.invalidOutput("source missing from private snapshot: \(source.path)")
                     }
-                    try compile(source, arch: arch, sourceURL: sourceURL,
+                    try compile(source, arch: arch, scheme: plan.packageScheme, sourceURL: sourceURL,
                         includeDirs: includeDirs, objectURL: object)
                     objects.append(object.path)
                 }
@@ -176,12 +177,8 @@ enum EmbeddedTheosExecutor {
                 var linkArguments = ["-arch", arch.rawValue]
                 if !driverReady && arch == .arm64 { linkArguments.append("-no_fixup_chains") }
                 linkArguments.append("-adhoc_codesign")
-                if driverReady {
-                    linkArguments += ["-rpath", "/var/jb/Library/Frameworks",
-                        "-rpath", "/var/jb/usr/lib",
-                        "-rpath", "@loader_path/.jbroot/Library/Frameworks",
-                        "-rpath", "@loader_path/.jbroot/usr/lib"]
-                }
+                let searchPaths = driverReady ? plan.packageScheme.driverRPaths : []
+                for path in searchPaths { linkArguments += ["-rpath", path] }
                 if let entitlementURL {
                     linkArguments += ["-adhoc_codesign_entitlements", entitlementURL.path]
                 }
@@ -237,7 +234,7 @@ enum EmbeddedTheosExecutor {
                 do {
                     artifact = try EmbeddedAdapterArtifact.inspect(data, name: outputName,
                         filetype: filetype, architecture: arch, fixupPolicy: fixupPolicy,
-                        expectedInstallName: plan.target.installName)
+                        expectedInstallName: plan.target.installName, expectedRPaths: searchPaths)
                     signature = try EmbeddedCodeSignature.verify(data,
                         expectedEntitlements: entitlementBytes)
                     guard signature.adHoc else {
@@ -250,7 +247,7 @@ enum EmbeddedTheosExecutor {
                     data: data,
                     targetName: plan.target.name, kind: plan.target.kind, architecture: arch.rawValue,
                     bytes: artifact.bytes, sha256: artifact.sha256, filetype: filetype,
-                    installedPath: EmbeddedTheosDebPackage.rootlessPrefix + plan.target.installPath,
+                    installedPath: plan.packageScheme.installedPath(for: plan.target.installPath),
                     signatureIdentifier: signature.identifier,
                     signatureCodeSlots: signature.codeSlots, adHocSigned: signature.adHoc,
                     entitlementsEmbedded: signature.entitlementsPresent,

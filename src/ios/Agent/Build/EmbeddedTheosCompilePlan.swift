@@ -51,6 +51,7 @@ struct EmbeddedTheosTargetPlan: Equatable, Sendable {
     let headers: [EmbeddedTheosMaterializedHeader]
     let entitlements: Data?
     let architectures: [EmbeddedToolchainArchitecture]
+    let packageScheme: EmbeddedTheosPackageScheme
 
     var objectNames: [String] {
         sources.map { EmbeddedTheosTargetPlan.objectName(for: $0.path) }
@@ -152,7 +153,8 @@ enum EmbeddedTheosCompilePlanner {
                 entitlements = nil
             }
             plans.append(EmbeddedTheosTargetPlan(target: target, sources: sources, headers: headers,
-                                                 entitlements: entitlements, architectures: target.architectures))
+                                                 entitlements: entitlements, architectures: target.architectures,
+                                                 packageScheme: project.packageScheme))
         }
         return plans
     }

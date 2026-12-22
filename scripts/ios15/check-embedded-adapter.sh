@@ -46,6 +46,9 @@ def require(ok, message):
 start = provider.index('enum EmbeddedToolchainArchitecture:')
 end = provider.index('@MainActor', start)
 models = provider[start:end]
+build_models = Path('src/ios/Agent/Build/BuildModels.swift').read_text(encoding='utf-8')
+scheme_start = build_models.index('enum EmbeddedTheosPackageScheme:')
+models += '\n' + build_models[scheme_start:build_models.index('enum EmbeddedTheosTargetKind:', scheme_start)]
 require('enum EmbeddedToolchainOperation:' in models, 'operation enum missing')
 require('struct EmbeddedToolchainBuildProvider:' not in models, 'provider leaked into standalone compilation')
 Path(sys.argv[4]).write_text('import Foundation\n\n' + models, encoding='utf-8')

@@ -84,7 +84,8 @@ final class ProgrammingBuildTools {
         let selectedID = selectProvider(requested: request.provider, inspection: inspection, availability: availability)
         let runID = UUID().uuidString.lowercased()
         guard let selectedID, let provider = BuildProviderRegistry.provider(selectedID) else {
-            let fingerprint = fingerprint(inspection: inspection, configuration: request.configuration, toolchain: request.toolchain)
+            let fingerprint = fingerprint(inspection: inspection, packageScheme: request.packageScheme,
+                                         configuration: request.configuration, toolchain: request.toolchain)
             let result = BuildToolResult(
                 runID: runID,
                 project: inspection,
@@ -108,7 +109,8 @@ final class ProgrammingBuildTools {
 
         let selectedAvailability = availability.first { $0.provider == selectedID }!
         guard selectedAvailability.isAvailable else {
-            let fingerprint = fingerprint(inspection: inspection, configuration: request.configuration, toolchain: request.toolchain)
+            let fingerprint = fingerprint(inspection: inspection, packageScheme: request.packageScheme,
+                                         configuration: request.configuration, toolchain: request.toolchain)
             let result = BuildToolResult(
                 runID: runID,
                 project: inspection,
@@ -133,7 +135,8 @@ final class ProgrammingBuildTools {
         let toolchain = request.toolchain == "auto"
             ? await provider.resolvedToolchain(for: baseContext)
             : request.toolchain
-        let cacheFingerprint = fingerprint(inspection: inspection, configuration: request.configuration, toolchain: toolchain)
+        let cacheFingerprint = fingerprint(inspection: inspection, packageScheme: request.packageScheme,
+                                         configuration: request.configuration, toolchain: toolchain)
 
         if !isEmbedded,
            request.cachePolicy == .use,
@@ -214,12 +217,22 @@ final class ProgrammingBuildTools {
             }
         }
 
+        // Native builds never reuse command artifacts. Persist the resolved
+        // Makefile choice as well, even when the user selected automatic mode.
+        let runFingerprint: String
+        if selectedID == .embeddedTheos, let raw = buildExecution?.remoteMetadata["package_scheme"],
+           let resolved = EmbeddedTheosPackageScheme(rawValue: raw) {
+            runFingerprint = fingerprint(inspection: inspection, packageScheme: resolved,
+                                         configuration: request.configuration, toolchain: toolchain)
+        } else {
+            runFingerprint = cacheFingerprint
+        }
         let result = BuildToolResult(
             runID: runID,
             project: inspection,
             providerAvailability: availability,
             selectedProvider: selectedID,
-            cacheFingerprint: cacheFingerprint,
+            cacheFingerprint: runFingerprint,
             cacheHit: false,
             sourceRunID: nil,
             buildState: buildState,
@@ -299,11 +312,14 @@ final class ProgrammingBuildTools {
         return nil
     }
 
-    private func fingerprint(inspection: BuildProjectInspection, configuration: String, toolchain: String) -> String {
+    private func fingerprint(inspection: BuildProjectInspection,
+                             packageScheme: EmbeddedTheosPackageScheme?,
+                             configuration: String, toolchain: String) -> String {
         let material = [
             inspection.canonicalPath,
             inspection.gitCommit ?? "working-tree-no-commit",
             inspection.gitIsDirty ? "dirty" : "clean",
+            packageScheme?.rawValue ?? "manifest-scheme",
             configuration,
             toolchain,
         ].joined(separator: "\u{1f}")

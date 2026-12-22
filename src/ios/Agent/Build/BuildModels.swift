@@ -65,6 +65,50 @@ struct BuildProjectInspection: Codable, Equatable, Sendable {
     let suggestedCommands: [SuggestedBuildCommand]
 }
 
+enum EmbeddedTheosPackageScheme: String, Codable, CaseIterable, Equatable, Sendable {
+    case rootless
+    case roothide
+
+    static let preferenceKey = "build.embeddedTheos.packageScheme"
+    /// Debian architecture identifies the package scheme, not the independently validated Mach-O slices.
+    var debArchitecture: String { self == .roothide ? "iphoneos-arm64e" : "iphoneos-arm64" }
+    var compilerDefine: String { "-DTHEOS_PACKAGE_SCHEME_" + rawValue.uppercased() + "=1" }
+    var driverRPaths: [String] {
+        let relative = ["@loader_path/.jbroot/Library/Frameworks", "@loader_path/.jbroot/usr/lib"]
+        // Preserve the existing rootless compatibility paths. RootHide never
+        // searches a fixed /var/jb prefix.
+        return self == .rootless ? ["/var/jb/Library/Frameworks", "/var/jb/usr/lib"] + relative : relative
+    }
+    var payloadPrefix: String { self == .rootless ? "var/jb/" : "" }
+    var tweakInstallNamePrefix: String {
+        self == .roothide ? "@loader_path/.jbroot/" : "/var/jb/"
+    }
+
+    /// Validate archive paths without treating an empty RootHide prefix as a
+    /// wildcard. The RootHide package scheme stages paths relative to bootstrap;
+    /// `.jbroot` is runtime-generated and is never a required archive member.
+    func acceptsPayloadPath(_ path: String, isDirectory: Bool) -> Bool {
+        guard !path.isEmpty, path.utf8.count <= 200, !path.contains("\\"),
+              path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return false }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 100 }) else {
+            return false
+        }
+        switch self {
+        case .rootless:
+            return (isDirectory && (path == "var" || path == "var/jb")) || path.hasPrefix("var/jb/")
+        case .roothide:
+            // Only the two supported staging trees; never bootstrap aliases,
+            // the iOS system tree, or the package manager's control directory.
+            guard parts.first == "Library" || parts.first == "usr",
+                  parts.allSatisfy({ !$0.hasPrefix(".") }) else { return false }
+            return isDirectory || parts.count > 1
+        }
+    }
+
+    func installedPath(for relativePath: String) -> String { payloadPrefix + relativePath }
+}
+
 // Declarative target graph accepted by the future Twork-level in-process Theos adapter.
 // It carries no shell recipes and never represents executable package hooks.
 enum EmbeddedTheosTargetKind: String, Codable, Equatable, Sendable {
@@ -84,11 +128,13 @@ struct EmbeddedTheosTarget: Codable, Equatable, Sendable {
     let entitlementsPath: String?
     let architectures: [EmbeddedToolchainArchitecture]
 
-    var rootlessInstallName: String? {
-        kind == .tweak ? "/var/jb/" + installPath : nil
+    var rootlessInstallName: String? { installName(for: .rootless) }
+
+    func installName(for scheme: EmbeddedTheosPackageScheme) -> String? {
+        kind == .tweak ? scheme.tweakInstallNamePrefix + installPath : nil
     }
 
-    func validate() throws {
+    func validate(packageScheme: EmbeddedTheosPackageScheme = .rootless) throws {
         func safeName(_ value: String) -> Bool {
             guard let range = value.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", options: .regularExpression) else { return false }
             return range == value.startIndex..<value.endIndex
@@ -103,6 +149,8 @@ struct EmbeddedTheosTarget: Codable, Equatable, Sendable {
               headerPaths.count <= 256, frameworks.count <= 32,
               sourcePaths.allSatisfy(safeRelative), headerPaths.allSatisfy(safeRelative),
               frameworks.allSatisfy(safeName), safeRelative(installPath),
+              packageScheme.acceptsPayloadPath(packageScheme.installedPath(for: installPath), isDirectory: false),
+              (installName?.utf8.count ?? 0) <= 200,
               (architectures == [.arm64] || architectures == [.arm64e] ||
                architectures == [.arm64, .arm64e]) else {
             throw EmbeddedTheosPlanError.invalidTarget(name)
@@ -119,7 +167,8 @@ struct EmbeddedTheosTarget: Codable, Equatable, Sendable {
             let safeInstallPath = installPath.utf8.count <= 192 &&
                 installParts.count <= 8 && safeDirectories &&
                 (installPath == "\(name).dylib" || installPath.hasSuffix("/\(name).dylib"))
-            guard safeInstallPath, installName == rootlessInstallName else {
+            let expectedInstallName = self.installName(for: packageScheme)
+            guard safeInstallPath, installName == expectedInstallName else {
                 throw EmbeddedTheosPlanError.invalidInstallName(name)
             }
         } else if installName != nil {
@@ -140,6 +189,38 @@ struct EmbeddedTheosProjectPlan: Codable, Equatable, Sendable {
     let description: String
     let bundleIDs: [String]
     let targets: [EmbeddedTheosTarget]
+    let packageScheme: EmbeddedTheosPackageScheme
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, packageID, version, name, maintainer, description, bundleIDs, targets, packageScheme
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(schema: try values.decode(Int.self, forKey: .schema),
+                  packageID: try values.decode(String.self, forKey: .packageID),
+                  version: try values.decode(String.self, forKey: .version),
+                  name: try values.decode(String.self, forKey: .name),
+                  maintainer: try values.decode(String.self, forKey: .maintainer),
+                  description: try values.decode(String.self, forKey: .description),
+                  bundleIDs: try values.decode([String].self, forKey: .bundleIDs),
+                  targets: try values.decode([EmbeddedTheosTarget].self, forKey: .targets),
+                  packageScheme: try values.decodeIfPresent(EmbeddedTheosPackageScheme.self, forKey: .packageScheme) ?? .rootless)
+    }
+
+    init(schema: Int, packageID: String, version: String, name: String, maintainer: String,
+         description: String, bundleIDs: [String], targets: [EmbeddedTheosTarget],
+         packageScheme: EmbeddedTheosPackageScheme = .rootless) {
+        self.schema = schema
+        self.packageID = packageID
+        self.version = version
+        self.name = name
+        self.maintainer = maintainer
+        self.description = description
+        self.bundleIDs = bundleIDs
+        self.targets = targets
+        self.packageScheme = packageScheme
+    }
 
     func validate() throws {
         guard schema == 1, targets.count > 0, targets.count <= 8,
@@ -156,7 +237,7 @@ struct EmbeddedTheosProjectPlan: Codable, Equatable, Sendable {
               Set(targets.map(\.name)).count == targets.count else {
             throw EmbeddedTheosPlanError.invalidPackage
         }
-        for target in targets { try target.validate() }
+        for target in targets { try target.validate(packageScheme: packageScheme) }
         // A Theos project may ship only a tweak, only a daemon, or both. Requiring
         // both kinds used to reject every ordinary single-tweak tweak project.
         guard targets.contains(where: { $0.kind == .tweak }) ||
@@ -189,6 +270,7 @@ enum EmbeddedTheosManifestParser {
     struct Inspection: Equatable, Sendable {
         let targets: [EmbeddedTheosTarget]
         let ignoredRecipes: [String]
+        let packageScheme: EmbeddedTheosPackageScheme
         var isComplete: Bool {
             targets.contains { $0.kind == .daemon } && targets.contains { $0.kind == .tweak }
         }
@@ -197,13 +279,13 @@ enum EmbeddedTheosManifestParser {
     /// Declarative-only inspection: needs no package metadata and never executes
     /// the Makefile. It reports the exact target graph plus every recipe that was
     /// deliberately skipped, so a caller can list precise blockers.
-    static func inspect(makefile: String) throws -> Inspection {
+    static func inspect(makefile: String,
+                        schemeOverride: EmbeddedTheosPackageScheme? = nil) throws -> Inspection {
         guard makefile.utf8.count <= maxBytes else { throw EmbeddedTheosManifestError.unsafeDirective("Makefile exceeds byte budget") }
         var assignments: [String: String] = [:]
         var targetNames: [String] = []
         var toolName: String?
         var tweakName: String?
-        var rootless = false
         let lines = makefile.components(separatedBy: .newlines)
         guard lines.count <= maxLines else { throw EmbeddedTheosManifestError.unsafeDirective("line budget") }
 
@@ -240,18 +322,30 @@ enum EmbeddedTheosManifestParser {
             assignments[key] = value
             if key == "TOOL_NAME" { toolName = value }
             if key == "TWEAK_NAME" { tweakName = value }
-            if key == "THEOS_PACKAGE_SCHEME" { rootless = value == "rootless" }
             if key.hasSuffix("_FILES") {
                 let name = String(key.dropLast("_FILES".count))
                 if !name.isEmpty && !targetNames.contains(name) { targetNames.append(name) }
             }
         }
 
-        guard !targetNames.isEmpty else { throw EmbeddedTheosManifestError.noTargets }
-        guard rootless else { throw EmbeddedTheosManifestError.unsafeDirective("THEOS_PACKAGE_SCHEME must be rootless") }
+        let manifestScheme: EmbeddedTheosPackageScheme?
+        if let value = assignments["THEOS_PACKAGE_SCHEME"] {
+            guard let parsed = EmbeddedTheosPackageScheme(rawValue: value) else {
+                throw EmbeddedTheosManifestError.unsafeDirective("THEOS_PACKAGE_SCHEME must be rootless or roothide")
+            }
+            manifestScheme = parsed
+        } else {
+            manifestScheme = nil
+        }
+        // An explicit selection is a build-local override, never a Makefile edit.
+        // Unsupported manifest schemes still fail above, even with an override.
+        guard let packageScheme = schemeOverride ?? manifestScheme else {
+            throw EmbeddedTheosManifestError.unsafeDirective("select package_scheme or set THEOS_PACKAGE_SCHEME")
+        }
         var targets: [EmbeddedTheosTarget] = []
         for name in targetNames.sorted() {
-            let requested = split(assignments[name + "_ARCHS"] ?? assignments["ARCHS"] ?? "arm64 arm64e")
+            let defaultArchitectures = "arm64 arm64e"
+            let requested = split(assignments[name + "_ARCHS"] ?? assignments["ARCHS"] ?? defaultArchitectures)
             guard !requested.isEmpty, Set(requested).count == requested.count,
                   requested.allSatisfy({ $0 == "arm64" || $0 == "arm64e" }) else {
                 throw EmbeddedTheosManifestError.unsafeDirective("unsupported or duplicate ARCHS for \(name)")
@@ -281,21 +375,23 @@ enum EmbeddedTheosManifestParser {
                 sourcePaths: files.filter { !["h", "hh", "hpp"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) },
                 headerPaths: files.filter { ["h", "hh", "hpp"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) },
                 frameworks: frameworks, installPath: install,
-                installName: kind == .tweak ? "/var/jb/\(install)" : nil,
+                installName: kind == .tweak ? packageScheme.tweakInstallNamePrefix + install : nil,
                 filterPlistPath: kind == .tweak ? "\(name).plist" : nil,
                 entitlementsPath: entitlements, architectures: architectures)
-            do { try target.validate() } catch { throw EmbeddedTheosManifestError.invalidTarget(name) }
+            do { try target.validate(packageScheme: packageScheme) } catch { throw EmbeddedTheosManifestError.invalidTarget(name) }
             targets.append(target)
         }
+        guard !targetNames.isEmpty else { throw EmbeddedTheosManifestError.noTargets }
         guard toolName != nil || tweakName != nil else { throw EmbeddedTheosManifestError.noTargets }
-        return Inspection(targets: targets, ignoredRecipes: ignoredRecipes(in: makefile))
+        return Inspection(targets: targets, ignoredRecipes: ignoredRecipes(in: makefile), packageScheme: packageScheme)
     }
 
     static func parse(makefile: String, metadata: EmbeddedDebMetadata) throws -> EmbeddedTheosProjectPlan {
         let inspection = try inspect(makefile: makefile)
         let plan = EmbeddedTheosProjectPlan(schema: 1, packageID: metadata.packageID,
             version: metadata.version, name: metadata.name, maintainer: metadata.maintainer,
-            description: metadata.description, bundleIDs: metadata.bundleIDs, targets: inspection.targets)
+            description: metadata.description, bundleIDs: metadata.bundleIDs,
+            targets: inspection.targets, packageScheme: inspection.packageScheme)
         try plan.validate()
         return plan
     }
@@ -464,7 +560,28 @@ struct BuildCommandExecution: Codable, Equatable, Sendable {
 struct BuildRequest: Codable, Sendable {
     let projectPath: String
     let provider: BuildProviderID?
+    let packageScheme: EmbeddedTheosPackageScheme?
     let configuration: String
+
+    init(projectPath: String, provider: BuildProviderID?, packageScheme: EmbeddedTheosPackageScheme? = nil,
+         configuration: String, toolchain: String, command: String?, testCommand: String?,
+         artifactPaths: [String], timeoutSeconds: Int, cachePolicy: BuildCachePolicy,
+         attempt: Int, maxAttempts: Int, workflow: String?, workflowInputs: [String: String]) {
+        self.projectPath = projectPath
+        self.provider = provider
+        self.packageScheme = packageScheme
+        self.configuration = configuration
+        self.toolchain = toolchain
+        self.command = command
+        self.testCommand = testCommand
+        self.artifactPaths = artifactPaths
+        self.timeoutSeconds = timeoutSeconds
+        self.cachePolicy = cachePolicy
+        self.attempt = attempt
+        self.maxAttempts = maxAttempts
+        self.workflow = workflow
+        self.workflowInputs = workflowInputs
+    }
     let toolchain: String
     let command: String?
     let testCommand: String?

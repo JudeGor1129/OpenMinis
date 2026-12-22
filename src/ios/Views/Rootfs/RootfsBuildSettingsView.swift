@@ -8,6 +8,7 @@ import UIKit
 /// iSH 里的 clang / ld64 / ldid / make，也不提供“在终端里 make package”的入口。
 /// 页面只负责：展示内置编译器状态、选择 iPhoneOS SDK、进入 SDK 管理（导入/下载）。
 struct RootfsBuildSettingsView: View {
+    @AppStorage(EmbeddedTheosPackageScheme.preferenceKey) private var packageScheme = ""
     @ObservedObject private var library = ToolchainSDKLibrary.shared
     @State private var embeddedStatus: [String: String] = [:]
 
@@ -62,6 +63,24 @@ struct RootfsBuildSettingsView: View {
             }
 
             Section {
+                Picker("打包方案", selection: $packageScheme) {
+                    Text("跟随工程").tag("")
+                    Text("Rootless").tag(EmbeddedTheosPackageScheme.rootless.rawValue)
+                    Text("RootHide").tag(EmbeddedTheosPackageScheme.roothide.rawValue)
+                }
+                .pickerStyle(.segmented)
+                if let scheme = EmbeddedTheosPackageScheme(rawValue: packageScheme) {
+                    Text(scheme == .rootless ? "iphoneos-arm64 · /var/jb" : "iphoneos-arm64e · 相对安装路径")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("会话 Theos 打包方案")
+            } footer: {
+                Text("仅用于会话里的内置 Theos 构建。单次指定的方案优先，其次是这里的选择，最后读取 Makefile。切换不会修改工程文件或 ARCHS。RootHide 模式不含路径 API 开发包。")
+            }
+
+            Section {
                 NavigationLink {
                     EmbeddedProjectBuildView()
                 } label: {
@@ -71,7 +90,7 @@ struct RootfsBuildSettingsView: View {
                 Text(embeddedStatus["reason"] ?? "正在检查内置资源。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("会话 workspace 的 Theos / C / Objective-C 工程走聊天 build_project 的原生双架构 DEB 链路；构建日志在会话右上角菜单的「编译器」。产物不会自动执行、安装或签名。")
+                Text("上面的受限工程入口只导出 Rootless DEB 或 arm64 动态库。Theos 工程请在会话中用 embedded_theos 构建，在「编译器」查看日志。Theos 会对生成的二进制做临时签名，不会安装或运行。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } header: {
