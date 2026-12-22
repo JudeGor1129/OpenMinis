@@ -746,6 +746,9 @@ extension AIChatViewModel {
         historyPageOlderCursor = nil
         historyPageStamp = nil
         didFinishInitialDisplayPage = true
+        hasCompletedInitialLoad = true
+        initialDisplayLoadState = .loadedEmpty
+        isShowingHistoryPreview = false
         messages.removeAll()
         agentHistory.removeAll()
         toolSnapshots.removeAll()

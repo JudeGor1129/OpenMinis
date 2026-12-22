@@ -175,13 +175,21 @@ extension AIChatViewModel {
         guard !isLoadingSession else { return }
         let loadGeneration = historyLoadGeneration
         var displayLoadCompleted = false
+        initialDisplayLoadState = .loading
         isLoadingSession = true
         agentHistoryLoaded = false
         defer {
             if loadGeneration == historyLoadGeneration {
                 isShowingHistoryPreview = false
-                isLoadingSession = false
                 hasCompletedInitialLoad = displayLoadCompleted
+                if displayLoadCompleted {
+                    initialDisplayLoadState = messages.isEmpty ? .loadedEmpty : .loaded
+                } else if Task.isCancelled {
+                    initialDisplayLoadState = .cancelled
+                } else {
+                    initialDisplayLoadState = .failed
+                }
+                isLoadingSession = false
             }
         }
         SessionBadgeStore.shared.remove(.unread, for: sessionId)
@@ -196,7 +204,10 @@ extension AIChatViewModel {
         guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }
         if loaded {
             displayLoadCompleted = true
-        } else if messages.isEmpty {
+        } else if !messages.isEmpty {
+            // Content supplied by a concurrent live turn is already displayable.
+            displayLoadCompleted = true
+        } else {
             // transcriptPage has no cursor for zero rows, so distinguish a
             // confirmed empty session from a failed page/decode query. Only a
             // stable zero-row stamp completes the first paint.
@@ -209,6 +220,8 @@ extension AIChatViewModel {
                 displayLoadCompleted = true
             } else {
                 didFinishInitialDisplayPage = false
+                logger.error("[SessionLoad] display tail unavailable; first paint remains retryable sid=\(sessionId.prefix(8))")
+                return
             }
         }
         if let stamp = historyPageStamp {
@@ -330,11 +343,13 @@ extension AIChatViewModel {
     /// matching how they appeared during the live session.
     func loadSession() async {
         guard let sessionId, !isLoadingSession, !isRestoringFullHistory else { return }
+        let isInitialLoad = !hasCompletedInitialLoad
         historyLoadGeneration &+= 1
         let loadGeneration = historyLoadGeneration
         var fullHistoryRestored = false
         agentHistoryLoaded = false
         isRestoringFullHistory = true
+        if isInitialLoad { initialDisplayLoadState = .loading }
         isLoadingSession = true
         isShowingHistoryPreview = !messages.isEmpty
         defer {
@@ -347,8 +362,17 @@ extension AIChatViewModel {
                 }
                 isRestoringFullHistory = false
                 isShowingHistoryPreview = false
+                if isInitialLoad {
+                    hasCompletedInitialLoad = fullHistoryRestored
+                    if fullHistoryRestored {
+                        initialDisplayLoadState = messages.isEmpty ? .loadedEmpty : .loaded
+                    } else if Task.isCancelled {
+                        initialDisplayLoadState = .cancelled
+                    } else {
+                        initialDisplayLoadState = .failed
+                    }
+                }
                 isLoadingSession = false
-                hasCompletedInitialLoad = true
             }
         }
         if remoteDeviceId == nil {

@@ -1092,6 +1092,18 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// the SSE stall diagnostics did exactly that, and a stall investigation
     /// was nearly pinned on claude-haiku-4-5 — a model the session never used.
     @Published var selectedModel: LLMModel = .claudeHaiku45
+    enum InitialDisplayLoadState: Equatable {
+        case idle
+        case loading
+        case loadedEmpty
+        case loaded
+        case failed
+        case cancelled
+
+        var canRetry: Bool { self == .failed || self == .cancelled }
+    }
+
+    @Published var initialDisplayLoadState: InitialDisplayLoadState = .idle
     @Published var isLoadingSession = false
     /// A tail preview is display-only; never use it as request context.
     @Published var isRestoringFullHistory = false
@@ -1143,15 +1155,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         if !agentHistoryLoaded {
             isLoadingSession = false
             isRestoringFullHistory = false
+            if initialDisplayLoadState == .loading {
+                // The generation change prevents the cancelled task's defer from
+                // running. Never leave a visible session in pre-load limbo.
+                isShowingHistoryPreview = false
+                initialDisplayLoadState = .cancelled
+            }
         }
     }
-    /// False until the FIRST loadSession() for this vm completes. Lets the view
-    /// distinguish "entering the session, nothing rendered yet" (show the soft
-    /// centered loading card) from every later reload — iCloud sync, compaction,
-    /// stale-cache refresh — which must keep the unobtrusive spinner and never
-    /// cover content the user is already reading. Not @Published on purpose: it
-    /// only ever changes alongside isLoadingSession, whose publish already
-    /// re-evaluates the view.
+    /// False until the first initial display or full-history load succeeds.
+    /// `initialDisplayLoadState` carries the user-visible loading, success,
+    /// and retryable-failure state; this flag remains a success-only guard.
     var hasCompletedInitialLoad = false
     @Published var errorMessage: String?
 
@@ -2680,6 +2694,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 historyPageOlderCursor = nil
                 historyPageStamp = nil
                 didFinishInitialDisplayPage = false
+                initialDisplayLoadState = .idle
                 hasCompletedInitialLoad = false
                 agentHistoryLoaded = sessionId == nil
             }

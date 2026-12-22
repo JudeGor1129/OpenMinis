@@ -854,40 +854,43 @@ struct AIChatView: View {
                     floatingSpeechButton
                 }
                 .overlay {
-                    // Session-loading indicator, two flavors by scenario:
-                    //  • ENTERING the session (first load, nothing rendered yet)
-                    //    → centered soft loading card with a gentle fade+scale
-                    //    exit, replacing the abrupt bare system spinner.
-                    //  • Any LATER reload (iCloud sync, compaction, stale-cache
-                    //    refresh) while content is on screen → keep the small
-                    //    unobtrusive spinner; the big card must never cover
-                    //    content the user is already reading.
+                    // A first paint has a distinct retryable failure state; do
+                    // not leave the entry spinner up after a bounded DB page fails.
                     ZStack {
-                        // Pre-load window: isLoadingSession only flips once
-                        // loadSession() actually begins (onAppear → Task →
-                        // repairSessionIfNeeded → loadSession), so gating the
-                        // card on it alone left a blank screen for that gap.
-                        // Treat "real session, nothing loaded yet" as loading
-                        // from the very first frame of the push.
                         let enteringUnloaded = sessionId != nil
                             && vm.messages.isEmpty
-                            && !vm.hasCompletedInitialLoad
-                        if (vm.isLoadingSession || enteringUnloaded) && vm.messages.isEmpty {
+                            && (vm.initialDisplayLoadState == .idle || vm.initialDisplayLoadState == .loading)
+                        if vm.initialDisplayLoadState.canRetry && sessionId != nil && vm.messages.isEmpty {
+                            VStack(spacing: 12) {
+                                Text("无法加载会话内容")
+                                    .font(.headline)
+                                Text("请重试加载后再继续。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Button {
+                                    Task { await vm.loadInitialSessionForDisplay() }
+                                } label: {
+                                    Label("重试", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("sessionLoadRetryButton")
+                            }
+                            .padding(20)
+                            .background(.ultraThinMaterial)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .accessibilityIdentifier("sessionLoadFailureCard")
+                            .transition(.opacity)
+                        } else if (vm.isLoadingSession || enteringUnloaded) && vm.messages.isEmpty {
                             // Entering: nothing rendered yet — show the dots.
-                            // In-place reloads with content on screen (iCloud
-                            // sync fetch → reloadMessagesFromDB → loadSession
-                            // right after entry is the common case) show NO
-                            // overlay at all: the content stays visible and
-                            // interactive, and a centered gray "…" right after
-                            // the blue entry dots read as a glitch, not
-                            // feedback (user report 2026-07-06).
+                            // In-place reloads with content stay visible and interactive.
                             SessionLoadingCard()
                                 .transition(.opacity)
                                 .accessibilityIdentifier("sessionLoadingCard")
                         }
                     }
                     .animation(MinisMotion.feedback, value: vm.messages.isEmpty)
-                    .allowsHitTesting(false)
+                    .animation(MinisMotion.feedback, value: vm.initialDisplayLoadState)
+                    .allowsHitTesting(vm.initialDisplayLoadState.canRetry && vm.messages.isEmpty)
                 }
                 .overlay {
                     SessionLockGateOverlay(sessionId: vm.sessionId)

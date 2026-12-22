@@ -31,13 +31,35 @@ assert "session_history_restoring" in programmatic and "guard agentHistoryLoaded
 assert "if loadGeneration == historyLoadGeneration" in persist
 assert "guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }" in persist
 assert "func loadInitialDisplayPageIfNeeded(expectedGeneration: UInt64? = nil) async -> Bool" in persist
-assert "if loaded {\n            displayLoadCompleted = true\n        } else if messages.isEmpty" in persist
-assert "if let stamp, stamp.count == 0" in persist
+initial_display = persist.split("func loadInitialSessionForDisplay() async {", 1)[1].split("func ensureAgentHistoryLoaded()", 1)[0]
+assert "initialDisplayLoadState = .loading" in initial_display
+assert "initialDisplayLoadState = .failed" in initial_display
+assert "initialDisplayLoadState = messages.isEmpty ? .loadedEmpty : .loaded" in initial_display
+assert "hasCompletedInitialLoad = displayLoadCompleted" in initial_display
+assert "hasCompletedInitialLoad = true" not in initial_display
+assert "initialDisplayLoadState = .cancelled" in initial_display and "Task.isCancelled" in initial_display
+assert "initialDisplayLoadState = .idle" not in initial_display
+assert "agentHistoryLoaded = false" in initial_display
+assert "if loaded {\n            displayLoadCompleted = true\n        } else if !messages.isEmpty" in initial_display
+assert "if let stamp, stamp.count == 0" in initial_display
+full_load = persist.split("func loadSession() async {", 1)[1].split("func recheckCanResumeFromHistory", 1)[0]
+assert "hasCompletedInitialLoad = fullHistoryRestored" in full_load
+assert "initialDisplayLoadState = .failed" in full_load
+assert "hasCompletedInitialLoad = true" not in full_load
 assert "guard loadGeneration == historyLoadGeneration else { return }" not in persist
 assert "guard self.sessionId == sessionId, loadGeneration == historyLoadGeneration else { return }" in persist
+assert "case loadedEmpty" in vm and "case failed" in vm
+assert "initialDisplayLoadState = .idle" in vm and "if initialDisplayLoadState == .loading" in vm
+assert "initialDisplayLoadState = .cancelled" in full_load and "initialDisplayLoadState = .cancelled" in vm
+assert "self == .failed || self == .cancelled" in vm
+clear = (root / 'src/ios/Agent/Chat/AIChatViewModel+BackgroundTask.swift').read_text().split('func clearChat()', 1)[1]
+assert 'initialDisplayLoadState = .loadedEmpty' in clear and 'hasCompletedInitialLoad = true' in clear
 assert "guard !isRestoringFullHistory" in vm
 assert "oldValue != sessionId && !isActiveDraftPromotion" in vm
 assert "cancelPendingHistoryRestores()" in vm.split("func cancel()", 1)[1].split("// MARK: -", 1)[0]
+assert "sessionLoadRetryButton" in chat
+assert "Task { await vm.loadInitialSessionForDisplay() }" in chat
+assert "vm.initialDisplayLoadState.canRetry" in chat
 
 # All rendered items and layout lookups use the bounded display window.
 assert "let displaySource = boundedDisplayMessages(from: rawMessages)" in view
