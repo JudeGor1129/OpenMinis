@@ -152,6 +152,7 @@ final class NativeMediaImageCache {
     private let sizesLock = NSLock()
     private init() {
         cache.countLimit = 50
+        cache.totalCostLimit = 32 * 1024 * 1024
         // Hydrate from UserDefaults. Stored as ["src": "wxh"] (string-encoded
         // so the dictionary serialises cleanly through plist encoding).
         var loaded: [String: CGSize] = [:]
@@ -169,7 +170,16 @@ final class NativeMediaImageCache {
     }
 
     func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
-    func set(_ image: UIImage, for key: String) { cache.setObject(image, forKey: key as NSString) }
+    func set(_ image: UIImage, for key: String) {
+        // Count decoded backing bytes, not compressed file size. Do not retain
+        // animated images, unknown backing stores or individual oversized frames.
+        guard image.images == nil, let cg = image.cgImage else { return }
+        let (bytes, overflow) = cg.bytesPerRow.multipliedReportingOverflow(by: cg.height)
+        guard !overflow, bytes > 0, bytes <= 16 * 1024 * 1024 else { return }
+        cache.setObject(image, forKey: key as NSString, cost: bytes)
+    }
+
+    func dropDecodedImages() { cache.removeAllObjects() }
 
     // MARK: - [T-ios-failed-image-refetch-storm] Negative (failure) cache
     //
@@ -5302,6 +5312,16 @@ final class MinisLayoutManager: NSLayoutManager {
 
 /// Non-editable, selectable UITextView subclass for rendering Markdown as NSAttributedString.
 final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate {
+    // NSTextContainerSetSizeGuard.m normalizes unbounded requests to 1e7.
+    // Comparing the result to greatestFiniteMagnitude never converges. This
+    // is a typesetting extent, NOT the layout height of the view or its layer.
+    fileprivate static let layoutExtent: CGFloat = 10_000_000
+    fileprivate static func expandIfClamped(_ container: NSTextContainer) {
+        guard container.size.height < layoutExtent else { return }
+        container.size.height = layoutExtent
+    }
+    fileprivate weak var activeFade: TextFadeAnimator?
+
     private var searchSubscription: AnyCancellable?
     private var searchToken: ChatSearchHighlightToken?
     private weak var searchCenter: ChatSearchHighlightCenter?
@@ -6594,9 +6614,7 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         // causes glyphs beyond that height to have zero bounding rects. Temporarily
         // expand to infinite height for both ensureLayout and boundingRect queries.
         let savedContainerHeight = self.textContainer.size.height
-        if savedContainerHeight < CGFloat.greatestFiniteMagnitude {
-            self.textContainer.size.height = CGFloat.greatestFiniteMagnitude
-        }
+        Self.expandIfClamped(textContainer)
         // [T-attachment-zero-origin 2026-05-23] Invalidate glyph properties
         // (not just layout) for the full range before ensureLayout. Otherwise
         // TextKit retains stale glyphProp=controlCharacter cached during an
@@ -7167,6 +7185,8 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            activeFade?.cancelAll()
+            activeFade = nil
             // Release CALayer backing stores when removed from view tree
             layer.contents = nil
             for sub in attachmentViews {
@@ -7226,10 +7246,10 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         if #unavailable(iOS 16.0), !isScrollEnabled, bounds.width > 0,
            abs(legacyMeasuredWidth - bounds.width) > 0.5 {
             legacyMeasuredWidth = bounds.width
-            textContainer.widthTracksTextView = true
-            textContainer.size = CGSize(
-                width: max(1, bounds.width - textContainerInset.left - textContainerInset.right),
-                height: .greatestFiniteMagnitude)
+            let width = max(1, bounds.width - textContainerInset.left - textContainerInset.right)
+            if abs(textContainer.size.width - width) > 0.5 {
+                textContainer.size = CGSize(width: width, height: Self.layoutExtent)
+            }
             invalidateIntrinsicContentSize()
         }
         // TEMP(2026-05-13) — layoutSubviews slow-path probe. Most layout
@@ -7241,18 +7261,11 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
             let elapsed = (CACurrentMediaTime() - layoutStart) * 1000
             if elapsed >= 50 {
                 let attrLen = self.textStorage.length
-                let head = attrLen > 0
-                    ? (self.textStorage.string as NSString)
-                        .substring(to: min(40, attrLen))
-                        .replacingOccurrences(of: "\n", with: "⏎")
-                    : ""
-                let ptr = String(format: "%p", Int(bitPattern: Unmanaged.passUnretained(self).toOpaque()))
                 LoggingManager.shared.writeRawLine(
                     category: "MarkdownLayout",
                     level: "WARN",
-                    message: "[HangFix][LayoutSubviews] 💀 \(String(format: "%.0f", elapsed))ms tv=\(ptr) attrLen=\(attrLen) bounds=\(String(format: "%.0fx%.0f", self.bounds.width, self.bounds.height)) head=\"\(head)\""
+                    message: "[HangFix][LayoutSubviews] 💀 \(String(format: "%.0f", elapsed))ms attrLen=\(attrLen) bounds=\(String(format: "%.0fx%.0f", self.bounds.width, self.bounds.height))"
                 )
-                LoggingManager.shared.flush()
             }
         }
         super.layoutSubviews()
@@ -7273,9 +7286,7 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         // Minis-2026-05-13-084827.ips: every layout pass re-triggers a full
         // fillLayoutHole on tables, which calls back into attachmentBounds,
         // which re-enters typesetting.
-        if textContainer.size.height < CGFloat.greatestFiniteMagnitude {
-            textContainer.size.height = CGFloat.greatestFiniteMagnitude
-        }
+        SelectableMarkdownTextView.expandIfClamped(textContainer)
 
         let currentWidth = textContainer.size.width
 
@@ -7551,9 +7562,7 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate 
         let newHeight = sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude)).height
         // sizeThatFits clamps textContainer.size.height — restore it (only
         // when actually clamped, to avoid a redundant setSize: → fillLayoutHole).
-        if textContainer.size.height < CGFloat.greatestFiniteMagnitude {
-            textContainer.size.height = CGFloat.greatestFiniteMagnitude
-        }
+        SelectableMarkdownTextView.expandIfClamped(textContainer)
         let previousHeight = lastComputedHeight
         if abs(newHeight - previousHeight) <= 1 {
             // Unchanged — refresh the fingerprint so subsequent calls can
@@ -8061,6 +8070,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         let n = rendererCache.count
         rendererCache.removeAll()
         rendererLRU.removeAll()
+        NativeMediaImageCache.shared.dropDecodedImages()
         return n
     }
 
@@ -8089,29 +8099,50 @@ struct SelectableMarkdownView: UIViewRepresentable {
     }
 
 
+    static func dismantleUIView(_ textView: SelectableMarkdownTextView, coordinator: Coordinator) {
+        coordinator.cancelDeferredRender()
+        textView.activeFade?.cancelAll()
+        textView.activeFade = nil
+        coordinator.fadeTextView = nil
+        coordinator.openURL = nil
+        textView.delegate = nil
+        textView.onTapBlank = nil
+        textView.onCopyScreenshot = nil
+        textView.onReadAloud = nil
+        textView.onSpeakText = nil
+    }
+
     func updateUIView(_ textView: SelectableMarkdownTextView, context: Context) {
+        // Only a mounted representable can read its SwiftUI environment.
+        // Replaying a frame must not overwrite these with default values.
+        let coordinator = context.coordinator
+        coordinator.cancelDeferredRender()
         textView.bindSearch(center: chatSearchHighlights, messageId: messageId, blockId: blockId)
-        // Also runs after the same-markdown fast return; colour changes never reparse.
-        defer { textView.refreshSearchPaint() }
-        let updateStart = CFAbsoluteTimeGetCurrent()
-        context.coordinator.openURL = openURL
+        coordinator.openURL = openURL
         textView.onTapBlank = onTapBlank
         textView.onCopyScreenshot = onCopyScreenshot
         textView.onReadAloud = onReadAloud
         textView.onSpeakText = onSpeakText
+        render(textView, coordinator: coordinator)
+    }
+
+    private func render(_ textView: SelectableMarkdownTextView, coordinator: Coordinator) {
+        // Also runs after the same-markdown fast return; colour changes never reparse.
+        defer { textView.refreshSearchPaint() }
+        let updateStart = CFAbsoluteTimeGetCurrent()
 
         let currentFontSize = FontSettings.shared.scaledMessage(16.5)
-        let fontChanged = context.coordinator.lastFontSize != currentFontSize
+        let fontChanged = coordinator.lastFontSize != currentFontSize
 
         // [AttachHotPath] updateUIView entry — only log when this textView has
         // image attachments in its renderer's cache (the only scenario that can
         // trigger the streaming + image re-layout problem). Skips noise from
         // pure-text blocks.
-        let imgCacheN = context.coordinator.renderer.imageAttachmentCache.count
+        let imgCacheN = coordinator.renderer.imageAttachmentCache.count
         if imgCacheN > 0 {
-            let prevLen = context.coordinator.lastMarkdown.count
+            let prevLen = coordinator.lastMarkdown.count
             let curLen = markdown.count
-            let isAppend = curLen > prevLen && markdown.hasPrefix(context.coordinator.lastMarkdown)
+            let isAppend = curLen > prevLen && markdown.hasPrefix(coordinator.lastMarkdown)
             AppLogger(category: "AttachHotPath").info("[UPD] entry imgCache=\(imgCacheN) prevLen=\(prevLen) curLen=\(curLen) Δ\(curLen - prevLen) appendOnly=\(isAppend ? 1 : 0) fontChanged=\(fontChanged ? 1 : 0)")
         }
 
@@ -8125,12 +8156,12 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // `attachmentBounds` at the new width and makeView rebuilds the
         // SelectableTableView with the new columns.
         let _curW = textView.textContainer.size.width
-        let _prevW = context.coordinator.lastRenderedWidth
+        let _prevW = coordinator.lastRenderedWidth
         let _widthChanged = _curW > 1 && _prevW > 1 && abs(_curW - _prevW) > 0.5
-        if _widthChanged && markdown == context.coordinator.lastMarkdown && !fontChanged {
+        if _widthChanged && markdown == coordinator.lastMarkdown && !fontChanged {
             // [WordFade] Width change (rotation) re-lays-out everything; snap
             // any mid-fade words to full opacity so none stick translucent.
-            context.coordinator.fadeAnimator.cancelAll()
+            textView.activeFade?.cancelAll()
             if let storage = textView.textStorage as? NSTextStorage, storage.length > 0 {
                 var ranges: [NSRange] = []
                 storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
@@ -8145,16 +8176,16 @@ struct SelectableMarkdownView: UIViewRepresentable {
                     }
                 }
             }
-            context.coordinator.cachedSizes.removeAll(keepingCapacity: true)
+            coordinator.cachedSizes.removeAll(keepingCapacity: true)
             textView.updateAttachmentViews()
             textView.invalidateIntrinsicContentSize()
             textView.setNeedsLayout()
             textView.invalidateCellSizeIfNeeded()
         }
         if _curW > 1 {
-            context.coordinator.lastRenderedWidth = _curW
+            coordinator.lastRenderedWidth = _curW
         }
-        guard markdown != context.coordinator.lastMarkdown || fontChanged else {
+        guard markdown != coordinator.lastMarkdown || fontChanged else {
             let shouldRecover = textView.window != nil
                 && textView.needsAttachmentRecovery
                 && !textView.hasScheduledRecoveryForCurrentContent
@@ -8174,7 +8205,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // set lastMarkdown but didn't actually render the text (e.g. was skipped
             // due to background state, or attributedText was empty/truncated).
             if !markdown.isEmpty && (textView.attributedText?.length ?? 0) == 0 {
-                AppLogger(category: "StreamDiag").info("[RENDER] ⚠️ EMPTY-DESPITE-MATCH markdown len=\(markdown.count) lastMarkdown len=\(context.coordinator.lastMarkdown.count) attrText len=\(textView.attributedText?.length ?? 0) window=\(textView.window != nil) — CELL APPEARS EMPTY")
+                AppLogger(category: "StreamDiag").info("[RENDER] ⚠️ EMPTY-DESPITE-MATCH markdown len=\(markdown.count) lastMarkdown len=\(coordinator.lastMarkdown.count) attrText len=\(textView.attributedText?.length ?? 0) window=\(textView.window != nil) — CELL APPEARS EMPTY")
             }
             return
         }
@@ -8200,7 +8231,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // pass never runs while the watchdog is timing.
         let appState = UIApplication.shared.applicationState
         let inactiveDuration: TimeInterval = appState == .inactive
-            ? (context.coordinator.inactiveEnteredAt.map { Date().timeIntervalSince($0) } ?? 0)
+            ? (coordinator.inactiveEnteredAt.map { Date().timeIntervalSince($0) } ?? 0)
             : 0
         let shouldDefer: Bool = {
             switch appState {
@@ -8210,24 +8241,27 @@ struct SelectableMarkdownView: UIViewRepresentable {
             }
         }()
         if shouldDefer {
-            context.coordinator.deferRender(markdown) { [weak textView] in
-                guard let textView else { return }
-                // Defeat the content-hash skip so the deferred frame actually
-                // re-renders even if an intervening pass set the same hash.
-                context.coordinator.lastRenderedContentHash = nil
-                self.updateUIView(textView, context: context)
+            // Retain the immutable render inputs, not `Context` and not `self`
+            // (a representable struct can indirectly own this Coordinator).
+            // The newest skipped update replaces this single pending snapshot.
+            let replayView = SelectableMarkdownView(markdown: markdown, cachedContent: cachedContent,
+                cachedAttributedString: cachedAttributedString, messageId: messageId, blockId: blockId)
+            coordinator.deferRender { [weak textView, weak coordinator] in
+                guard let textView, let coordinator else { return }
+                coordinator.lastRenderedContentHash = nil
+                replayView.render(textView, coordinator: coordinator)
             }
             return
         }
-        let oldMarkdown = context.coordinator.lastMarkdown
-        context.coordinator.lastMarkdown = markdown
+        let oldMarkdown = coordinator.lastMarkdown
+        coordinator.lastMarkdown = markdown
 
         if fontChanged {
-            context.coordinator.renderer.updateFontSize(currentFontSize)
-            context.coordinator.lastFontSize = currentFontSize
-            context.coordinator.lastRenderedContentHash = nil
+            coordinator.renderer.updateFontSize(currentFontSize)
+            coordinator.lastFontSize = currentFontSize
+            coordinator.lastRenderedContentHash = nil
             // Math images are rendered at a specific font size — clear stale caches.
-            context.coordinator.renderer.mathAttachmentCache.removeAll()
+            coordinator.renderer.mathAttachmentCache.removeAll()
             textView.clearAllAttachmentViews()
         }
 
@@ -8236,8 +8270,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // many text views, so `messageId` alone would report "same content"
         // for two different blocks of one message.
         let contentId = blockId ?? messageId
-        let previousContentId = context.coordinator.lastContentId
-        context.coordinator.lastContentId = contentId
+        let previousContentId = coordinator.lastContentId
+        coordinator.lastContentId = contentId
         // True only when this view is being recycled onto DIFFERENT content.
         // `previousContentId == nil` is a first render, not a reuse.
         let isDifferentContent = contentId != nil
@@ -8286,16 +8320,16 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // wiping them would throw away entries the PREVIOUS occupant will
             // want the moment it scrolls back into view — that repeated
             // discard-and-re-render is what drove the burst.
-            context.coordinator.fadeAnimator.cancelAll()
+            textView.activeFade?.cancelAll()
             textView.clearAllAttachmentViews()
             // Force the render below to actually run: the incoming content may
             // hash-collide with whatever this view last drew.
-            context.coordinator.lastRenderedContentHash = nil
+            coordinator.lastRenderedContentHash = nil
         }
         if isContentRewrite {
             // [WordFade] The storage is about to be rebuilt from scratch; any
             // in-flight fade ranges are stale. Drop them before the rewrite.
-            context.coordinator.fadeAnimator.cancelAll()
+            textView.activeFade?.cancelAll()
             // [AttachHotPath] If this fires DURING streaming (i.e. between
             // tokens of the same message), it means markdown.hasPrefix(oldMarkdown)
             // returned false despite being the same message — every
@@ -8303,10 +8337,10 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // ObjectIdentifier changes, and updateAttachmentViews rebuilds
             // every UIImageView. This is the smoking gun if it appears in
             // the streaming log stream.
-            let imgN = context.coordinator.renderer.imageAttachmentCache.count
-            let vidN = context.coordinator.renderer.videoAttachmentCache.count
-            let audN = context.coordinator.renderer.audioAttachmentCache.count
-            let codeN = context.coordinator.renderer.codeBlockAttachmentCache.count
+            let imgN = coordinator.renderer.imageAttachmentCache.count
+            let vidN = coordinator.renderer.videoAttachmentCache.count
+            let audN = coordinator.renderer.audioAttachmentCache.count
+            let codeN = coordinator.renderer.codeBlockAttachmentCache.count
             let tailOld = String(oldMarkdown.suffix(40)).replacingOccurrences(of: "\n", with: "⏎")
             let headNew = String(markdown.prefix(40)).replacingOccurrences(of: "\n", with: "⏎")
             // [T-ios-reuse-cachewipe] `sameId=true` is the invariant this
@@ -8315,7 +8349,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // means the identity check regressed.
             let idStr = contentId?.uuidString.prefix(8) ?? "nil"
             AppLogger(category: "AttachHotPath").info("[CACHE-WIPE] contentRewrite id=\(idStr) sameId=true — clearing img=\(imgN) vid=\(vidN) aud=\(audN) code=\(codeN) oldLen=\(oldMarkdown.count) newLen=\(markdown.count) oldTail=\"\(tailOld)\" newHead=\"\(headNew)\"")
-            let renderer = context.coordinator.renderer
+            let renderer = coordinator.renderer
             renderer.imageAttachmentCache.removeAll()
             renderer.videoAttachmentCache.removeAll()
             renderer.audioAttachmentCache.removeAll()
@@ -8379,7 +8413,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         hasher.combine(cachedContent != nil ? cachedContent!.blocks.hashValue : markdown.hashValue)
         hasher.combine(FontSettings.shared.scaledMessage(16.5))
         let contentHash: Int = hasher.finalize()
-        if contentHash == context.coordinator.lastRenderedContentHash {
+        if contentHash == coordinator.lastRenderedContentHash {
             // [DIAG-RENDER-3] Content hash matches — skip re-render.
             // If text was already set correctly, this is fine. But if
             // attributedText is empty despite matching hash, we have a bug.
@@ -8398,15 +8432,15 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // Gated to non-streaming messages with prebuilt cache so it only fires
         // on the scroll-rerender case, not live streaming.
         if cachedContent != nil || cachedAttributedString != nil {
-            let prev = context.coordinator.lastRenderedContentHash
+            let prev = coordinator.lastRenderedContentHash
             let usingBlocks = cachedContent != nil
             AppLogger(category: "MarkdownRenderer").info("[RND-MISS] hash=\(contentHash) prev=\(prev.map(String.init) ?? "nil") src=\(usingBlocks ? "blocks" : "markdown") hasPlainSuffix=\(_hasPlainSuffix) fontChanged=\(fontChanged) mdLen=\(markdown.count)")
         }
         #endif
-        context.coordinator.lastRenderedContentHash = contentHash
+        coordinator.lastRenderedContentHash = contentHash
 
         let renderStart = CFAbsoluteTimeGetCurrent()
-        let renderer = context.coordinator.renderer
+        let renderer = coordinator.renderer
         let attributed: NSAttributedString
         let usedCache: Bool
         // [TablePathFix] When the prebuilt attributed string contains a
@@ -8489,27 +8523,21 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // image attachments in the prefix, which was the per-token hot path
         // (see `[IMG][BOUNDS]` log series climbing into the hundreds during
         // streaming).
-        // [WordFade] Compute the freshly-revealed character range BEFORE we
-        // mutate storage, using a pure STRING-prefix diff — exactly how
-        // Microsoft's SwiftStreamingMarkdown keys its per-word fade
-        // (`newContentLength = attr.length - oldLength`). This is deliberately
-        // decoupled from the append fast path below: the fade must fire whether
-        // or not the attributed-string fast path is taken, and the renderer's
-        // attribute churn (CJK NSFont fallback, NSOriginalFont, fresh paragraph
-        // styles) must NOT gate it. We only require the OLD text to be a literal
-        // prefix of the NEW text — true for every streamed token. [T-ios-word-fade-animation]
-        var fadeRevealRange: NSRange? = nil
-        if let oldStorage = textView.textStorage as? NSTextStorage,
-           oldStorage.length > 0,
-           attributed.length > oldStorage.length {
-            let oldLen = oldStorage.length
-            let oldStr = oldStorage.string as NSString
-            let newStr = attributed.string as NSString
-            if newStr.length >= oldLen,
-               newStr.substring(to: oldLen) == (oldStr as String) {
+        // On iOS 15 display the same attributed text at final opacity. Repeated
+        // foregroundColor edits can trigger full glyph repaints and defeat the
+        // prefix comparison below. Never animate a recycled or offscreen row.
+        var fadeRevealRange: NSRange?
+        if #available(iOS 16.0, *), !UIAccessibility.isReduceMotionEnabled,
+           appState == .active, textView.window != nil, !fontChanged,
+           !isContentRewrite, !isDifferentContent, !_isFinalised,
+           attributed.length <= 4096, textView.textStorage.length > 0,
+           attributed.length > textView.textStorage.length {
+            let oldLen = textView.textStorage.length
+            if (attributed.string as NSString).substring(to: oldLen) == textView.textStorage.string {
                 fadeRevealRange = NSRange(location: oldLen, length: attributed.length - oldLen)
             }
         }
+        if fadeRevealRange == nil { textView.activeFade?.cancelAll() }
 
         var fastPathTaken = false
         var newAttachInTail = 0
@@ -8539,6 +8567,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
             }
         }
         if !fastPathTaken {
+            // Old fade ranges must not recolor a replacement of equal length.
+            textView.activeFade?.cancelAll()
             textView.attributedText = attributed
         }
 
@@ -8548,21 +8578,16 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // frame never reaches here; isNewMessage / rotation already cancelAll'd.
         if let revealRange = fadeRevealRange,
            let liveStorage = textView.textStorage as? NSTextStorage {
-            context.coordinator.fadeTextView = textView
-            context.coordinator.fadeAnimator.scheduleAnimation(for: revealRange, in: liveStorage)
+            coordinator.fadeTextView = textView
+            textView.activeFade = coordinator.fadeAnimator
+            coordinator.fadeAnimator.scheduleAnimation(for: revealRange, in: liveStorage)
         }
         let assignElapsed = (CFAbsoluteTimeGetCurrent() - assignStart) * 1000
         textView.rawMarkdown = markdown
         textView.resetAttachmentRecoveryState()
-        // [HangRepro] Record the full markdown just assigned to this
-        // textView so a subsequent main-thread hang (caught by
-        // HangDetector) can dump the actual input that triggered the
-        // typesetter feedback loop. Bounded ring of last 10 entries.
         StreamingHangLogger.shared.recordAssignedText(
-            messageId: messageId,
-            markdown: markdown,
-            attrLen: attributed.length,
-            path: fastPathTaken ? "fast-append" : "full-assign"
+            messageId: messageId, markdownBytes: markdown.utf8.count,
+            attrLen: attributed.length, path: fastPathTaken ? "fast-append" : "full-assign"
         )
 
         // Walk attachments that mutated their content in place (currently
@@ -8666,15 +8691,13 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // Keep textContainer height unconstrained so subsequent boundingRect
         // queries return correct positions for attachments near the end.
         // Only assign when it's actually clamped — see layoutSubviews.
-        if textView.textContainer.size.height < CGFloat.greatestFiniteMagnitude {
-            textView.textContainer.size.height = CGFloat.greatestFiniteMagnitude
-        }
+        SelectableMarkdownTextView.expandIfClamped(textView.textContainer)
         #if DEBUG
         // [T-attachment-zero-origin] Snapshot at end of updateUIView (live uiView).
         MarkdownSnapshotCollector.captureIfEnabled(
             textView: textView,
             phase: "afterUpdateUIView",
-            messageId: context.coordinator.renderer.messageId?.uuidString,
+            messageId: coordinator.renderer.messageId?.uuidString,
             isMeasureView: false
         )
         #endif
@@ -9170,7 +9193,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // For the off-screen measureTextView (renderW == 0), always sync
         // the width so it measures at the requested fitting width.
         if widthChanged && (isRenderWidth || renderW <= 0 || useMeasureTextView) {
-            tc.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            tc.size = CGSize(width: width, height: SelectableMarkdownTextView.layoutExtent)
         }
 
         // Let UITextView.sizeThatFits drive layout lazily. Removing the
@@ -9184,9 +9207,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // Restore the unbounded height so the layout manager keeps all glyphs
         // laid out for drawing. UITextView.sizeThatFits clamps this internally.
         // Only when actually clamped — see layoutSubviews for the rationale.
-        if tc.size.height < CGFloat.greatestFiniteMagnitude {
-            tc.size.height = CGFloat.greatestFiniteMagnitude
-        }
+        SelectableMarkdownTextView.expandIfClamped(tc)
 
         // Keep lastComputedHeight in sync so invalidateCellSizeIfNeeded()
         // can detect real deltas. Without this, lastComputedHeight stays 0
@@ -9364,29 +9385,11 @@ struct SelectableMarkdownView: UIViewRepresentable {
         /// content) apart from *the same content being rewritten* (streaming
         /// append, regenerate). See `updateUIView`'s wipe branch.
         var lastContentId: UUID? = nil
-        /// [FGReload] Markdown whose render was skipped because the app was
-        /// not `.active` (see the `!= .active` guard in `updateUIView`). The
-        /// skip exists to avoid the expensive `setAttributedText` +
-        /// `ensureLayout` pass blocking the main thread during a scene-update
-        /// transition, which trips the 0x8BADF00D watchdog (commit e6efac23).
-        /// We stash the markdown here instead of dropping it so the foreground
-        /// observer can replay it once the app is safely `.active` again —
-        /// otherwise the last streaming frame stays blank until SwiftUI
-        /// happens to re-evaluate the view body.
-        var pendingMarkdown: String? = nil
-        /// Re-invokes the live `updateUIView` render path for the deferred
-        /// markdown. Captured fresh on every skip so it always closes over the
-        /// current textView + render inputs (cachedAttributedString etc.).
+        // Latest frame only. Never capture UIViewRepresentable.Context in
+        // this closure: Context -> coordinator -> replay -> Context is a cycle.
         private var replayDeferredRender: (() -> Void)?
-
-        /// Arms the foreground-replay path. Called from the `updateUIView`
-        /// skip branch with a closure that re-runs the render for the current
-        /// inputs. Lifecycle observers are armed eagerly in `init` — this
-        /// just stores the pending state.
-        func deferRender(_ markdown: String, replay: @escaping () -> Void) {
-            pendingMarkdown = markdown
-            replayDeferredRender = replay
-        }
+        func deferRender(_ replay: @escaping () -> Void) { replayDeferredRender = replay }
+        func cancelDeferredRender() { replayDeferredRender = nil }
 
         private var foregroundObserver: NSObjectProtocol?
         private var resignActiveObserver: NSObjectProtocol?
@@ -9416,6 +9419,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 self?.inactiveEnteredAt = Date()
+                self?.fadeTextView?.activeFade?.cancelAll()
             }
         }
 
@@ -9424,8 +9428,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // fires after the watchdog-sensitive scene-update transition has
             // settled, so the expensive layout pass is safe here.
             guard UIApplication.shared.applicationState == .active else { return }
-            guard let pending = pendingMarkdown, let replay = replayDeferredRender else { return }
-            pendingMarkdown = nil
+            guard let replay = replayDeferredRender else { return }
             replayDeferredRender = nil
             replay()
         }

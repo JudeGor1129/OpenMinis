@@ -164,8 +164,12 @@ final class DeepLinkCoordinator: ObservableObject {
     }
 
     @Published var showAlarmList = false
-    @Published var showTerminal = false
-    @Published var terminalInitCommand: String?
+    // A terminal URL belongs to the currently mounted chat only. Never keep
+    // its prefill in global state or replay it into the next session.
+    @MainActor protocol TerminalPresenter: AnyObject {
+        func showTerminal(prefill: String?)
+    }
+    weak var terminalPresenter: TerminalPresenter?
 
     // MARK: - Legacy flags (retained for binding compatibility)
 

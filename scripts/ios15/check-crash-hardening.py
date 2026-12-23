@@ -49,6 +49,36 @@ def main():
     assert math.count("guard cost <= maximumCachedImageBytes else { return result }") == 2
     assert "guard isSupportedRasterSize(pixelSize) else { return nil }" in math
 
+    # 12/23: avoid retaining a terminal prefill on the subscribed chat value.
+    links = (IOS / "Shared/DeepLinkCoordinator.swift").read_text()
+    router = (IOS / "Shared/DeepLinkRouter.swift").read_text()
+    assert "weak var terminalPresenter:" in links
+    assert "coord.terminalPresenter?.showTerminal(prefill: prefill)" in router
+    assert all(name not in chat + links + router for name in
+               ("terminalInitCommand", "pendingTerminalID", "consumeTerminalRequest"))
+    assert ".fullScreenCover(item: $pageEvents.terminal)" in chat
+    assert "showTerminal(prefill: nil)" in chat and "initCommand: item.prefill" in chat
+    events = between(chat, "class ChatPageEvents:", "struct ChatPreviewSignals:")
+    assert "terminalPresenter === self" in events and "terminalPresenter = nil" in events
+    assert "pageEvents.disconnect()" in chat and "observers.removeAll()" in events
+    assert "self.generation == ticket" in events and "titleTask?.cancel()" in events
+    assert "composerActions.handler = nil" in chat
+
+    md = (IOS / "Views/Chat/SelectableMarkdownView.swift").read_text()
+    assert "cache.totalCostLimit = 32 * 1024 * 1024" in md
+    assert "cost: bytes" in md and "dropDecodedImages()" in md
+    teardown = between(md, "static func dismantleUIView(_ textView: SelectableMarkdownTextView", "func updateUIView(")
+    assert "cancelDeferredRender()" in teardown and "activeFade?.cancelAll()" in teardown
+    update = between(md, "func updateUIView(_ textView: SelectableMarkdownTextView", "private func render(")
+    assert "coordinator.openURL = openURL" in update and "bindSearch(" in update
+    replay = between(md, "coordinator.deferRender {", "let oldMarkdown = coordinator.lastMarkdown")
+    assert "[weak textView, weak coordinator]" in replay and "context" not in replay
+    assert "replayDeferredRender = nil\n            replay()" in md
+    assert "guard container.size.height < layoutExtent" in md
+    logger = (IOS / "Debug/StreamingHangLogger.swift").read_text()
+    assert "inventoryGeneration == ticket" in logger and "guard !sampling" in logger
+    assert "markdownBytes: Int" in logger and "markdownBytes: markdown.utf8.count" in md
+    print("PASS: chat presentation, single deferred frame, fade cleanup and bounded cache source contracts")
     ast.parse(Path(__file__).read_text(), filename=__file__)
     print("PASS: split bridge, timer lifecycle, async alert invalidation, single alert state and bounded main-thread math cache")
 if __name__ == "__main__": main()

@@ -217,6 +217,412 @@ extension EnvironmentValues {
     }
 }
 
+/// A cover is one immutable presentation, never a Bool and a separately
+/// retained prefill. A fresh menu opening cannot inherit a dismissed request.
+private struct ChatTerminalItem: Identifiable {
+    let id = UUID()
+    let sessionID: String?
+    let prefill: String?
+}
+
+/// Do not put the whole AIChatView value in a SwiftUI SubscriptionView action.
+/// There is one owner per destination, not per streaming render or cached VM.
+@MainActor
+private final class ChatPageEvents: ObservableObject, DeepLinkCoordinator.TerminalPresenter {
+    @Published var terminal: ChatTerminalItem?
+    @Published var helperSheetTarget: HelperSheetTarget?
+    @Published var agentCallbackDetail: AgentCallbackDetailTarget?
+    @Published private(set) var titlePillSession: ChatSession?
+    @Published private(set) var groupSoul = GroupSoulIdentity()
+    @Published private(set) var globalSoulName = GroupSoulIdentity.nonBlank(SoulStore.cachedMetadata.name) ?? "Minis"
+
+    private weak var model: AIChatViewModel?
+    private var observers = Set<AnyCancellable>()
+    private var generation: UInt64 = 0
+    private var titleTask: Task<Void, Never>?
+    private var refreshAgain = false
+
+    func connect(_ vm: AIChatViewModel) {
+        guard model !== vm else { return }
+        disconnect()
+        model = vm
+        let ticket = generation
+        let center = NotificationCenter.default
+        func listen(_ name: Notification.Name, _ action: @escaping @MainActor (ChatPageEvents, AIChatViewModel, Notification) -> Void) {
+            center.publisher(for: name).receive(on: DispatchQueue.main)
+                .sink { [weak self] note in
+                    guard let self, self.generation == ticket, let vm = self.model else { return }
+                    action(self, vm, note)
+                }
+                .store(in: &observers)
+        }
+        listen(.openAgentCallback) { page, vm, note in
+            // Both real blocks and synthetic callbacks must be
+            // scoped before touching presentation state.
+            if let sid = note.userInfo?["sessionId"] as? String, !sid.isEmpty,
+               sid != vm.sessionId { return }
+            if let block = note.userInfo?["block"] as? AssistantBlock {
+                page.agentCallbackDetail = AgentCallbackDetailTarget(block: block)
+                return
+            }
+            guard let cb = note.userInfo?["callback"] as? AgentCallback else { return }
+            page.agentCallbackDetail = AgentCallbackDetailTarget(callback: cb)
+        }
+        listen(.openHelperSheet) { page, vm, note in
+            guard let childId = note.userInfo?["childSessionId"] as? String else { return }
+            if let parent = note.userInfo?["parentSessionId"] as? String, !parent.isEmpty,
+               let mine = vm.sessionId, parent != mine { return }
+            let title = (note.userInfo?["title"] as? String) ?? ""
+            page.helperSheetTarget = HelperSheetTarget(id: childId, title: title)
+        }
+        listen(.sessionDidUpdate) { page, vm, note in
+            guard let sid = vm.sessionId, note.object as? String == sid else { return }
+            page.requestTitleRefresh()
+        }
+        listen(.minisGroupConfigurationDidChange) { page, _, note in
+            guard let folderID = note.object as? String, page.titlePillSession?.folderId == folderID else { return }
+            page.requestTitleRefresh()
+        }
+        listen(.soulMdChanged) { page, _, _ in page.refreshSoulName() }
+        DeepLinkCoordinator.shared.terminalPresenter = self
+        refreshSoulName()
+        requestTitleRefresh()
+    }
+
+    func disconnect() {
+        if DeepLinkCoordinator.shared.terminalPresenter === self {
+            DeepLinkCoordinator.shared.terminalPresenter = nil
+        }
+        generation &+= 1
+        model = nil
+        observers.removeAll()
+        titleTask?.cancel()
+        titleTask = nil
+        refreshAgain = false
+        // A full-screen presentation itself hides the chat. Do not clear the
+        // active item here: SwiftUI writes nil through the cover binding.
+    }
+
+    func showTerminal(prefill: String?) {
+        guard DeepLinkCoordinator.shared.terminalPresenter === self,
+              let model, terminal == nil else { return }
+        terminal = ChatTerminalItem(sessionID: model.sessionId, prefill: prefill)
+    }
+
+    private func refreshSoulName() {
+        let name = GroupSoulIdentity.nonBlank(SoulStore.cachedMetadata.name) ?? "Minis"
+        if globalSoulName != name { globalSoulName = name }
+    }
+
+    // One read plus at most one trailing refresh, even during a burst of
+    // message writes. A result from an older appearance must never publish.
+    func requestTitleRefresh() {
+        guard let model else { return }
+        guard let sid = model.sessionId else {
+            if titlePillSession != nil { titlePillSession = nil }
+            if groupSoul != GroupSoulIdentity() { groupSoul = GroupSoulIdentity() }
+            return
+        }
+        guard titleTask == nil else { refreshAgain = true; return }
+        let ticket = generation
+        titleTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let next = await ChatStore.shared.getSession(sid)
+            guard !Task.isCancelled, let self, self.generation == ticket,
+                  let current = self.model else { return }
+            self.titleTask = nil
+            let again = self.refreshAgain
+            self.refreshAgain = false
+            if sid == current.sessionId { self.applyTitle(next) }
+            if again || sid != current.sessionId { self.requestTitleRefresh() }
+        }
+    }
+
+    private func applyTitle(_ next: ChatSession?) {
+        let identity = (next?.folderId).map { MinisGroupConfigurationStore.soulIdentity(for: $0) } ?? GroupSoulIdentity()
+        if groupSoul != identity { groupSoul = identity }
+        if next?.id != titlePillSession?.id
+            || next?.title != titlePillSession?.title
+            || next?.category != titlePillSession?.category
+            || next?.folderId != titlePillSession?.folderId {
+            // Direct replace — animating the toolbar title makes the
+            // old "Minis" string slide before the real title swaps
+            // in, which looks broken. SwiftUI's default crossfade
+            // for non-animated text changes is what we want.
+            titlePillSession = next
+        }
+    }
+}
+
+/// SwiftUI can replace a subscriber on every render. Keep these actions
+/// independent of the parent value, and read visibility through a live binding.
+private struct ChatPreviewSignals: ViewModifier {
+    let vm: AIChatViewModel
+    @Binding var visible: Bool
+    @Binding var gallery: GalleryPresentation?
+    @Binding var image: URL?
+    @Binding var video: URL?
+    @Binding var browser: URL?
+    @Binding var camera: Bool
+    @Binding var focus: Bool
+    @Binding var terminal: ChatTerminalItem?
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: MarkdownImageTapRouter.tappedNotification)
+                .receive(on: DispatchQueue.main)) { note in
+                guard visible else { return }
+                handleMarkdownImageTap(note)
+            }
+            .onReceive(vm.requestComposerFocusSignal) {
+                if visible { focus = true }
+            }
+            .modifier(DismissImmersiveCoversListener(onDismiss: dismissCovers))
+    }
+
+    // Dismiss even when the full-screen cover itself obscures the chat.
+    private func dismissCovers() {
+        if image != nil { image = nil }
+        if gallery != nil { gallery = nil }
+        if video != nil { video = nil }
+        if browser != nil { browser = nil }
+        if terminal != nil { terminal = nil }
+        if camera { camera = false }
+    }
+
+    private func handleMarkdownImageTap(_ note: Notification) {
+        guard let info = note.userInfo,
+              let tappedMessageId = info[MarkdownImageTapRouter.messageIdKey] as? UUID,
+              let tappedSource = info[MarkdownImageTapRouter.sourceURLKey] as? String
+        else { return }
+
+        // Collect every `![alt](src)` occurrence from every assistant
+        // message's text blocks, in chronological order. Tool-call blocks
+        // are skipped. Video/audio extensions are filtered out so the
+        // gallery only contains still images.
+        let imagePattern = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)\s]+)\)"#)
+        struct MarkdownImageRef {
+            let messageId: UUID
+            let source: String
+            let title: String
+        }
+        var refs: [MarkdownImageRef] = []
+        for message in vm.messages {
+            guard message.role == .assistant else { continue }
+            for block in message.blocks {
+                guard case .text = block.kind else { continue }
+                let content = block.content as NSString
+                let range = NSRange(location: 0, length: content.length)
+                imagePattern?.enumerateMatches(in: block.content, options: [], range: range) { match, _, _ in
+                    guard let match, match.numberOfRanges >= 3 else { return }
+                    let src = content.substring(with: match.range(at: 2))
+                    let alt = content.substring(with: match.range(at: 1))
+                    let ext = (URL(string: src)?.pathExtension ?? (src as NSString).pathExtension).lowercased()
+                    if minisVideoExtensions.contains(ext) || minisAudioExtensions.contains(ext) { return }
+                    let title = alt.isEmpty ? ((src as NSString).lastPathComponent) : alt
+                    refs.append(MarkdownImageRef(messageId: message.id, source: src, title: title))
+                }
+            }
+        }
+        guard !refs.isEmpty else { return }
+
+        // Prefer an exact `(messageId, source)` match so duplicate src values
+        // across different messages resolve correctly. Fall back to the first
+        // source match, then to 0.
+        let startIndex: Int = {
+            if let i = refs.firstIndex(where: { $0.messageId == tappedMessageId && $0.source == tappedSource }) {
+                return i
+            }
+            if let i = refs.firstIndex(where: { $0.source == tappedSource }) {
+                return i
+            }
+            return 0
+        }()
+
+        let items: [GalleryItem] = refs.enumerated().map { (index, ref) in
+            // Include index + messageId + fingerprinted canonical source
+            // in the id so:
+            //   - duplicate sources across messages stay distinct pages in
+            //     TabView's ForEach identity, and
+            //   - a rewrite of the underlying file (size/mtime change)
+            //     produces a new id and invalidates the cached TabView page.
+            // Canonicalize here so relative-path `src` values from the
+            // regex scan are resolved the same way the inline markdown
+            // renderer resolves them.
+            let canonical = ImageAttachment.canonicalizeMarkdownImageSource(ref.source)
+            let fpKey = minisMediaCacheKey(for: canonical)
+            return GalleryItem(
+                id: "\(index)|\(ref.messageId)|\(fpKey)",
+                title: ref.title,
+                load: { await Self.loadMarkdownImage(source: canonical, fingerprintKey: fpKey) }
+            )
+        }
+        gallery = GalleryPresentation(items: items, startIndex: startIndex)
+    }
+
+    /// Load a markdown image source (already canonicalized to minis:// or
+    /// http(s)://) off the main thread. Caches in the shared
+    /// `NativeMediaImageCache` using a fingerprint-derived key so
+    /// in-place rewrites of local files are picked up on the next render.
+    private static func loadMarkdownImage(source: String, fingerprintKey: String) async -> UIImage? {
+        let cacheKey = "gallery:\(fingerprintKey)"
+        if let cached = NativeMediaImageCache.shared.image(for: cacheKey) {
+            return cached
+        }
+        guard let url = URL(string: source) else { return nil }
+        let img: UIImage?
+        if url.scheme == "minis" {
+            guard let fileURL = resolveMinisFileURLCached(url: url),
+                  let data = try? Data(contentsOf: fileURL) else { return nil }
+            img = downsampleImageData(data, maxPixelSize: 2048)
+        } else {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            img = downsampleImageData(data, maxPixelSize: 2048)
+        }
+        if let img { NativeMediaImageCache.shared.set(img, for: cacheKey) }
+        return img
+    }
+
+}
+
+private struct ChatURLSignals: ViewModifier {
+    let vm: AIChatViewModel
+    let shareCoordinator: ShareCoordinator
+    let pageEvents: ChatPageEvents
+    @Binding var visible: Bool
+    @Binding var safariURL: URL?
+    @Binding var previewImageFile: URL?
+    @Binding var previewVideoFile: URL?
+    @Binding var previewAudioFile: URL?
+    @Binding var previewMarkdownFile: URL?
+    @Binding var previewTextFile: URL?
+    @Binding var previewHTMLFile: URL?
+    @Binding var previewDocumentFile: URL?
+    @Binding var shareFile: URL?
+    @Binding var missingMinisFileName: String?
+
+    func body(content: Content) -> some View {
+        // Auto-present the in-app preview when a shell tool's stdout emits
+        // an OSC MinisOpenURL marker (via /usr/local/bin/minis-open).
+        //
+        // Dispatch by scheme:
+        //  - http/https/about: in-chat WKWebView preview. ToolLiveSheet
+        //    observes the same broker and takes priority for web URLs when
+        //    it is on top (broker.toolSheetVisible).
+        //  - minis://...: chat-resource file preview (image/markdown/html/
+        //    pdf/...). Routed through handleMinisURLTap which already
+        //    picks the right sheet by extension. Always dispatched here
+        //    because ToolLiveSheet cannot host fullscreen file previews.
+        //
+        // `.dropFirst()` skips the current value that `@Published` delivers
+        // to new subscribers on first attach — without it, a chat view
+        // created after a previous OSC capture would re-present a stale URL.
+        content.onReceive(MinisOpenURLBroker.shared.$pendingURL.dropFirst().compactMap { $0 }) { url in
+            guard visible else { return }
+            if MinisOpenURLBroker.isWebScheme(url.scheme) {
+                // Skip when a topmost host wants to present the web preview
+                // itself: ToolLiveSheet (`toolSheetVisible`) or the
+                // full-screen iSH terminal (`terminalVisible`). Otherwise
+                // our sheet fights their presentation and the terminal's
+                // fullScreenCover gets dismissed mid-animation.
+                guard !MinisOpenURLBroker.shared.toolSheetVisible,
+                      !MinisOpenURLBroker.shared.terminalVisible else { return }
+                safariURL = url
+            } else {
+                _ = handleMinisURLTap(url)
+            }
+            MinisOpenURLBroker.shared.consume()
+        }
+    }
+
+    func handleMinisURLTap(_ url: URL) -> OpenURLAction.Result {
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            safariURL = url
+            return .handled
+        }
+        guard url.scheme == "minis" else { return .systemAction }
+
+        // Terminal deep link: minis://open_terminal?init_command=...
+        if url.host == "open_terminal" {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let initCmd = comps?.queryItems?.first(where: { $0.name == "init_command" })?.value
+            pageEvents.showTerminal(prefill: initCmd)
+            return .handled
+        }
+        // View deep links: minis://views/alarm
+        if url.host == "views" && url.path == "/alarm" {
+            DeepLinkCoordinator.shared.showAlarmList = true
+            return .handled
+        }
+        // Any minis://settings/<path> goes through DeepLinkRouter so all
+        // supported settings sub-paths (logs, providers, model-groups,
+        // usage, skills, memory, storage, mounts, shared-folders,
+        // appearance, background, about, permissions, environments,
+        // rootfs, …) reach Settings instead of falling through to the
+        // file-resource resolver below — which would treat e.g. `logs`
+        // as a missing chat file and surface the "file not found" alert.
+        if url.host == "settings" {
+            DeepLinkRouter.handle(url: url, shareCoordinator: shareCoordinator)
+            return .handled
+        }
+        // [T-minisurl-wrong-active-session] Scope to THIS chat's session: the
+        // tapped link lives in this view's message list, so its owner is
+        // vm.sessionId regardless of what any concurrent background session
+        // did to the frontmost pointer.
+        if let fileURL = resolveMinisFileURL(url: url, sessionId: vm.sessionId) {
+            let ext = url.pathExtension.lowercased()
+            if minisImageExtensions.contains(ext) {
+                previewImageFile = fileURL
+            } else if minisVideoExtensions.contains(ext) {
+                previewVideoFile = fileURL
+            } else if minisAudioExtensions.contains(ext) {
+                previewAudioFile = fileURL
+            } else if minisMarkdownExtensions.contains(ext) {
+                previewMarkdownFile = fileURL
+            } else if minisTextExtensions.contains(ext) {
+                previewTextFile = fileURL
+            } else if minisHTMLExtensions.contains(ext) {
+                previewHTMLFile = fileURL
+            } else if minisDocumentExtensions.contains(ext) {
+                previewDocumentFile = fileURL
+            } else {
+                shareFile = fileURL
+            }
+        } else {
+            // File doesn't exist on disk — likely deleted, from a pruned
+            // session, or iCloud sync hasn't brought it down yet. Surface
+            // a dismissable alert so the tap isn't silently ignored.
+            let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+            missingMinisFileName = name.isEmpty ? url.absoluteString : name
+        }
+        return .handled
+    }
+}
+
+private struct ChatVoiceIntentSignals: ViewModifier {
+    let vm: AIChatViewModel
+    let sessionId: String?
+    let isRemote: Bool
+    @Binding var visible: Bool
+    @Environment(\.scenePhase) private var phase
+    private let voiceLaunch = VoiceLaunchIntent.shared
+
+    func body(content: Content) -> some View {
+        content.onReceive(voiceLaunch.$pending) { request in
+            guard let request else { return }
+            DispatchQueue.main.async {
+                guard visible, phase == .active, !isRemote,
+                      vm.sessionId == sessionId, AIChatViewModel.activeSessionId == sessionId,
+                      voiceLaunch.pending?.id == request.id,
+                      voiceLaunch.wantsStart(sessionId: sessionId) else { return }
+                vm.voiceUsedInComposition = true
+                VoiceModePreference.shared.enteredFromText = true
+                VoiceModePreference.shared.isVoiceActive = true
+            }
+        }
+    }
+}
+
 struct AIChatView: View {
     var sessionId: String? = nil
     /// The draft ID from the parent (e.g. "__new__<UUID>") for notification correlation.
@@ -301,7 +707,7 @@ struct AIChatView: View {
     @ObservedObject private var mentionIndex = FileMentionIndex.shared
     @ObservedObject private var configStore = ProviderConfigStore.shared
     @ObservedObject private var fontSettings = FontSettings.shared
-    @ObservedObject private var deepLink = DeepLinkCoordinator.shared
+    @StateObject private var pageEvents = ChatPageEvents()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var inputFocused: Bool = false
@@ -377,12 +783,6 @@ struct AIChatView: View {
     }
 
     @State private var floatingBarHeight: CGFloat = 0
-    // [T-p2-agent-in-toolbar] Agent blocks now live in the floating tool bar
-    // like every other tool; this sheet target only serves the notification-
-    // tap / debug-RPC `openHelperSheet` route.
-    @State private var helperSheetTarget: HelperSheetTarget?
-    // [T-p3-agent-callback-cell] Detail sheet for a tapped agent callback cell.
-    @State private var agentCallbackDetail: AgentCallbackDetailTarget?
     @State private var showFileBrowser = false
     // [T-browser-download-ux-v2] Downloads panel + "Show in Files" locate target.
     @State private var showDownloadsPanel = false
@@ -394,10 +794,8 @@ struct AIChatView: View {
     /// Populated lazily on first appearance.
     @State private var totalSessionCount: Int? = nil
     @State private var showBrowserSheet = false
-    @State private var showTerminal = false
     /// In-app compiler console, opened from the "…" menu (编译器). Terminal-free.
     @State private var showBuildConsole = false
-    @State private var terminalInitCommand: String?
     @State private var showAttachmentMenu = false
     @State private var isDropTargeted = false
     @State private var showCamera = false
@@ -429,7 +827,6 @@ struct AIChatView: View {
         nonmutating set { voiceMode.isVoiceActive = newValue }
     }
     @StateObject private var voiceVM = VoiceInputViewModel()
-    @ObservedObject private var voiceLaunch = VoiceLaunchIntent.shared
     /// Global read-replies state — observed so the voice-mode "Read replies" toggle
     /// reflects enabled/muted in lockstep with the global voice-output capsule.
     @ObservedObject private var voiceOutput = VoiceOutputState.shared
@@ -541,15 +938,14 @@ struct AIChatView: View {
 
     /// Snapshot of the current session's title + category, refreshed when the
     /// session updates (e.g. auto-generated title arrives). Nil until first load.
-    @State private var titlePillSession: ChatSession?
+    private var titlePillSession: ChatSession? { pageEvents.titlePillSession }
     /// Session being edited via the title-pill tap. Drives the SessionEditSheet.
     @State private var titlePillEditSession: ChatSession?
-    @State private var globalSoulName = GroupSoulIdentity.nonBlank(SoulStore.cachedMetadata.name) ?? "Minis"
-    @State private var groupSoul = GroupSoulIdentity()
+    private var globalSoulName: String { pageEvents.globalSoulName }
 
     private var activeGroupSoul: GroupSoulIdentity {
         guard let sid = vm.sessionId, sid == titlePillSession?.id else { return GroupSoulIdentity() }
-        return groupSoul
+        return pageEvents.groupSoul
     }
 
     /// Keep generated/renamed chat titles as-is; this is the assistant's identity.
@@ -557,7 +953,7 @@ struct AIChatView: View {
 
     /// True when any sheet or fullScreenCover is presented (suppress auto-focus to avoid keyboard bugs).
     private var hasOverlayPresented: Bool {
-        showFileBrowser || showBrowserSheet || showTerminal || showCamera
+        showFileBrowser || showBrowserSheet || pageEvents.terminal != nil || showCamera
             || showPhotoPicker || showDocumentPicker || showModelPicker
     }
 
@@ -797,40 +1193,17 @@ struct AIChatView: View {
                         // route now serves only openers that have no tool sheet
                         // of their own (notification tap, intent, debug RPC);
                         // opening from a tool sheet stacks on that sheet instead.
-                        .sheet(item: $helperSheetTarget) { target in
+                        .sheet(item: $pageEvents.helperSheetTarget) { target in
                             HelperTranscriptPage(target: target)
                                 .helperTranscriptSheetStyle()
                         }
-                        .sheet(item: $agentCallbackDetail) { target in
+                        .sheet(item: $pageEvents.agentCallbackDetail) { target in
                             // [T-agent-result-display] Same frame as any other
                             // tool result (nav bar + bottom status bar), with
                             // HelperDetailCard as the body.
                             ToolLiveSheet(toolBlocks: [target.block], initialIdx: 0, browserPool: nil)
                                 .environmentObject(vm)
                                 .environment(\.chatSessionId, vm.sessionId)
-                        }
-                        .onReceive(NotificationCenter.default.publisher(for: .openAgentCallback)
-                            .receive(on: DispatchQueue.main)) { note in
-                            guard isChatViewVisible else { return }
-                            // Both real blocks and synthetic callbacks must be
-                            // scoped before touching presentation state.
-                            if let sid = note.userInfo?["sessionId"] as? String, !sid.isEmpty,
-                               sid != vm.sessionId { return }
-                            if let block = note.userInfo?["block"] as? AssistantBlock {
-                                agentCallbackDetail = AgentCallbackDetailTarget(block: block)
-                                return
-                            }
-                            guard let cb = note.userInfo?["callback"] as? AgentCallback else { return }
-                            agentCallbackDetail = AgentCallbackDetailTarget(callback: cb)
-                        }
-                        .onReceive(NotificationCenter.default.publisher(for: .openHelperSheet)
-                            .receive(on: DispatchQueue.main)) { note in
-                            guard isChatViewVisible else { return }
-                            guard let childId = note.userInfo?["childSessionId"] as? String else { return }
-                            if let parent = note.userInfo?["parentSessionId"] as? String, !parent.isEmpty,
-                               let mine = vm.sessionId, parent != mine { return }
-                            let title = (note.userInfo?["title"] as? String) ?? ""
-                            helperSheetTarget = HelperSheetTarget(id: childId, title: title)
                         }
                         inputPopupOverlay
                             .padding(.bottom, inputBarHeight)
@@ -1159,16 +1532,11 @@ struct AIChatView: View {
         .fullScreenCover(item: $imageGallery) { presentation in
             MessageImageGallery(items: presentation.items, startIndex: presentation.startIndex)
         }
-        .onReceive(NotificationCenter.default.publisher(for: MarkdownImageTapRouter.tappedNotification)) { note in
-            handleMarkdownImageTap(note)
-        }
-        .modifier(DismissImmersiveCoversListener(onDismiss: dismissAllOwnedImmersiveCovers))
-        .onReceive(vm.requestComposerFocusSignal) {
-            // VM fires this after filling the composer programmatically
-            // (e.g. /skill tap) so the keyboard pops up immediately and
-            // the user can keep typing without an extra tap on the field.
-            inputFocused = true
-        }
+        .modifier(ChatPreviewSignals(
+            vm: vm, visible: $isChatViewVisible, gallery: $imageGallery,
+            image: $previewImageFile, video: $previewVideoFile, browser: $fullBrowserURL,
+            camera: $showCamera, focus: $inputFocused, terminal: $pageEvents.terminal
+        ))
         .modifier(ChatInputAppendListener(vm: vm, inputFocused: $inputFocused))
         .modifier(RerunFromToolBlockListener(vm: vm))
         .fullScreenCover(item: $previewVideoFile) { fileURL in
@@ -1211,36 +1579,7 @@ struct AIChatView: View {
                 }
             })
         }
-        // Auto-present the in-app preview when a shell tool's stdout emits
-        // an OSC MinisOpenURL marker (via /usr/local/bin/minis-open).
-        //
-        // Dispatch by scheme:
-        //  - http/https/about: in-chat WKWebView preview. ToolLiveSheet
-        //    observes the same broker and takes priority for web URLs when
-        //    it is on top (broker.toolSheetVisible).
-        //  - minis://...: chat-resource file preview (image/markdown/html/
-        //    pdf/...). Routed through handleMinisURLTap which already
-        //    picks the right sheet by extension. Always dispatched here
-        //    because ToolLiveSheet cannot host fullscreen file previews.
-        //
-        // `.dropFirst()` skips the current value that `@Published` delivers
-        // to new subscribers on first attach — without it, a chat view
-        // created after a previous OSC capture would re-present a stale URL.
-        .onReceive(MinisOpenURLBroker.shared.$pendingURL.dropFirst().compactMap { $0 }) { url in
-            if MinisOpenURLBroker.isWebScheme(url.scheme) {
-                // Skip when a topmost host wants to present the web preview
-                // itself: ToolLiveSheet (`toolSheetVisible`) or the
-                // full-screen iSH terminal (`terminalVisible`). Otherwise
-                // our sheet fights their presentation and the terminal's
-                // fullScreenCover gets dismissed mid-animation.
-                guard !MinisOpenURLBroker.shared.toolSheetVisible,
-                      !MinisOpenURLBroker.shared.terminalVisible else { return }
-                safariURL = url
-            } else {
-                _ = handleMinisURLTap(url)
-            }
-            MinisOpenURLBroker.shared.consume()
-        }
+        .modifier(urlSignals)
         .sheet(item: $previewHTMLFile) { fileURL in
             MinisHTMLPreviewView(fileURL: fileURL, onExpand: { _ in
                 fullBrowserIsLocal = true
@@ -1384,18 +1723,12 @@ struct AIChatView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $showTerminal) {
-            terminalInitCommand = nil
-        } content: {
+        .fullScreenCover(item: $pageEvents.terminal) { [vm] item in
             MinisNavigationContainer {
-                ISHTerminalView(sessionId: vm.sessionId, showCloseButton: true, initCommand: terminalInitCommand)
+                ISHTerminalView(sessionId: item.sessionID, showCloseButton: true, initCommand: item.prefill)
                     .onAppear {
-                        if let sid = vm.sessionId {
-                            minisLogger.info("🔍MOUNT Terminal onAppear — re-mounting minis for session \(sid)")
-                            vm.mountMinis(for: sid)
-                        } else {
-                            minisLogger.info("🔍MOUNT Terminal onAppear — no sessionId, skipping mount")
-                        }
+                        guard let sid = item.sessionID, sid == vm.sessionId else { return }
+                        vm.mountMinis(for: sid)
                     }
             }
         }
@@ -1524,6 +1857,7 @@ struct AIChatView: View {
             }
         }
         .onAppear {
+            isChatViewVisible = true
             cached.setLegacyViewVisible(true)
             chatSearch.bind(to: vm)
             DispatchQueue.main.async { applyHomeQueryIfLoaded() }
@@ -1645,8 +1979,8 @@ struct AIChatView: View {
             injectPendingShareIfNeeded()
             injectPendingTransferIfNeeded()
             isChatViewVisible = true
+            pageEvents.connect(vm)
             enablePetVoiceIfRequested()
-            refreshTitlePillSession()
             // Notify workflow that THIS view is mounted + visible. If
             // the workflow is waiting for our session id, it will
             // transition to chatReady — our state observer below picks
@@ -1655,33 +1989,16 @@ struct AIChatView: View {
             // are correctly skipped.
             tryMarkWorkflowChatReady(reason: "onAppear")
         }
-        .onReceive(voiceLaunch.$pending) { _ in
-            Task { @MainActor in
-                await Task.yield()
-                enablePetVoiceIfRequested()
-            }
-        }
+        .modifier(ChatVoiceIntentSignals(vm: vm, sessionId: sessionId,
+            isRemote: remoteDeviceId != nil, visible: $isChatViewVisible))
         .observingQuickActions(modifier: quickActionObserver)
-        .onChange(of: vm.sessionId) { _ in
-            refreshTitlePillSession()
+        .onChange(of: vm.sessionId) { [weak pageEvents] _ in
+            pageEvents?.requestTitleRefresh()
         }
         .task(id: vm.sessionId) {
             if let sid = vm.sessionId {
                 await SkillStore.shared.refreshGroupDefaults(sessionId: sid)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sessionDidUpdate).receive(on: RunLoop.main)) { note in
-            guard let sid = vm.sessionId,
-                  let updatedId = note.object as? String,
-                  updatedId == sid else { return }
-            refreshTitlePillSession()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .soulMdChanged)) { _ in
-            globalSoulName = GroupSoulIdentity.nonBlank(SoulStore.cachedMetadata.name) ?? "Minis"
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .minisGroupConfigurationDidChange).receive(on: RunLoop.main)) { note in
-            guard let folderID = note.object as? String, titlePillSession?.folderId == folderID else { return }
-            refreshTitlePillSession()
         }
         .onChange(of: shareCoordinator.bufferVersion) { newVersion in
             // Warm start: user is already in a session when share arrives
@@ -1690,6 +2007,8 @@ struct AIChatView: View {
         }
         .onDisappear {
             AlwaysOnController.shared.chatDisappeared(key: vm.sessionId ?? draftId ?? sessionId ?? alwaysOnDraftKey)
+            pageEvents.disconnect()
+            composerActions.handler = nil
             cached.setLegacyViewVisible(false)
             chatSearch.deactivate()
             isChatViewVisible = false
@@ -1870,14 +2189,6 @@ struct AIChatView: View {
             }
             if phase != .active, speechManager.state == .recording {
                 speechManager.stopRecording()
-            }
-        }
-        .onChange(of: deepLink.showTerminal) { show in
-            if show {
-                terminalInitCommand = deepLink.terminalInitCommand
-                showTerminal = true
-                deepLink.showTerminal = false
-                deepLink.terminalInitCommand = nil
             }
         }
         // [T-ios-voiceover-announce] Announce the end of a turn to VoiceOver.
@@ -2282,7 +2593,7 @@ struct AIChatView: View {
             onClearChat: { showClearChatConfirm = true },
             onForceSync: { runForceSync() },
             onForcePull: { showForcePullConfirm = true },
-            onOpenTerminal: { showTerminal = true },
+            onOpenTerminal: { [weak pageEvents] in pageEvents?.showTerminal(prefill: nil) },
             onOpenCompiler: { showBuildConsole = true },
             onOpenBrowser: { showBrowserSheet = true },
             onBrowseFiles: { showFileBrowser = true },
@@ -2919,33 +3230,7 @@ struct AIChatView: View {
     // MARK: - Session Title Snapshot
 
     private func refreshTitlePillSession() {
-        guard let sid = vm.sessionId else {
-            titlePillSession = nil
-            groupSoul = GroupSoulIdentity()
-            return
-        }
-        // ChatStore is an actor — must await off the main actor. Bouncing
-        // back to the main actor before mutating @State avoids the strlen /
-        // SQLite data race that crashed when called synchronously from the
-        // view body (concurrent with sync engine writes).
-        Task {
-            let next = await ChatStore.shared.getSession(sid)
-            await MainActor.run {
-                guard sid == vm.sessionId else { return }
-                let identity = (next?.folderId).map { MinisGroupConfigurationStore.soulIdentity(for: $0) } ?? GroupSoulIdentity()
-                if groupSoul != identity { groupSoul = identity }
-                if next?.id != titlePillSession?.id
-                    || next?.title != titlePillSession?.title
-                    || next?.category != titlePillSession?.category
-                    || next?.folderId != titlePillSession?.folderId {
-                    // Direct replace — animating the toolbar title makes the
-                    // old "Minis" string slide before the real title swaps
-                    // in, which looks broken. SwiftUI's default crossfade
-                    // for non-animated text changes is what we want.
-                    titlePillSession = next
-                }
-            }
-        }
+        pageEvents.requestTitleRefresh()
     }
 
     // MARK: - Kernel Boot Overlay
@@ -3384,176 +3669,23 @@ struct AIChatView: View {
     /// conversation's image history. The `messageId` carried by the tap
     /// notification narrows the starting-index lookup so that duplicate
     /// `src` values in different messages still resolve to the right page.
-    /// Clears every fullScreenCover state this view owns. Called when
-    /// a more important presentation (incoming share, WebApp deep link)
-    /// is about to take over the screen — iOS only allows one
-    /// fullScreenCover per host at a time, so without this the
-    /// new content would silently fail to present.
-    private func dismissAllOwnedImmersiveCovers() {
-        if previewImageFile != nil { previewImageFile = nil }
-        if imageGallery != nil { imageGallery = nil }
-        if previewVideoFile != nil { previewVideoFile = nil }
-        if fullBrowserURL != nil { fullBrowserURL = nil }
-        if showTerminal { showTerminal = false }
-        if showCamera { showCamera = false }
-    }
-
-    private func handleMarkdownImageTap(_ note: Notification) {
-        guard let info = note.userInfo,
-              let tappedMessageId = info[MarkdownImageTapRouter.messageIdKey] as? UUID,
-              let tappedSource = info[MarkdownImageTapRouter.sourceURLKey] as? String
-        else { return }
-
-        // Collect every `![alt](src)` occurrence from every assistant
-        // message's text blocks, in chronological order. Tool-call blocks
-        // are skipped. Video/audio extensions are filtered out so the
-        // gallery only contains still images.
-        let imagePattern = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)\s]+)\)"#)
-        struct MarkdownImageRef {
-            let messageId: UUID
-            let source: String
-            let title: String
-        }
-        var refs: [MarkdownImageRef] = []
-        for message in vm.messages {
-            guard message.role == .assistant else { continue }
-            for block in message.blocks {
-                guard case .text = block.kind else { continue }
-                let content = block.content as NSString
-                let range = NSRange(location: 0, length: content.length)
-                imagePattern?.enumerateMatches(in: block.content, options: [], range: range) { match, _, _ in
-                    guard let match, match.numberOfRanges >= 3 else { return }
-                    let src = content.substring(with: match.range(at: 2))
-                    let alt = content.substring(with: match.range(at: 1))
-                    let ext = (URL(string: src)?.pathExtension ?? (src as NSString).pathExtension).lowercased()
-                    if minisVideoExtensions.contains(ext) || minisAudioExtensions.contains(ext) { return }
-                    let title = alt.isEmpty ? ((src as NSString).lastPathComponent) : alt
-                    refs.append(MarkdownImageRef(messageId: message.id, source: src, title: title))
-                }
-            }
-        }
-        guard !refs.isEmpty else { return }
-
-        // Prefer an exact `(messageId, source)` match so duplicate src values
-        // across different messages resolve correctly. Fall back to the first
-        // source match, then to 0.
-        let startIndex: Int = {
-            if let i = refs.firstIndex(where: { $0.messageId == tappedMessageId && $0.source == tappedSource }) {
-                return i
-            }
-            if let i = refs.firstIndex(where: { $0.source == tappedSource }) {
-                return i
-            }
-            return 0
-        }()
-
-        let items: [GalleryItem] = refs.enumerated().map { (index, ref) in
-            // Include index + messageId + fingerprinted canonical source
-            // in the id so:
-            //   - duplicate sources across messages stay distinct pages in
-            //     TabView's ForEach identity, and
-            //   - a rewrite of the underlying file (size/mtime change)
-            //     produces a new id and invalidates the cached TabView page.
-            // Canonicalize here so relative-path `src` values from the
-            // regex scan are resolved the same way the inline markdown
-            // renderer resolves them.
-            let canonical = ImageAttachment.canonicalizeMarkdownImageSource(ref.source)
-            let fpKey = minisMediaCacheKey(for: canonical)
-            return GalleryItem(
-                id: "\(index)|\(ref.messageId)|\(fpKey)",
-                title: ref.title,
-                load: { await Self.loadMarkdownImage(source: canonical, fingerprintKey: fpKey) }
-            )
-        }
-        imageGallery = GalleryPresentation(items: items, startIndex: startIndex)
-    }
-
-    /// Load a markdown image source (already canonicalized to minis:// or
-    /// http(s)://) off the main thread. Caches in the shared
-    /// `NativeMediaImageCache` using a fingerprint-derived key so
-    /// in-place rewrites of local files are picked up on the next render.
-    private static func loadMarkdownImage(source: String, fingerprintKey: String) async -> UIImage? {
-        let cacheKey = "gallery:\(fingerprintKey)"
-        if let cached = NativeMediaImageCache.shared.image(for: cacheKey) {
-            return cached
-        }
-        guard let url = URL(string: source) else { return nil }
-        let img: UIImage?
-        if url.scheme == "minis" {
-            guard let fileURL = resolveMinisFileURLCached(url: url),
-                  let data = try? Data(contentsOf: fileURL) else { return nil }
-            img = downsampleImageData(data, maxPixelSize: 2048)
-        } else {
-            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-            img = downsampleImageData(data, maxPixelSize: 2048)
-        }
-        if let img { NativeMediaImageCache.shared.set(img, for: cacheKey) }
-        return img
+    private var urlSignals: ChatURLSignals {
+        ChatURLSignals(vm: vm, shareCoordinator: shareCoordinator, pageEvents: pageEvents,
+            visible: $isChatViewVisible,
+            safariURL: $safariURL,
+            previewImageFile: $previewImageFile,
+            previewVideoFile: $previewVideoFile,
+            previewAudioFile: $previewAudioFile,
+            previewMarkdownFile: $previewMarkdownFile,
+            previewTextFile: $previewTextFile,
+            previewHTMLFile: $previewHTMLFile,
+            previewDocumentFile: $previewDocumentFile,
+            shareFile: $shareFile,
+            missingMinisFileName: $missingMinisFileName)
     }
 
     private func handleMinisURLTap(_ url: URL) -> OpenURLAction.Result {
-        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            safariURL = url
-            return .handled
-        }
-        guard url.scheme == "minis" else { return .systemAction }
-
-        // Terminal deep link: minis://open_terminal?init_command=...
-        if url.host == "open_terminal" {
-            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let initCmd = comps?.queryItems?.first(where: { $0.name == "init_command" })?.value
-            let dl = DeepLinkCoordinator.shared
-            dl.terminalInitCommand = initCmd
-            dl.showTerminal = true
-            return .handled
-        }
-        // View deep links: minis://views/alarm
-        if url.host == "views" && url.path == "/alarm" {
-            DeepLinkCoordinator.shared.showAlarmList = true
-            return .handled
-        }
-        // Any minis://settings/<path> goes through DeepLinkRouter so all
-        // supported settings sub-paths (logs, providers, model-groups,
-        // usage, skills, memory, storage, mounts, shared-folders,
-        // appearance, background, about, permissions, environments,
-        // rootfs, …) reach Settings instead of falling through to the
-        // file-resource resolver below — which would treat e.g. `logs`
-        // as a missing chat file and surface the "file not found" alert.
-        if url.host == "settings" {
-            DeepLinkRouter.handle(url: url, shareCoordinator: shareCoordinator)
-            return .handled
-        }
-        // [T-minisurl-wrong-active-session] Scope to THIS chat's session: the
-        // tapped link lives in this view's message list, so its owner is
-        // vm.sessionId regardless of what any concurrent background session
-        // did to the frontmost pointer.
-        if let fileURL = resolveMinisFileURL(url: url, sessionId: vm.sessionId) {
-            let ext = url.pathExtension.lowercased()
-            if minisImageExtensions.contains(ext) {
-                previewImageFile = fileURL
-            } else if minisVideoExtensions.contains(ext) {
-                previewVideoFile = fileURL
-            } else if minisAudioExtensions.contains(ext) {
-                previewAudioFile = fileURL
-            } else if minisMarkdownExtensions.contains(ext) {
-                previewMarkdownFile = fileURL
-            } else if minisTextExtensions.contains(ext) {
-                previewTextFile = fileURL
-            } else if minisHTMLExtensions.contains(ext) {
-                previewHTMLFile = fileURL
-            } else if minisDocumentExtensions.contains(ext) {
-                previewDocumentFile = fileURL
-            } else {
-                shareFile = fileURL
-            }
-        } else {
-            // File doesn't exist on disk — likely deleted, from a pruned
-            // session, or iCloud sync hasn't brought it down yet. Surface
-            // a dismissable alert so the tap isn't silently ignored.
-            let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            missingMinisFileName = name.isEmpty ? url.absoluteString : name
-        }
-        return .handled
+        urlSignals.handleMinisURLTap(url)
     }
 
     private func handleDropProviders(_ providers: [NSItemProvider]) {
@@ -3986,7 +4118,7 @@ struct AIChatView: View {
     private func enablePetVoiceIfRequested() {
         guard isChatViewVisible, scenePhase == .active, remoteDeviceId == nil,
               AIChatViewModel.activeSessionId == sessionId,
-              voiceLaunch.wantsStart(sessionId: sessionId) else { return }
+              VoiceLaunchIntent.shared.wantsStart(sessionId: sessionId) else { return }
         vm.voiceUsedInComposition = true
         VoiceModePreference.shared.enteredFromText = true
         voiceInputActive = true
@@ -4321,15 +4453,16 @@ struct AIChatView: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 20))
             .onTapGesture { inputFocused = true }
-            .onReceive(speechManager.$recognizedText) { text in
+            .onReceive(speechManager.$recognizedText) { [weak vm, speechManager, length = $lastRecognizedLength, visible = $isChatViewVisible] text in
+                guard visible.wrappedValue, let vm else { return }
                 guard speechManager.state == .recording || !text.isEmpty else { return }
                 // Append only the new delta to preserve existing input text
                 let newLength = text.count
-                if newLength > lastRecognizedLength {
-                    let delta = String(text.dropFirst(lastRecognizedLength))
+                if newLength > length.wrappedValue {
+                    let delta = String(text.dropFirst(length.wrappedValue))
                     vm.inputText += delta
                 }
-                lastRecognizedLength = newLength
+                length.wrappedValue = newLength
             }
             .overlay(alignment: .topTrailing) {
                 if let receipt = draftUndo, receipt.transfer.sourceID != nil, canUndoMove(receipt) {

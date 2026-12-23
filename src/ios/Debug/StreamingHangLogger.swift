@@ -2,10 +2,8 @@ import Foundation
 
 /// Bridges the existing `HangDetector` (ObjC, main-thread stack capture) to
 /// the streaming lifecycle. While at least one streaming session is active,
-/// `HangDetector` runs with a 1s threshold; hang events are drained to the
-/// daily log every 2s along with a snapshot of the in-memory streaming
-/// content buffer so we can see *what* was being rendered when the main
-/// thread stalled.
+/// collect bounded numeric samples of updates and layout, never the
+/// displayed text. No message contents cross the sampling queue.
 ///
 /// Lifecycle is ref-counted: `acquire(reason:)` on stream start, `release`
 /// on stream end. When the count hits zero the detector is stopped and a
@@ -43,59 +41,35 @@ final class StreamingHangLogger {
     /// streaming to be noise, while >= 2s is unambiguously user-visible.
     private let thresholdMs: Double = 2000
 
-    // MARK: - Streaming content ring buffer
-    //
-    // We record the tail of every streaming text flush so that when a hang
-    // is captured we can correlate the stack with what was on screen at the
-    // moment of the stall. The buffer is bounded (last N entries) and each
-    // entry's text is truncated to keep memory bounded under fast streaming
-    // bursts.
+    // MARK: - Streaming metrics
 
     private struct StreamingSample {
         let timestamp: TimeInterval
         let messageIdShort: String
         let blockIdShort: String
         let totalLen: Int
-        /// Tail of the text (last `streamTailChars` chars) at this flush.
-        let tail: String
         /// `cacheAttributedString` flag from the flush (final-flush marker).
         let finalFlush: Bool
     }
 
     private var streamBuffer: [StreamingSample] = []
     private let streamBufferCap: Int = 200
-    private let streamTailChars: Int = 200
 
     /// Bumped each time `recordStreamingFlush` is called within the current
     /// streaming window. Reset on `acquire`. Used for the dump header so we
     /// can tell whether 30 flushes or 3000 flushes happened before the hang.
     private var streamFlushCount: Int = 0
 
-    // MARK: - Last assignedText snapshots per textView (REPRO-DIAG 2026-05-16)
-    //
-    // Ring buffer of the most recent N (msgId, markdown, attrLen, path,
-    // timestamp) tuples passed through textView.attributedText assignment.
-    // These are the actual inputs to the suspected hang site
-    // (UIKit-internal _fillLayoutHole triggered by setAttributedString).
-    //
-    // Why a separate path from recordStreamingFlush:
-    // - StreamingFlush captures *what the AI produced* — useful for
-    //   correlating hangs with model output content.
-    // - AssignedText captures *what we asked UIKit to render* — useful
-    //   for narrowing the hang to a specific (msgId, markdown) pair.
-    //   The two can diverge: prepareMarkdownForRender mutates markdown,
-    //   and cell reuse can re-assign older content to a textView.
+    // MARK: - Render assignment metrics
+
     private struct AssignedSample {
         let timestamp: TimeInterval
         let messageIdShort: String
-        let markdown: String  // FULL markdown — bounded only by ring cap
+        let markdownBytes: Int
         let attrLen: Int
         let path: String      // "fast-append" / "full-replace(prefix-mismatch)" / etc
     }
     private var assignedBuffer: [AssignedSample] = []
-    // [HangRepro] User-requested: keep the last 10 chunk full payloads,
-    // dumped to log when a main-thread hang fires so we can replay the
-    // exact markdown that triggered the typesetter loop.
     private let assignedBufferCap: Int = 10
 
     // MARK: - UITextView inventory snapshot (probe C)
@@ -112,13 +86,12 @@ final class StreamingHangLogger {
         let attrLen: Int
         let bounds: CGSize
         let isHidden: Bool
-        let head: String
         // TEMP(2026-05-13 codex review): break attachment counts down by
         // class so the log directly proves how many tables / images / other
         // attachments the slow text view carries.
         let attachTotal: Int
         let attachTable: Int
-        let attachImage: Int       // NSTextAttachment + others with .image set
+        let attachImage: Int       // Class name only; do not materialize a bitmap.
         let attachOther: Int       // everything else (CodeBlock, Math, Video, …)
     }
     // TEMP(2026-05-14) — UICollectionView visible cells snapshot. Captured
@@ -139,6 +112,8 @@ final class StreamingHangLogger {
     }
     private var lastInventory: InventorySnapshot?
     private var inventoryTimer: DispatchSourceTimer?
+    private var sampling = false
+    private var inventoryGeneration: UInt64 = 0
     private let inventoryIntervalSec: Int = 2
     private let inventoryTopN: Int = 5
 
@@ -172,7 +147,9 @@ final class StreamingHangLogger {
                 self.flushTimer = nil
                 self.inventoryTimer?.cancel()
                 self.inventoryTimer = nil
+                self.inventoryGeneration &+= 1
                 self.lastInventory = nil
+                self.assignedBuffer.removeAll(keepingCapacity: false)
                 self.streamBuffer.removeAll(keepingCapacity: false)
                 self.streamFlushCount = 0
                 LoggingManager.shared.writeRawLine(category: "HangDetector", level: "INFO", message: "[StreamHang] stop reason=\(reason)")
@@ -199,10 +176,16 @@ final class StreamingHangLogger {
     }
 
     private func captureInventoryAsync() {
+        guard !sampling, refCount > 0 else { return }
+        sampling = true
+        let ticket = inventoryGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let snap = Self.snapshotTextViews(top: self.inventoryTopN)
+            let snap = UIApplication.shared.applicationState == .active
+                ? Self.snapshotTextViews(top: self.inventoryTopN) : nil
             self.queue.async {
+                self.sampling = false
+                guard self.refCount > 0, self.inventoryGeneration == ticket else { return }
                 self.lastInventory = snap
             }
         }
@@ -216,8 +199,8 @@ final class StreamingHangLogger {
         var all: [TextViewSample] = []
         var visible: [VisibleCellSample] = []
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        for scene in scenes {
-            for window in scene.windows {
+        for scene in scenes where scene.activationState == .foregroundActive {
+            for window in scene.windows where !window.isHidden {
                 walkSubviews(window, into: &all)
                 collectVisibleCells(window, into: &visible)
             }
@@ -264,11 +247,6 @@ final class StreamingHangLogger {
     private static func walkSubviews(_ view: UIView, into out: inout [TextViewSample]) {
         if let tv = view as? UITextView {
             let attrLen = tv.textStorage.length
-            let head = attrLen > 0
-                ? (tv.textStorage.string as NSString)
-                    .substring(to: min(40, attrLen))
-                    .replacingOccurrences(of: "\n", with: "⏎")
-                : ""
             let ptr = String(format: "%p", Int(bitPattern: Unmanaged.passUnretained(tv).toOpaque()))
             // TEMP(2026-05-13 codex review): break down attachment counts by
             // class. Costs one enumeration over the attributedText but only
@@ -285,7 +263,7 @@ final class StreamingHangLogger {
                     let cls = String(describing: type(of: v))
                     if cls.contains("Table") {
                         tableAtt += 1
-                    } else if v.image != nil {
+                    } else if cls.contains("Image") {
                         imageAtt += 1
                     } else {
                         otherAtt += 1
@@ -297,7 +275,6 @@ final class StreamingHangLogger {
                 attrLen: attrLen,
                 bounds: tv.bounds.size,
                 isHidden: tv.isHidden || tv.alpha < 0.01,
-                head: head,
                 attachTotal: totalAtt,
                 attachTable: tableAtt,
                 attachImage: imageAtt,
@@ -307,23 +284,14 @@ final class StreamingHangLogger {
         for sub in view.subviews { walkSubviews(sub, into: &out) }
     }
 
-    /// Record one streaming-text flush. Cheap: a substring + struct push on
-    /// a background queue. Called from `AIChatViewModel.setStreamingTextBlockContent`.
-    /// No-op when no streaming session is active.
+    /// Capture the byte count synchronously, not a slice of the response.
     func recordStreamingFlush(
         messageId: UUID,
         blockId: UUID,
         text: String,
         finalFlush: Bool
     ) {
-        // Snapshot the tail on the caller (main) so we don't retain the full
-        // attributed text reference across the dispatch hop.
-        let totalLen = text.count
-        let tail: String = {
-            if totalLen <= streamTailChars { return text }
-            let startIdx = text.index(text.endIndex, offsetBy: -streamTailChars)
-            return String(text[startIdx...])
-        }()
+        let totalLen = text.utf8.count
         let now = Date().timeIntervalSince1970
         let mShort = String(messageId.uuidString.prefix(8))
         let bShort = String(blockId.uuidString.prefix(8))
@@ -336,7 +304,6 @@ final class StreamingHangLogger {
                 messageIdShort: mShort,
                 blockIdShort: bShort,
                 totalLen: totalLen,
-                tail: tail,
                 finalFlush: finalFlush
             )
             self.streamBuffer.append(sample)
@@ -346,22 +313,15 @@ final class StreamingHangLogger {
         }
     }
 
-    /// REPRO-DIAG(2026-05-16): record the markdown that was just passed to
-    /// `textView.attributedText = attributed` (or fast-append to its
-    /// textStorage). Called from `SelectableMarkdownView.updateUIView`.
-    ///
-    /// Unlike `recordStreamingFlush`, this captures the **full markdown**
-    /// (the actual input that triggered _fillLayoutHole), so when a hang
-    /// fires we can reproduce it from the log. Bounded by `assignedBufferCap`
-    /// entries so memory stays small even under stream bursts.
-    func recordAssignedText(messageId: UUID?, markdown: String, attrLen: Int, path: String) {
+    func recordAssignedText(messageId: UUID?, markdownBytes: Int, attrLen: Int, path: String) {
         let mShort = messageId.map { String($0.uuidString.prefix(8)) } ?? "—"
         let now = Date().timeIntervalSince1970
         queue.async {
+            guard self.refCount > 0 else { return }
             let sample = AssignedSample(
                 timestamp: now,
                 messageIdShort: mShort,
-                markdown: markdown,
+                markdownBytes: markdownBytes,
                 attrLen: attrLen,
                 path: path
             )
@@ -417,7 +377,7 @@ final class StreamingHangLogger {
             for (i, sample) in inv.top.enumerated() {
                 let dims = String(format: "%.0fx%.0f", sample.bounds.width, sample.bounds.height)
                 let hidden = sample.isHidden ? " HIDDEN" : ""
-                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   tv#\(i) ptr=\(sample.ptr) attrLen=\(sample.attrLen) bounds=\(dims)\(hidden) attach=\(sample.attachTotal)(table=\(sample.attachTable),image=\(sample.attachImage),other=\(sample.attachOther)) head=\"\(sample.head)\"")
+                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   tv#\(i) ptr=\(sample.ptr) attrLen=\(sample.attrLen) bounds=\(dims)\(hidden) attach=\(sample.attachTotal)(table=\(sample.attachTable),image=\(sample.attachImage),other=\(sample.attachOther))")
             }
             // TEMP(2026-05-14) — UICollectionView visible cells.
             if !inv.visibleCells.isEmpty {
@@ -431,16 +391,12 @@ final class StreamingHangLogger {
             mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang] === UITextView inventory: (no snapshot yet) ===")
         }
 
-        // Emit the streaming content snapshot before the stacks so a log
-        // reader sees the "what" before the "where". Each sample is one
-        // line; the tail is single-line escaped.
         if !streamBuffer.isEmpty {
             mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang] === streaming content snapshot (\(streamBuffer.count) flush(es), totalSeen=\(streamFlushCount)) ===")
             for (i, sample) in streamBuffer.enumerated() {
                 let ts = String(format: "%.3f", sample.timestamp)
                 let finalMark = sample.finalFlush ? "FINAL" : "incr"
-                let escaped = Self.escapeForLog(sample.tail)
-                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   flush[\(i)] t=\(ts) msg=\(sample.messageIdShort) blk=\(sample.blockIdShort) len=\(sample.totalLen) \(finalMark) tail=\"\(escaped)\"")
+                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   flush[\(i)] t=\(ts) msg=\(sample.messageIdShort) blk=\(sample.blockIdShort) bytes=\(sample.totalLen) \(finalMark)")
             }
             // Clear so the next hang event reports only flushes that
             // happened since this dump.
@@ -449,29 +405,11 @@ final class StreamingHangLogger {
             mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang] === streaming content snapshot: (empty) ===")
         }
 
-        // REPRO-DIAG(2026-05-16): dump the FULL markdown of the last few
-        // textView.attributedText assignments. This is the actual hang
-        // input — UIKit's _fillLayoutHole runs over whatever this markdown
-        // resolved to. Chunked across multiple log lines (800 char each)
-        // so a single line stays readable in `tail -f`.
         if !assignedBuffer.isEmpty {
             mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang] === assignedText snapshot (\(assignedBuffer.count) entries) ===")
             for (i, sample) in assignedBuffer.enumerated() {
                 let ts = String(format: "%.3f", sample.timestamp)
-                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   assign[\(i)] t=\(ts) msg=\(sample.messageIdShort) attrLen=\(sample.attrLen) path=\(sample.path) mdLen=\(sample.markdown.count)")
-                // Emit full markdown in 800-char slices with newlines escaped.
-                let escaped = sample.markdown
-                    .replacingOccurrences(of: "\n", with: "⏎")
-                    .replacingOccurrences(of: "\t", with: "⇥")
-                var idx = escaped.startIndex
-                var sliceIdx = 0
-                while idx < escaped.endIndex {
-                    let end = escaped.index(idx, offsetBy: 800, limitedBy: escaped.endIndex) ?? escaped.endIndex
-                    let slice = String(escaped[idx..<end])
-                    mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   assign[\(i)] slice=\(sliceIdx) │\(slice)│")
-                    idx = end
-                    sliceIdx += 1
-                }
+                mgr.writeRawLine(category: cat, level: lvl, message: "[StreamHang]   assign[\(i)] t=\(ts) msg=\(sample.messageIdShort) attrLen=\(sample.attrLen) path=\(sample.path) mdBytes=\(sample.markdownBytes)")
             }
             assignedBuffer.removeAll(keepingCapacity: true)
         } else {
@@ -523,22 +461,5 @@ final class StreamingHangLogger {
         }
         let text = lines.joined(separator: "\n")
         try? text.write(to: CrashReporter.hangSnapshotURL, atomically: true, encoding: .utf8)
-    }
-
-    /// Replace CR/LF and other control chars with visible escapes so a tail
-    /// stays single-line in the log file.
-    private static func escapeForLog(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.count + 8)
-        for c in s {
-            switch c {
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            case "\"": out += "\\\""
-            default:   out.append(c)
-            }
-        }
-        return out
     }
 }

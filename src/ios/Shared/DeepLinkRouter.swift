@@ -91,8 +91,8 @@ enum DeepLinkRouter {
 
         case "open_terminal":
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            coord.terminalInitCommand = components?.queryItems?.first(where: { $0.name == "init_command" })?.value
-            coord.showTerminal = true
+            let prefill = components?.queryItems?.first(where: { $0.name == "init_command" })?.value
+            coord.terminalPresenter?.showTerminal(prefill: prefill)
 
         case "open":
             handleWebAppLauncherReturn(url: url)
