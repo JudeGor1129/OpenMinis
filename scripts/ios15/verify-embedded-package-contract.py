@@ -7,24 +7,30 @@ root = pathlib.Path(sys.argv[1])
 meta = json.loads((root/'contract-metadata.json').read_text())
 evidence = json.loads((root/'contract-evidence.json').read_text())
 deb = (root/'contract.deb').read_bytes()
-assert deb[:8] == b'!<arch>\n'
-cursor = 8
-members = {}
-while cursor < len(deb):
-    head = deb[cursor:cursor+60]
-    assert len(head) == 60 and head[58:] == b'`\n'
-    name = head[:16].decode('ascii').strip().removesuffix('/')
-    size = int(head[48:58].decode('ascii').strip())
-    cursor += 60
-    assert 0 <= size <= len(deb)-cursor and name not in members
-    members[name] = deb[cursor:cursor+size]
-    cursor += size
-    if size % 2:
-        assert deb[cursor:cursor+1] == b'\n'
-        cursor += 1
-assert cursor == len(deb)
-assert list(members) == ['debian-binary', 'control.tar', 'data.tar']
-assert members['debian-binary'] == b'2.0\n'
+# BSD ar may treat the GNU trailing slash as part of the member name.
+# Use one strict independent byte reader for both archives.
+def read_members(deb):
+    assert deb[:8] == b'!<arch>\n'
+    cursor = 8
+    members = {}
+    while cursor < len(deb):
+        head = deb[cursor:cursor+60]
+        assert len(head) == 60 and head[58:] == b'`\n'
+        name = head[:16].decode('ascii').strip().removesuffix('/')
+        size = int(head[48:58].decode('ascii').strip())
+        cursor += 60
+        assert 0 <= size <= len(deb)-cursor and name not in members
+        members[name] = deb[cursor:cursor+size]
+        cursor += size
+        if size % 2:
+            assert deb[cursor:cursor+1] == b'\n'
+            cursor += 1
+    assert cursor == len(deb)
+    assert list(members) == ['debian-binary', 'control.tar', 'data.tar']
+    assert members['debian-binary'] == b'2.0\n'
+    return members
+
+members = read_members(deb)
 with tarfile.open(fileobj=io.BytesIO(members['control.tar']), mode='r:') as tar:
     assert tar.getnames() == ['control']
     item = tar.getmember('control')
@@ -62,10 +68,9 @@ assert hashlib.sha256(deb).hexdigest() == evidence['sha256']
 assert evidence['bytes'] == len(deb)
 print('PASS: independent Python ar/ustar/plist/FAT payload, permissions and per-slice hashes')
 # Cross-check Swift's alternative scheme without trusting Swift's reader.
-import subprocess
-rh = root/'contract-roothide.deb'
+rh_members = read_members((root / 'contract-roothide.deb').read_bytes())
 def member(name):
-    return tarfile.open(fileobj=io.BytesIO(subprocess.check_output(['ar', 'p', str(rh), name])), mode='r:')
+    return tarfile.open(fileobj=io.BytesIO(rh_members[name]), mode='r:')
 with member('control.tar') as tar:
     fields = tar.extractfile('control').read().decode().splitlines()
     assert [s for s in fields if s.lower().startswith('architecture:')] == ['Architecture: iphoneos-arm64e']
