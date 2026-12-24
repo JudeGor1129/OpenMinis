@@ -1116,6 +1116,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// upgraded to complete model history for the first request.
     @Published private(set) var isPreparingFirstSend = false
     @Published private(set) var historyRestoreFailed = false
+    /// Persistence extensions update this published state through the owning
+    /// type so the setter remains private to the model declaration.
+    func setHistoryRestoreFailed(_ failed: Bool) {
+        historyRestoreFailed = failed
+    }
     /// A tail preview is display-only; never use it as request context.
     @Published var isRestoringFullHistory = false
     var isShowingHistoryPreview = false

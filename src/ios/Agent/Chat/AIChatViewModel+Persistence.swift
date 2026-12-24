@@ -261,14 +261,14 @@ extension AIChatViewModel {
         let generation = historyLoadGeneration
         isLoadingSession = true
         isRestoringFullHistory = true
-        historyRestoreFailed = false
+        setHistoryRestoreFailed(false)
         var restored = false
         defer {
             if generation == historyLoadGeneration {
                 agentHistoryLoaded = restored
                 isRestoringFullHistory = false
                 isLoadingSession = false
-                historyRestoreFailed = !restored && !Task.isCancelled
+                setHistoryRestoreFailed(!restored && !Task.isCancelled)
                 if restored { initialDisplayLoadState = messages.isEmpty ? .loadedEmpty : .loaded }
             }
         }
@@ -455,7 +455,7 @@ extension AIChatViewModel {
         defer {
             if loadGeneration == historyLoadGeneration {
                 agentHistoryLoaded = fullHistoryRestored
-                historyRestoreFailed = !fullHistoryRestored && !Task.isCancelled
+                setHistoryRestoreFailed(!fullHistoryRestored && !Task.isCancelled)
                 if fullHistoryRestored {
                     historyPageOlderCursor = nil
                     historyPageStamp = nil

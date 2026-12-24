@@ -5519,12 +5519,15 @@ struct AIChatView: View {
         // restoring, cleanup is deferred with that same accepted send path.
         let submittedText = vm.inputText
         let submittedAttachments = vm.attachments
-        let clearVoiceAfterAcceptance: (@MainActor (Bool) -> Void)? = voiceInputActive
-            ? { [weak voiceVM] clearSubmittedComposer in
+        let clearVoiceAfterAcceptance: (@MainActor (Bool) -> Void)?
+        if voiceInputActive {
+            clearVoiceAfterAcceptance = { [weak voiceVM] (clearSubmittedComposer: Bool) in
                 guard clearSubmittedComposer else { return }
                 voiceVM?.clearAndRearm()
             }
-            : nil
+        } else {
+            clearVoiceAfterAcceptance = nil
+        }
         vm.send(
             onAccepted: clearVoiceAfterAcceptance,
             composerTextSnapshot: submittedText,
