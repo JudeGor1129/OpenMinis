@@ -36,8 +36,8 @@ struct SystemAccessSettingsView: View {
 
             Section("路径范围") {
                 Text("只读：系统日志、越狱日志、dpkg 元数据、PreferenceLoader、PreferenceBundles、MobileSubstrate 配置与 APT 配置中的小型 UTF-8 文本。")
-                Text("有限写入：rootless 临时目录、PreferenceLoader、PreferenceBundles、MobileSubstrate 动态库与 rootless 移动偏好。")
-                Text("专家写入：额外开放 /var/jb/etc、/var/jb/usr/local、/var/jb/Library/LaunchDaemons。")
+                Text("有限写入：当前越狱 bootstrap 临时目录、PreferenceLoader、PreferenceBundles、MobileSubstrate 动态库与 rootless 移动偏好。")
+                Text("专家写入：RootHide 使用随机 bootstrap 根目录；helper 自动识别并只允许对应的受审查范围。专家写入额外开放 bootstrap 内 etc、usr/local、Library/LaunchDaemons。")
                 Text("始终禁止：Keychain、设备节点、trust/dyld 缓存、/System、系统 /usr、/bin、/sbin、原始 preboot 和 /private/var/db。")
                     .foregroundStyle(.red)
             }

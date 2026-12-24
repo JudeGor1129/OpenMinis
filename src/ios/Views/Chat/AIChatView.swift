@@ -5514,17 +5514,22 @@ struct AIChatView: View {
         speechManager.recognizedText = ""
         lastRecognizedLength = 0
         hasInjectedShareContent = false
-        // Send FIRST while inputText still holds the recognized text. Clearing the
-        // voice transcript here (clearAndRearm) mirrors "" into inputText via the
-        // onChange binding, so doing it before send() left send() with empty text
-        // → "send() GUARD FAILED" and nothing was sent. send() consumes and clears
-        // inputText itself; we re-arm voice listening only AFTER it has run.
-        vm.send()
-        // [inline-voice] Stay in voice mode after sending — clear the recognized
-        // text and re-arm listening for the next utterance (close with ✕).
-        if voiceInputActive {
-            voiceVM.clearAndRearm()
-        }
+        // Keep the voice transcript until send() has either accepted the text or
+        // parked it behind a compact-before-send prompt. If full history is still
+        // restoring, cleanup is deferred with that same accepted send path.
+        let submittedText = vm.inputText
+        let submittedAttachments = vm.attachments
+        let clearVoiceAfterAcceptance: (@MainActor (Bool) -> Void)? = voiceInputActive
+            ? { [weak voiceVM] clearSubmittedComposer in
+                guard clearSubmittedComposer else { return }
+                voiceVM?.clearAndRearm()
+            }
+            : nil
+        vm.send(
+            onAccepted: clearVoiceAfterAcceptance,
+            composerTextSnapshot: submittedText,
+            composerAttachmentsSnapshot: submittedAttachments
+        )
     }
 
     /// Whether the floating tool preview is visible.
@@ -7531,6 +7536,20 @@ private struct ChatSendButton: View {
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityLabel(Text("Add to queue", comment: "VoiceOver label for the send button while a reply is generating"))
             .accessibilityHint(Text("Queues this message to send after the current reply finishes", comment: "VoiceOver hint for the queue button"))
+        } else if vm.isPreparingFirstSend {
+            ProgressView()
+                .frame(width: 34, height: 34)
+                .accessibilityLabel(Text("正在恢复完整会话历史"))
+        } else if vm.historyRestoreFailed {
+            Button(action: onSend) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(canSend ? ChatColors.sendButton : ChatColors.sendButtonDisabled)
+            }
+            .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
+            .accessibilityLabel(Text("重试恢复会话历史"))
+            .accessibilityHint(Text("再次尝试恢复完整历史；当前输入会保留"))
         } else if isBusy && !canSend {
             // Stop. When only a sub agent is running, cancelling stops it
             // rather than a (non-existent) reply — vm.cancel() covers both,

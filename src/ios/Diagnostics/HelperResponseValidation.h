@@ -14,7 +14,7 @@ static inline NSDictionary *MinisValidateHelperResponse(id raw, NSString *action
     NSDictionary *object = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
     NSNumber *protocol = [object[@"protocol"] isKindOfClass:NSNumber.class] ? object[@"protocol"] : nil;
     BOOL protocolOK = [protocol isEqual:@2] ||
-        ([protocol isEqual:@3] && [@[@"stage_chunk", @"stage_abort", @"plugin_install", @"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"] containsObject:action]);
+        ([protocol isEqual:@3] && [@[@"root_command", @"system_access_audit"] containsObject:action]);
     if (!protocolOK || ![object[@"action"] isEqual:action] ||
         ![object[@"ok"] isKindOfClass:NSNumber.class]) {
         return @{@"protocol": protocol ?: @2, @"action": action, @"ok": @NO,
@@ -40,8 +40,8 @@ static inline NSDictionary *MinisValidateHelperResponse(id raw, NSString *action
     for (NSString *key in @[@"code", @"stage", @"error"])
         if ([object[key] isKindOfClass:NSString.class])
             failure[key] = [(NSString *)object[key] substringToIndex:MIN([(NSString *)object[key] length], 1600)];
-    if ([action isEqualToString:@"root_command"] || [action isEqualToString:@"plugin_install"] || [action isEqualToString:@"file_stage_chunk"] || [action isEqualToString:@"file_publish"] || [action isEqualToString:@"file_abort"]) {
-        for (NSString *key in @[@"stdout", @"stderr"])
+    if ([action isEqualToString:@"root_command"]) {
+        for (NSString *key in @[@"stdout", @"stderr", @"entries"])
             if ([object[key] isKindOfClass:NSString.class])
                 failure[key] = [(NSString *)object[key] substringToIndex:MIN([(NSString *)object[key] length], 65536)];
         for (NSString *key in @[@"operation", @"package", @"stage_id", @"session_id"])

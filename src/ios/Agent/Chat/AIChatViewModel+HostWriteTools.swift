@@ -228,9 +228,11 @@ extension AIChatViewModel {
         "/sbin",
         "/Applications",
         "/private/preboot",
-        "/var/jb",          // resolved form is /private/preboot/…, but keep the
-                            // literal prefix too: a caller may pass it directly
-                            // and resolution can fail on a missing target.
+        "/var/containers/Bundle/Application/.jbroot-",
+        "/private/var/containers/Bundle/Application/.jbroot-",
+        "/var/mobile/Containers/Shared/AppGroup/.jbroot-",
+        "/private/var/mobile/Containers/Shared/AppGroup/.jbroot-",
+        "/var/jb",          // resolved form may differ on RootHide or rootless.
         "/var/Library",
         "/private/var/Library",
         "/cores",
@@ -244,7 +246,7 @@ extension AIChatViewModel {
             return "Refused: \(path) is protected and can never be written by a tool, even with allow_system."
         }
         for system in AIChatViewModel.hostWriteSystemPathPrefixes
-        where path == system || path.hasPrefix(system + "/") {
+        where path == system || path.hasPrefix(system + "/") || (system.hasSuffix("-") && path.hasPrefix(system)) {
             return "Refused: \(path) is inside the system/jailbreak area (\(system)). "
                 + "Direct host_write_* calls never bypass confirmation, even when allow_system=\(allowSystem). "
                 + "Use system_file_write with System Access enabled; it enforces path tiers, foreground confirmation, backup, audit and rollback."

@@ -1382,7 +1382,7 @@
 		A7F000000000000000000011 /* HelperProcessRunner.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = HelperProcessRunner.c; sourceTree = "<group>"; };
 		A7F000000000000000000012 /* PrivilegedHelperBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PrivilegedHelperBridge.m; sourceTree = "<group>"; };
 		A7F000000000000000000013 /* RootOperations.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RootOperations.h; sourceTree = "<group>"; };
-		A7F000000000000000000014 /* PluginArchivePolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PluginArchivePolicy.h; sourceTree = "<group>"; };
+		A7F000000000000000000014 /* JailbreakEnvironment.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = JailbreakEnvironment.h; sourceTree = "<group>"; };
 		A7F000000000000000000015 /* RootCommandProcess.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RootCommandProcess.h; sourceTree = "<group>"; };
 		E5SM0011 /* StructuredMemory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StructuredMemory.swift; sourceTree = "<group>"; };
 		E5SM0012 /* ChatStore+StructuredMemory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatStore+StructuredMemory.swift"; sourceTree = "<group>"; };
@@ -2099,7 +2099,7 @@
 				A7F000000000000000000012 /* PrivilegedHelperBridge.m */,
 				A7F000000000000000000011 /* HelperProcessRunner.c */,
 				A7F000000000000000000013 /* RootOperations.h */,
-				A7F000000000000000000014 /* PluginArchivePolicy.h */,
+				A7F000000000000000000014 /* JailbreakEnvironment.h */,
 				A7F000000000000000000015 /* RootCommandProcess.h */,
 				E5BRM0011 /* BrowserResourceMonitor.swift */,
 				E5RSD0011 /* ResourceDiagnostics.swift */,

@@ -108,6 +108,7 @@ jobs:
           python3 -B scripts/ios15/check-crash-hardening.py 2>&1 | tee ci-logs/crash-hardening.txt
           python3 scripts/ios15/check-bounded-reader-swift.py --require-swift 2>&1 | tee ci-logs/bounded-reader-swift.txt
           python3 scripts/ios15/check-snapshot-memory-swift.py --require-swift 2>&1 | tee ci-logs/snapshot-memory-swift.txt
+          bash scripts/ios15/check-root-command-process.sh 2>&1 | tee ci-logs/root-command-process.txt
           bash scripts/ios15/check-privileged-helper.sh 2>&1 | tee ci-logs/system-access.txt
           python3 scripts/ios15/check-embedded-toolchain-integration.py 2>&1 | tee ci-logs/embedded-toolchain-source-gate.txt
           bash scripts/ios15/check-embedded-toolchain-runtime-diagnostics.sh 2>&1 | tee ci-logs/embedded-toolchain-runtime-source-gate.txt

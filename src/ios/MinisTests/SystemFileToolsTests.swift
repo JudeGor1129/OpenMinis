@@ -15,6 +15,8 @@ final class SystemFileToolsTests: XCTestCase {
         XCTAssertNotNil(denial)
         XCTAssertTrue(denial?.contains("system_file_write") == true)
         XCTAssertNil(AIChatViewModel.hostWriteDenial(for: "/var/mobile/Documents/test.txt", allowSystem: false))
+        XCTAssertNotNil(AIChatViewModel.hostWriteDenial(for: "/var/containers/Bundle/Application/.jbroot-0123456789abcdef/usr/bin/dpkg", allowSystem: false))
+        XCTAssertNotNil(AIChatViewModel.hostWriteDenial(for: "/var/mobile/Containers/Shared/AppGroup/.jbroot-0123456789abcdef/var/tmp/file", allowSystem: false))
     }
 
     func testIdentityDiagnosticsPreserveSpecificFailureAndIDs() {

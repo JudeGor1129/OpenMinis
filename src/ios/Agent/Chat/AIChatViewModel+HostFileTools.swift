@@ -64,6 +64,18 @@ extension AIChatViewModel {
 
     /// Refusal text for a credential store, or nil when the path is allowed.
     nonisolated static func hostDeniedPathError(for path: String) -> String? {
+        let restrictedPrefixes = [
+            "/System", "/usr", "/bin", "/sbin", "/Applications", "/private/preboot", "/var/jb",
+            "/var/containers/Bundle/Application/.jbroot-",
+            "/private/var/containers/Bundle/Application/.jbroot-",
+            "/var/mobile/Containers/Shared/AppGroup/.jbroot-",
+            "/private/var/mobile/Containers/Shared/AppGroup/.jbroot-",
+        ]
+        if restrictedPrefixes.contains(where: { prefix in
+            path == prefix || path.hasPrefix(prefix + "/") || (prefix.hasSuffix("-") && path.hasPrefix(prefix))
+        }) {
+            return "Refused: system and RootHide bootstrap files are restricted to the session-scoped system access helper."
+        }
         for denied in AIChatViewModel.hostDeniedPathPrefixes
         where path == denied || path.hasPrefix(denied + "/") {
             // Direction-neutral wording: this helper guards reads AND writes,

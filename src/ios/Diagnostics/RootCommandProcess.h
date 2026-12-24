@@ -10,6 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 #include <sys/wait.h>
 #include <time.h>
 #define MINIS_ROOT_OUTPUT_CAP 65536u
@@ -65,17 +70,22 @@ static inline void MRChildDrain(int *fd, char *buf, size_t *used, MinisRootChild
         else { close(*fd); *fd = -1; }
     }
 }
-static inline MinisRootChildResult MRRunChild(const char *program, char *const argv[],
-                                               unsigned timeoutMS, MinisRootChildControl *control) {
+static inline MinisRootChildResult MRRunChildWithRoot(const char *program, char *const argv[],
+                                                       unsigned timeoutMS, MinisRootChildControl *control, const char *root) {
     MinisRootChildResult r = { .exitCode = -1 };
-    if (!program || program[0] != '/' || !argv || !argv[0] || !control || !timeoutMS) {
+    if (!program || program[0] != '/' || !argv || !argv[0] || !control || !timeoutMS ||
+        !root || root[0] != '/' || strchr(root, ':') || strchr(root, '\n')) {
         r.spawnError = EINVAL; return r;
     }
     r.out = calloc(MINIS_ROOT_OUTPUT_CAP + 1u, 1); r.err = calloc(MINIS_ROOT_OUTPUT_CAP + 1u, 1);
     if (!r.out || !r.err) { r.spawnError = ENOMEM; MRChildFree(&r); return r; }
     int o[2], e[2];
-    if ((r.spawnError = MRChildPipe(o))) return r;
-    if ((r.spawnError = MRChildPipe(e))) { close(o[0]); close(o[1]); return r; }
+    if ((r.spawnError = MRChildPipe(o))) { MRChildFree(&r); return r; }
+    if ((r.spawnError = MRChildPipe(e))) {
+        close(o[0]); close(o[1]);
+        MRChildFree(&r);
+        return r;
+    }
     posix_spawn_file_actions_t a; posix_spawnattr_t at;
     int x = posix_spawn_file_actions_init(&a);
     if (x) goto fail_pipes;
@@ -99,8 +109,13 @@ static inline MinisRootChildResult MRRunChild(const char *program, char *const a
         MR_CALL(posix_spawn_file_actions_addclose(&a, o[i]));
         MR_CALL(posix_spawn_file_actions_addclose(&a, e[i]));
     }
-    char *env[] = { "PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
-                    "HOME=/var/empty", "LANG=C", "LC_ALL=C", "TMPDIR=/var/jb/var/tmp", NULL };
+    char pathEnv[PATH_MAX * 4], tmpEnv[PATH_MAX + 32];
+    int pathN = snprintf(pathEnv, sizeof(pathEnv), "PATH=%s/usr/bin:%s/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin", root, root);
+    int tmpN = snprintf(tmpEnv, sizeof(tmpEnv), "TMPDIR=%s/var/tmp", root);
+    if (pathN < 0 || (size_t)pathN >= sizeof(pathEnv) || tmpN < 0 || (size_t)tmpN >= sizeof(tmpEnv)) {
+        close(o[0]); close(o[1]); close(e[0]); close(e[1]); r.spawnError = ENAMETOOLONG; MRChildFree(&r); return r;
+    }
+    char *env[] = { pathEnv, "HOME=/var/empty", "LANG=C", "LC_ALL=C", tmpEnv, NULL };
     pid_t pid = -1;
     pthread_mutex_lock(&control->lock);
     if (control->revoked) { x = ECANCELED; r.cancelled = 1; }
@@ -145,5 +160,8 @@ fail_pipes:
     }
     return r;
 #undef MR_CALL
+}
+static inline MinisRootChildResult MRRunChild(const char *program, char *const argv[], unsigned timeoutMS, MinisRootChildControl *control) {
+    return MRRunChildWithRoot(program, argv, timeoutMS, control, "/var/jb");
 }
 #endif

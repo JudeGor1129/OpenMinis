@@ -3766,6 +3766,64 @@ actor ChatStore {
         let stamp: TranscriptStamp
     }
 
+    struct VerifiedTranscript {
+        let rows: [RawMessage]
+        let stamp: TranscriptStamp
+        let marker: CompactMarker?
+    }
+
+    /// Read and strictly decode the complete model transcript in one SQLite
+    /// statement. This is used only after an explicit first model request, not
+    /// for first paint. Unlike loadMessages(strict:false), any malformed row or
+    /// stepping error fails the entire snapshot rather than silently substituting
+    /// an empty parts array and marking truncated context ready.
+    func verifiedTranscript(sessionId: String) -> VerifiedTranscript? {
+        let sql = """
+            SELECT id, session_id, role, parts_json, created_at, token_usage,
+                   reasoning_content, stream_interrupt_count, sort_order, error_info,
+                   model_id, model_display_name, provider_type, provider_instance_id,
+                   reasoning_echo, updated_at
+            FROM messages WHERE session_id = ?
+            ORDER BY sort_order ASC, created_at ASC, id ASC
+            """
+        guard sqlite3_exec(db, "BEGIN DEFERRED TRANSACTION", nil, nil, nil) == SQLITE_OK else { return nil }
+        var transactionOpen = true
+        defer {
+            if transactionOpen { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+        }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_bind_text(statement, 1, (sessionId as NSString).utf8String, -1, transient) == SQLITE_OK else { return nil }
+        let decoder = JSONDecoder()
+        var rows: [RawMessage] = []
+        var sequence = Hasher(), revision = Hasher(), stamp = TranscriptStamp()
+        var marker: CompactMarker?
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            guard let row = decodeTranscriptRow(statement, decoder: decoder, strict: true),
+                  row.sessionId == sessionId else { return nil }
+            rows.append(row)
+            stamp.count += 1
+            stamp.lastOrder = row.sortOrder
+            sequence.combine(row.id)
+            sequence.combine(row.sortOrder)
+            revision.combine(sqlite3_column_double(statement, 4).bitPattern)
+            revision.combine(sqlite3_column_double(statement, 15).bitPattern)
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else { return nil }
+        stamp.orderHash = sequence.finalize()
+        stamp.revision = revision.finalize()
+        sqlite3_finalize(statement)
+        statement = nil
+        marker = latestCompactMarker(sessionId: sessionId)
+        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return nil }
+        transactionOpen = false
+        return VerifiedTranscript(rows: rows, stamp: stamp, marker: marker)
+    }
+
     /// Backwards keyset, exact SQLite tuple from the anchor (never convert the
     /// REAL timestamp through Date). No OFFSET or persistent decoded-page cache.
     /// A page always starts on a non-tool user turn or at the start of history.

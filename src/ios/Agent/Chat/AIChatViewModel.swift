@@ -815,6 +815,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// prefix stays stable across turns (see trimWarmUpToFit).
     var warmUpDropByMarker: [String: Int] = [:]
     var contextFixedTokens = 0
+    /// Cached estimate for the current complete model history. A first send
+    /// after a display-only page must not rescan the same history repeatedly.
+    var cachedHistoryTokenEstimate: Int = 0
+    var cachedHistoryTokenRevision: UInt64 = 0
+    var cachedHistoryTokenMarkerID: String?
+    var cachedHistoryTokenModelID: String?
+    var cachedHistoryTokenValid = false
     /// Structured memory's measured share of `contextFixedTokens`; kept
     /// separately so TokenBudgetManager can attribute rather than double-count.
     var structuredMemoryInjectedTokens = 0
@@ -1105,6 +1112,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
     @Published var initialDisplayLoadState: InitialDisplayLoadState = .idle
     @Published var isLoadingSession = false
+    /// Blocks duplicate composer sends while a display-only transcript is being
+    /// upgraded to complete model history for the first request.
+    @Published private(set) var isPreparingFirstSend = false
+    @Published private(set) var historyRestoreFailed = false
     /// A tail preview is display-only; never use it as request context.
     @Published var isRestoringFullHistory = false
     var isShowingHistoryPreview = false
@@ -1120,10 +1131,15 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     private var pendingHistoryRestoreTask: Task<Void, Never>?
     private var pendingHistoryActions: [@MainActor () -> Void] = []
 
+    // Full history is restored only by an explicit model-facing action below;
+    // opening or focusing a display-only session remains bounded.
+
     /// Coalesce model-facing actions that arrive while the display-only tail is
     /// loaded. Every caller is resumed after the same full-history restore.
     func restoreHistoryThen(_ action: @escaping @MainActor () -> Void) {
         guard !agentHistoryLoaded else { action(); return }
+        isPreparingFirstSend = true
+        historyRestoreFailed = false
         pendingHistoryActions.append(action)
         guard pendingHistoryRestoreTask == nil else { return }
         historyRestoreGeneration &+= 1
@@ -1136,9 +1152,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             self.pendingHistoryActions.removeAll(keepingCapacity: true)
             self.pendingHistoryRestoreTask = nil
             guard restored else {
-                self.errorMessage = "完整会话历史恢复失败，请重新进入会话后重试。"
+                self.isPreparingFirstSend = false
+                self.historyRestoreFailed = true
                 return
             }
+            self.historyRestoreFailed = false
+            self.isPreparingFirstSend = false
             for action in actions { action() }
         }
     }
@@ -1152,6 +1171,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         pendingHistoryRestoreTask?.cancel()
         pendingHistoryRestoreTask = nil
         pendingHistoryActions.removeAll(keepingCapacity: true)
+        isPreparingFirstSend = false
+        historyRestoreFailed = false
         if !agentHistoryLoaded {
             isLoadingSession = false
             isRestoringFullHistory = false
@@ -2695,6 +2716,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 historyPageStamp = nil
                 didFinishInitialDisplayPage = false
                 initialDisplayLoadState = .idle
+                historyRestoreFailed = false
+                isPreparingFirstSend = false
                 hasCompletedInitialLoad = false
                 agentHistoryLoaded = sessionId == nil
             }
@@ -2797,7 +2820,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Unified conversation history used by both Anthropic and Gemini agent loops.
     private(set) var agentHistoryRevision: UInt64 = 0
     var agentHistory: [AgentMessage] = [] {
-        didSet { agentHistoryRevision &+= 1 }
+        didSet {
+            agentHistoryRevision &+= 1
+            cachedHistoryTokenEstimate = 0
+            cachedHistoryTokenRevision = 0
+            cachedHistoryTokenMarkerID = nil
+            cachedHistoryTokenModelID = nil
+            cachedHistoryTokenValid = false
+        }
     }
 
     #if DEBUG
@@ -2825,7 +2855,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// (via effectiveAgentHistory) to inject the summary at inference time instead
     /// of mutating agentHistory. Updated by loadSession, compactBefore, and any
     /// path that writes a new marker.
-    var cachedLatestMarker: CompactMarker?
+    var cachedLatestMarker: CompactMarker? {
+        didSet {
+            cachedHistoryTokenRevision = 0
+            cachedHistoryTokenMarkerID = nil
+            cachedHistoryTokenModelID = nil
+            cachedHistoryTokenValid = false
+        }
+    }
     /// The session's persisted model id (from ChatStore.getSession). Cached at
     /// loadSession time so resolveCurrentEntry can fall back to it without an
     /// async hop to the actor. Empty string means "not yet loaded" — treat as
@@ -3007,20 +3044,43 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     ///   means "take the draft", and is the only case that clears it. Passing
     ///   the text here keeps a background turn from reading, overwriting, or
     ///   emptying whatever the user is typing at that moment.
-    func send(overrideText: String? = nil) {
+    /// Called only after the user turn has been accepted into the active send
+    /// path. A caller can defer destructive UI cleanup (for example clearing a
+    /// voice transcript) until the full-history restore actually leads to a send.
+    func send(
+        overrideText: String? = nil,
+        onAccepted: (@MainActor (_ clearSubmittedComposer: Bool) -> Void)? = nil,
+        composerTextSnapshot: String? = nil,
+        composerAttachmentsSnapshot: [InputAttachment]? = nil
+    ) {
         // A display-only page is never a valid context baseline. Preserve the
-        // composer and attachments while the full persisted history is restored,
-        // then resume the same send through the normal validation path.
+        // composer and attachments while restoring the full persisted context.
+        // Coalesce repeated taps and keep the user-visible input intact on error.
         guard agentHistoryLoaded else {
-            let requestedText = overrideText
+            guard !isPreparingFirstSend else { return }
+            // Keep the composer (including an inline voice transcript) intact
+            // until history restoration succeeds and the normal send path accepts it.
+            let submittedText = composerTextSnapshot ?? inputText
+            let submittedAttachments = overrideText == nil
+                ? (composerAttachmentsSnapshot ?? attachments)
+                : (composerAttachmentsSnapshot ?? [])
             restoreHistoryThen { [weak self] in
                 guard let self else { return }
-                self.send(overrideText: requestedText)
+                // An attachment may be removed while the complete history is being
+                // restored. Do not later read its deleted cache URL from the stale
+                // button-tap snapshot. Newly added chips remain a later draft.
+                let readyIDs = Set(self.attachments.filter { $0.loadState == .ready }.map(\.id))
+                let stillPresent = submittedAttachments.filter { readyIDs.contains($0.id) }
+                self.send(
+                    overrideText: overrideText,
+                    onAccepted: onAccepted,
+                    composerTextSnapshot: submittedText,
+                    composerAttachmentsSnapshot: stillPresent
+                )
             }
             return
         }
         guard !isRestoringFullHistory else {
-            errorMessage = "正在恢复完整历史，请稍后发送；输入内容已保留。"
             return
         }
         // Read-only mode — cannot send messages
@@ -3028,6 +3088,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // Every `inputText = ""` below is guarded by this: the composer is
         // emptied only when the composer is what was sent.
         let usingComposer = overrideText == nil
+        let shouldClearComposerDraft = usingComposer
+            && (composerTextSnapshot == nil || inputText == composerTextSnapshot)
 
         // [T-ios-retry-keyboard] A real send clears the retry origin, so the
         // flag can never leak from a retried turn into the next fresh one and
@@ -3038,7 +3100,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // photo loads, or a stray still-loading placeholder) so only fully-loaded
         // files are sent. `canSend` already blocks sending while anything loads,
         // so in practice this just prunes failed chips the user left in place.
-        attachments.removeAll { $0.loadState != .ready }
+        // When a deferred first send resumes, its captured snapshot is authoritative:
+        // do not mutate the newer composer draft or silently drop still-loading chips.
+        if composerAttachmentsSnapshot == nil {
+            attachments.removeAll { $0.loadState != .ready }
+        }
 
         // [T-paste-mediaref] The draft's `[Pasted#N]` literals are NO LONGER
         // expanded here. They now survive into agentHistory and the stored
@@ -3051,8 +3117,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // it — the same super-linear CoreText cost behind the 50KB tool-result
         // and 1M-char paste-preview watchdog kills. The model still sees the
         // text inline at the same position; only the local storage differs.
-        let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingAttachments = attachments
+        let text = (overrideText ?? composerTextSnapshot ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingAttachments = (composerAttachmentsSnapshot ?? attachments).filter { $0.loadState == .ready }
+        let submittedAttachmentIDs = Set(pendingAttachments.map(\.id))
         #if DEBUG
         logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] send() text=\(text.count)ch attachments=\(pendingAttachments.count) isProcessing=\(self.isProcessing) sessionId=\(self.sessionId ?? "nil") draftId=\(self.draftId ?? "nil") inputText='\(String(self.inputText.prefix(30)))'")
         #else
@@ -3117,16 +3184,18 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     pendingSendText = text
                     pendingSendAttachments = pendingAttachments
                     pendingSendIsFromComposer = usingComposer
-                    if usingComposer { inputText = "" }
-                    attachments = []
+                    onAccepted?(shouldClearComposerDraft)
+                    if shouldClearComposerDraft { inputText = "" }
+                    attachments.removeAll { submittedAttachmentIDs.contains($0.id) }
                     compactAndSend()
                     return
                 }
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                onAccepted?(shouldClearComposerDraft)
+                if shouldClearComposerDraft { inputText = "" }
+                attachments.removeAll { submittedAttachmentIDs.contains($0.id) }
                 showCompactBeforeSendPrompt = true
                 logger.info("[Context] Near capacity — prompting user to compact before send")
                 return
@@ -3142,8 +3211,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 pendingSendText = text
                 pendingSendAttachments = pendingAttachments
                 pendingSendIsFromComposer = usingComposer
-                if usingComposer { inputText = "" }
-                attachments = []
+                onAccepted?(shouldClearComposerDraft)
+                if shouldClearComposerDraft { inputText = "" }
+                attachments.removeAll { submittedAttachmentIDs.contains($0.id) }
                 showContextExhaustedPrompt = true
                 logger.info("[Context] Exhausted — prompting user to start new session or clear chat")
                 return
@@ -3161,7 +3231,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         userDidCancel = false
         delegationResultsMuted = false
 
-        if usingComposer { inputText = "" }
+        if shouldClearComposerDraft { inputText = "" }
+        if !submittedAttachmentIDs.isEmpty {
+            attachments.removeAll { submittedAttachmentIDs.contains($0.id) }
+        }
 
         // If editing a previous message, truncate conversation from that point first
         if let editIdx = editingMessageIndex {
@@ -3262,9 +3335,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // its own append; this is the send path catching up, not a new mechanism.
         userMsg.inputAttachments = pendingAttachments
         messages.append(userMsg)
+        onAccepted?(shouldClearComposerDraft)
 
-        // Snapshot and clear attachments synchronously so the UI clears immediately
-        clearAttachments()
+        // The submitted attachment IDs were removed before the bubble was appended.
+        // Do not clear the whole composer here: the user may have added a newer
+        // attachment while full history was restoring for this send.
         scrollToBottomSignal.send()
 
         isProcessing = true
@@ -3644,7 +3719,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// keeping all previously completed tool blocks and conversation history).
     func retry() {
         guard agentHistoryLoaded, !isRestoringFullHistory else {
-            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
             return
         }
         guard !isProcessing else { return }
@@ -3853,7 +3927,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// into agentHistory so the model knows to pick up where it left off.
     func resume() {
         guard agentHistoryLoaded, !isRestoringFullHistory else {
-            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
             return
         }
         guard !isProcessing, canResume else { return }
@@ -4153,7 +4226,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
     func retryFromMessage(_ messageId: UUID, replacementAttachments: [InputAttachment]? = nil) {
         guard agentHistoryLoaded, !isRestoringFullHistory else {
-            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
             return
         }
         guard !isProcessing else { return }
@@ -4292,7 +4364,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// assistant turn — still a valid, self-consistent context.
     func deleteFromMessage(_ messageId: UUID) {
         guard agentHistoryLoaded, !isRestoringFullHistory else {
-            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
             return
         }
         guard !isProcessing else { return }
@@ -4552,7 +4623,6 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// retryFromMessage(precedingUser) and skip the sub-message rewrite.
     func retryFromToolBlock(blockId: UUID) {
         guard agentHistoryLoaded, !isRestoringFullHistory else {
-            errorMessage = "完整会话历史仍在恢复，请稍后重试。"
             return
         }
         guard !isProcessing else { return }

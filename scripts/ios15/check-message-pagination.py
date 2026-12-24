@@ -16,7 +16,22 @@ assert "agentHistory = loadedHistory" in persist
 assert "agentHistory = display" not in persist and "agentHistory = page" not in persist
 assert "messages = loadedUIMessages" in persist  # full source retained in VM
 assert "func restoreHistoryThen(" in vm
-assert "let historyReady = await ensureAgentHistoryLoaded()" in vm
+assert "prefetchHistoryForFirstSend" not in vm
+assert "let submittedText = composerTextSnapshot ?? inputText" in vm
+assert "composerTextSnapshot: submittedText" in vm
+assert "inputText == composerTextSnapshot" in vm
+assert "attachments.removeAll { submittedAttachmentIDs.contains($0.id) }" in vm
+assert "clearAttachments()" not in vm
+assert "composerTextSnapshot: submittedText" in chat
+assert "composerAttachmentsSnapshot: submittedAttachments" in chat
+assert "let stillPresent = submittedAttachments.filter { readyIDs.contains($0.id) }" in vm
+assert "func verifiedTranscript(sessionId: String) -> VerifiedTranscript?" in store
+assert "ChatStore.shared.verifiedTranscript(sessionId: sessionId)" in persist
+assert "decodeTranscriptRow(statement, decoder: decoder, strict: true)" in store
+assert "guard agentHistoryLoaded, !isRestoringFullHistory else {" in vm
+assert "restoreAgentHistoryForModelRequest()" in persist
+assert "cachedEffectiveHistoryTokenEstimate()" in compact
+assert "errorMessage = \"完整会话历史仍在恢复，请稍后重试。\"" not in vm
 assert vm.count("guard agentHistoryLoaded, !isRestoringFullHistory else {") >= 5
 assert "guard historyReady else" in vm and "runAgentLoopCore(resumingAt:" in vm
 assert compact.count("restoreHistoryThen { [weak self] in") >= 3

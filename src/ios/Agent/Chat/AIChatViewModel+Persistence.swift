@@ -239,12 +239,112 @@ extension AIChatViewModel {
         while !agentHistoryLoaded && !Task.isCancelled {
             if isLoadingSession || isRestoringFullHistory {
                 try? await Task.sleep(nanoseconds: 50_000_000)
+            } else if hasCompletedInitialLoad && remoteDeviceId == nil {
+                await restoreAgentHistoryForModelRequest()
+                if !agentHistoryLoaded && !isLoadingSession { return false }
             } else {
                 await loadSession()
                 if !agentHistoryLoaded && !isLoadingSession { return false }
             }
         }
         return agentHistoryLoaded && !Task.isCancelled
+    }
+
+    /// Restore only the complete model-facing history after a user requests an
+    /// action. The bounded display page remains untouched: do not rebuild every
+    /// ChatMessage, tool snapshot, or Markdown cache just to make one request.
+    /// A before/after DB stamp is still required before the history becomes ready.
+    func restoreAgentHistoryForModelRequest() async {
+        guard let sessionId, remoteDeviceId == nil, !agentHistoryLoaded,
+              !isLoadingSession, !isRestoringFullHistory else { return }
+        historyLoadGeneration &+= 1
+        let generation = historyLoadGeneration
+        isLoadingSession = true
+        isRestoringFullHistory = true
+        historyRestoreFailed = false
+        var restored = false
+        defer {
+            if generation == historyLoadGeneration {
+                agentHistoryLoaded = restored
+                isRestoringFullHistory = false
+                isLoadingSession = false
+                historyRestoreFailed = !restored && !Task.isCancelled
+                if restored { initialDisplayLoadState = messages.isEmpty ? .loadedEmpty : .loaded }
+            }
+        }
+        guard let snapshot = await ChatStore.shared.verifiedTranscript(sessionId: sessionId),
+              self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+        let rawMessages = snapshot.rows
+        let expected = snapshot.stamp
+
+        let resolver = await ChatStore.shared.mediaFileURLResolver()
+        guard self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+        var loadedHistory: [AgentMessage] = []
+        loadedHistory.reserveCapacity(rawMessages.count)
+        var restoredHistoryTokenEstimate = 0
+        var signatures: [String: ToolCallMetadata] = [:]
+        var calibrationSamples: [ContextSizeMeter.CalibrationSample] = []
+        var input = 0, output = 0, cacheRead = 0, cacheWrite = 0
+        for (index, raw) in rawMessages.enumerated() {
+            if index.isMultiple(of: 32) {
+                await Task.yield()
+                guard self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+            }
+            var message = raw.toAgentMessage(mediaResolver: resolver)
+            message.dbMessageId = raw.id
+            loadedHistory.append(message)
+            restoredHistoryTokenEstimate += ContextSizeMeter.estimateTokens(message: message)
+            for part in raw.parts {
+                if case .toolUse(let call) = part, let signature = call.thoughtSignature {
+                    signatures[call.toolUseId] = ToolCallMetadata(thoughtSignature: signature)
+                }
+            }
+            if raw.role == .assistant, let usage = raw.tokenUsage {
+                input += usage.inputTokens
+                output += usage.outputTokens
+                cacheRead += usage.cacheReadTokens
+                cacheWrite += usage.cacheCreationTokens
+                if let reported = usage.latestContextTokens, let estimated = usage.estimatedRequestTokens,
+                   reported > 0, estimated > 0 {
+                    calibrationSamples.append(.init(reported: reported, estimated: estimated,
+                        fixedTokens: usage.estimatedFixedTokens ?? 0, modelId: usage.calibrationModelId))
+                }
+            }
+        }
+        guard self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+        // Marker comes from the same strict SQLite snapshot as rows; reading it
+        // after an await would allow the compaction boundary to race the history.
+        cachedLatestMarker = snapshot.marker
+        guard self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+        lastKnownDbSortOrder = rawMessages.last?.sortOrder ?? 0
+        lastKnownDbCount = rawMessages.count
+        lastKnownDbOrderHash = expected.orderHash
+        sessionInputTokens = input
+        sessionOutputTokens = output
+        sessionCacheReadTokens = cacheRead
+        sessionCacheWriteTokens = cacheWrite
+        pendingThoughtSignatures = signatures
+        agentHistory = loadedHistory
+        lastBadgedAssistantTurnCount = loadedHistory.reduce(0) { $0 + ($1.role == .assistant ? 1 : 0) }
+        if let session = await ChatStore.shared.getSession(sessionId) {
+            cachedSessionModelId = session.modelId
+            ensureSessionBindingFromDefaults(sessionId: sessionId)
+        }
+        guard self.sessionId == sessionId, generation == historyLoadGeneration, !Task.isCancelled else { return }
+        _ = seedContextCalibration(calibrationSamples, includeVisibleMessages: false)
+        ensureContextFixedTokens()
+        // With no compact marker the verified persisted history is exactly the
+        // outbound history. Reuse the estimate accumulated during the decode
+        // loop instead of walking the same array again in the send-time guard.
+        // Marker overlays change the outbound slice, so leave that cache cold.
+        if cachedLatestMarker == nil {
+            cachedHistoryTokenEstimate = restoredHistoryTokenEstimate
+            cachedHistoryTokenRevision = agentHistoryRevision
+            cachedHistoryTokenMarkerID = nil
+            cachedHistoryTokenValid = true
+        }
+        recheckCanResumeFromHistory()
+        restored = true
     }
 
     /// Populate only the tail needed for the visible transcript. No DB rows are
@@ -355,6 +455,7 @@ extension AIChatViewModel {
         defer {
             if loadGeneration == historyLoadGeneration {
                 agentHistoryLoaded = fullHistoryRestored
+                historyRestoreFailed = !fullHistoryRestored && !Task.isCancelled
                 if fullHistoryRestored {
                     historyPageOlderCursor = nil
                     historyPageStamp = nil

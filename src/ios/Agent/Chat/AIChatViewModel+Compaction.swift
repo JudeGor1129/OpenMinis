@@ -86,8 +86,30 @@ extension AIChatViewModel {
     struct ContextMeasurement {
         let history: Int, fixed: Int, ratio: Double, source: String, measured: Int
     }
+    /// Cache the compaction-aware history estimate by the complete-history
+    /// revision and marker identity. The first explicit send may restore a
+    /// large transcript, but the capacity guard must not immediately walk the
+    /// same transcript again on the main actor.
+    func cachedEffectiveHistoryTokenEstimate() -> Int {
+        let markerID = cachedLatestMarker?.id
+        let modelID = currentContextModelId()
+        if cachedHistoryTokenValid,
+           cachedHistoryTokenRevision == agentHistoryRevision,
+           cachedHistoryTokenMarkerID == markerID,
+           cachedHistoryTokenModelID == modelID {
+            return cachedHistoryTokenEstimate
+        }
+        let estimate = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())
+        cachedHistoryTokenEstimate = estimate
+        cachedHistoryTokenRevision = agentHistoryRevision
+        cachedHistoryTokenMarkerID = markerID
+        cachedHistoryTokenModelID = modelID
+        cachedHistoryTokenValid = true
+        return estimate
+    }
+
     func contextMeasurement(ratio override: Double? = nil) -> ContextMeasurement {
-        let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())
+        let history = cachedEffectiveHistoryTokenEstimate()
         let model = currentContextModelId()
         let ratio = override ?? contextCalibrationRatio(for: model)
         let source = override != nil ? "forced"
@@ -183,19 +205,22 @@ extension AIChatViewModel {
     /// uncompacted and rejected again. In-memory values are never older than the
     /// transcript's, so they win; a different session starts from scratch.
     @discardableResult
-    func seedContextCalibration() -> Bool {
+    func seedContextCalibration(
+        _ additionalSamples: [ContextSizeMeter.CalibrationSample] = [],
+        includeVisibleMessages: Bool = true
+    ) -> Bool {
         let learned: ContextSizeMeter.CalibrationState? = sessionId != nil && calibrationSessionId == sessionId
             ? .init(ratios: contextCalibrationRatios, lastLearned: lastLearnedCalibration, fixedTokens: contextFixedTokens)
             : nil
         // [T-ctx-ratio-smoothing] Replay the persisted samples oldest → newest
         // through the same rule the live path uses, so a reload reproduces the
         // smoothed ratio rather than jumping to the newest raw sample.
-        let samples = messages.compactMap { msg -> ContextSizeMeter.CalibrationSample? in
+        let samples = includeVisibleMessages ? messages.compactMap { msg -> ContextSizeMeter.CalibrationSample? in
             guard msg.role == .assistant, let usage = msg.usage else { return nil }
             return .init(reported: usage.latestContextTokens, estimated: usage.estimatedRequestTokens,
                          fixedTokens: usage.estimatedFixedTokens, modelId: usage.calibrationModelId)
-        }
-        let seeded = ContextSizeMeter.replayCalibration(samples)
+        } : []
+        let seeded = ContextSizeMeter.replayCalibration(samples + additionalSamples)
         let state = learned.map { seeded.carryingOver($0) } ?? seeded
         contextCalibrationRatios = state.ratios
         lastLearnedCalibration = state.lastLearned

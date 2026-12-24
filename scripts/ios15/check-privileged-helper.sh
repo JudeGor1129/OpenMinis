@@ -29,8 +29,23 @@ grep -q 'ContainerLocator.documentsDirectory' src/ios/iSH/RootfsManager.swift
 grep -q 'ContainerLocator.libraryDirectory' src/ios/Agent/Build/BuildRunStore.swift
 # Root persona cannot open app-container files on Xina; helper state is the
 # fixed rootless temp directory, which the helper canonicalizes itself.
-grep -q 'URL(fileURLWithPath: "/var/jb/var/tmp/MinisSystemAccess", isDirectory: true)' "$swift"
-must_not_contain_fixed 'AppLogger(' "$locator"
+grep -q 'system_access_audit' "$swift"
+grep -q 'JailbreakEnvironment.h' "$helper"
+root_env=src/ios/Diagnostics/JailbreakEnvironment.h
+test -s "$root_env"
+grep -q 'JBRoot(void)' "$root_env"
+grep -q 'JBPhysical' "$root_env"
+grep -q 'JBLogical' "$root_env"
+grep -q 'JBStateForMode' "$root_env"
+grep -q 'struct dirent \*entry' "$helper"
+grep -q 'flock(fd, LOCK_EX)' "$helper"
+grep -q 'flock(fd, LOCK_SH)' "$helper"
+grep -q 'system-access.jsonl' "$helper"
+grep -q 'flock(fd,LOCK_EX)' src/ios/Diagnostics/RootOperations.h
+grep -q 'JBMarker(p)' "$root_env"
+grep -q 'JBPhysical(@"/var/jb/usr/bin/dpkg")' src/ios/Diagnostics/RootOperations.h
+grep -q 'JBPhysical(@"/var/jb/usr/bin/sbreload")' src/ios/Diagnostics/RootOperations.h
+grep -q 'JBInsideRoot(real, root)' "$root_env"
 grep -q 'static var applicationSupportDirectory' "$locator"
 grep -q 'static var cachesDirectory' "$locator"
 if find src/ios -name '*.swift' ! -name 'ContainerLocator.swift' -exec grep -HE 'FileManager\.default\.urls\(for: \.(documentDirectory|libraryDirectory|applicationSupportDirectory|cachesDirectory)' {} + | grep -q .; then
@@ -63,7 +78,8 @@ grep -q 'session_access_disabled' "$swift"
 grep -q '本会话权限' src/ios/Views/Chat/AIChatView.swift
 # The helper resolves its own backup/audit root under the active bootstrap.
 grep -q 'static NSString \*StateBase(' "$helper"
-grep -q 'var/tmp/MinisSystemAccess' "$helper"
+grep -q 'JBStateForMode' src/ios/Diagnostics/JailbreakEnvironment.h
+grep -q 'st_nlink != 1' "$helper"
 must_not_contain 'URLsForDirectory:NSLibraryDirectory' "$bridge"
 grep -q 'MinisValidateHelperResponse' "$bridge"
 grep -q 'MinisHelperHasZeroID' src/ios/Diagnostics/HelperResponseValidation.h
@@ -85,7 +101,7 @@ grep -q 'S_IXUSR' "$bridge"
 must_not_contain 'access(path.fileSystemRepresentation, X_OK)' "$bridge"
 grep -q 'UIApplicationDidEnterBackgroundNotification' "$bridge"
 grep -q 'OpenMinisCancelPrivilegedRequests' "$bridge"
-for action in identity read write rollback stage_chunk stage_abort plugin_install root_command; do grep -q "@\"$action\"" "$helper"; done
+for action in identity read write rollback root_command system_access_audit; do grep -q "@\"$action\"" "$helper"; done
 for denied in Keychains /private/var/db /private/preboot /System /dev /var/jb/basebin; do grep -q "$denied" "$helper"; done
 grep -q '/var/jb/var/tmp' "$helper"
 grep -q '/var/jb/usr/local' "$helper"
@@ -100,9 +116,9 @@ grep -q 'SystemWriteConfirmer.shared.confirm' "$swift"
 grep -q 'testDirectHostWritesCannotBypassSystemConfirmation' "$tests"
 grep -q 'system_file_write' "$swift"
 grep -q 'system_file_rollback' "$swift"
-grep -q 'system_plugin_install' "$swift"
+must_not_contain_fixed 'system_plugin_install' "$swift"
 grep -q 'system_root_command' "$swift"
-grep -q 'stage_chunk' "$swift"
+must_not_contain_fixed 'stage_chunk' "$swift"
 grep -Eq 'protocol.*= 3|protocol: 3' "$swift"
 grep -q 'dpkg' "$helper"
 grep -q 'session' "$swift"
