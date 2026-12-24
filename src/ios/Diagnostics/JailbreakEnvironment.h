@@ -9,8 +9,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+NS_ASSUME_NONNULL_BEGIN
 static inline BOOL JBUnder(NSString *p, NSString *r) { return [p isEqualToString:r] || [p hasPrefix:[r stringByAppendingString:@"/"]]; }
-static inline BOOL JBBrand(const char *n) {
+static inline BOOL JBBrand(const char * _Nullable n) {
     if (!n || strlen(n) != 24 || strncmp(n, ".jbroot-", 8)) return NO;
     for (size_t i = 8; i < 24; i++) {
         char c = n[i];
@@ -141,4 +142,5 @@ static inline NSString * _Nullable JBStateExisting(void) { return JBStateForMode
 static inline NSString *JBEnvironment(void) {
     NSString *root = JBRoot(); return JBRootName(root) ? @"RootHide" : (root ? @"rootless" : @"unresolved");
 }
+NS_ASSUME_NONNULL_END
 #endif
