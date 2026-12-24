@@ -403,7 +403,8 @@ do {
     check("…not max(estimate, report)", !compaction.contains("max(estimated, apiReported)"))
     check("the raw-report mirror no longer exists", !vm.contains("var liveContextTokensForCapacity"))
     check("the measurement reads the compaction-aware history",
-          compaction.contains("let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())")
+          compaction.contains("let history = cachedEffectiveHistoryTokenEstimate()")
+          && compaction.contains("let estimate = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())")
           && compaction.contains("ContextSizeMeter.calibrated(history + contextFixedTokens, ratio: ratio)"))
 
     // Calibration is paired with the SAME request.
@@ -568,7 +569,8 @@ do {
     check("ratios are kept per model", vm.contains("var contextCalibrationRatios: [String: Double] = [:]"))
     check("the check uses the current model's ratio", compaction.contains("let ratio = override ?? contextCalibrationRatio(for: model)"))
     check("seeding replays one smoothed ratio per model",
-          compaction.contains("let seeded = ContextSizeMeter.replayCalibration(samples)"))
+          compaction.contains("let seeded = ContextSizeMeter.replayCalibration(samples + additionalSamples)")
+          && compaction.contains("includeVisibleMessages: Bool = true"))
     check("the model id is persisted with the pair", store.contains("var calibrationModelId: String? = nil"))
     check("every loop error passes the overflow hook",
           vm.contains("try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)")

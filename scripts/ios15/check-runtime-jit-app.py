@@ -98,6 +98,20 @@ def source_checks():
                  b'          && !vm.contains("contextTriggeredFragment")\n'
                  b'          && vm.contains("var fixedContextCache = FixedContextTokenCache()")\n')
             expected = original.replace(old, new, 1)
+            old_history = (b'          compaction.contains("let history = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())")\n'
+                           b'          && compaction.contains("ContextSizeMeter.calibrated(history + contextFixedTokens, ratio: ratio)")')
+            new_history = (b'          compaction.contains("let history = cachedEffectiveHistoryTokenEstimate()")\n'
+                           b'          && compaction.contains("let estimate = ContextSizeMeter.estimateTokens(effectiveAgentHistoryUncounted())")\n'
+                           b'          && compaction.contains("ContextSizeMeter.calibrated(history + contextFixedTokens, ratio: ratio)")')
+            assert expected.count(old_history) == 1, 'unexpected context history assertion baseline'
+            expected = expected.replace(old_history, new_history, 1)
+            old_seed = (b'    check("seeding replays one smoothed ratio per model",\n'
+                        b'          compaction.contains("let seeded = ContextSizeMeter.replayCalibration(samples)"))')
+            new_seed = (b'    check("seeding replays one smoothed ratio per model",\n'
+                        b'          compaction.contains("let seeded = ContextSizeMeter.replayCalibration(samples + additionalSamples)")\n'
+                        b'          && compaction.contains("includeVisibleMessages: Bool = true"))')
+            assert expected.count(old_seed) == 1, 'unexpected calibration replay assertion baseline'
+            expected = expected.replace(old_seed, new_seed, 1)
             # The revert contract remains the same; allow only its assertion to
             # avoid pinning an incidental explanatory comment between the call
             # and the measured-publication contract.
@@ -110,6 +124,17 @@ def source_checks():
             old_window = b'.map { String(compaction[$0.upperBound...].prefix(3000)) } ?? ""'
             new_window = b'.map { String(compaction[$0.upperBound...].prefix(8_000)) } ?? ""'
             assert expected.count(old_window) == 1 and current == expected.replace(old_window, new_window, 1), 'unreviewed context measurement fixture drift'
+            original=current
+        elif p=='src/ios/MinisTests/SystemFileToolsTests.swift':
+            # The RootHide path denial regression is part of the reviewed
+            # dynamic-bootstrap safety change; keep all other inherited bytes frozen.
+            old=b'        XCTAssertNil(AIChatViewModel.hostWriteDenial(for: "/var/mobile/Documents/test.txt", allowSystem: false))\n'
+            new=(old
+                 +b'        XCTAssertNotNil(AIChatViewModel.hostWriteDenial(for: "/var/containers/Bundle/Application/.jbroot-0123456789abcdef/usr/bin/dpkg", allowSystem: false))\n'
+                 +b'        XCTAssertNotNil(AIChatViewModel.hostWriteDenial(for: "/var/mobile/Containers/Shared/AppGroup/.jbroot-0123456789abcdef/var/tmp/file", allowSystem: false))\n')
+            assert original.count(old) == 1, 'unexpected SystemFileToolsTests baseline'
+            expected = original.replace(old, new, 1)
+            assert current == expected, 'unreviewed SystemFileToolsTests drift'
             original=current
         elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'
