@@ -16,7 +16,44 @@ enum SystemAccessMode: String, CaseIterable, Identifiable {
     }
 }
 
+
+enum SystemAccessBootstrapMode: String, CaseIterable, Identifiable {
+    case rootless, roothide
+    static let preferenceKey = "system.access.bootstrap_mode"
+    var id: String { rawValue }
+    var title: String { self == .rootless ? "普通 Rootless" : "RootHide" }
+    var subtitle: String { self == .rootless ? "越狱文件使用 /var/jb/..." : "越狱文件使用 /var/...；原系统文件使用 /rootfs/..." }
+    var dynamicLibrariesPrefix: String { self == .rootless ? "/var/jb/Library/MobileSubstrate/DynamicLibraries/" : "/Library/MobileSubstrate/DynamicLibraries/" }
+    var stateDirectory: URL? {
+        if self == .rootless { return URL(fileURLWithPath: "/var/jb/var/tmp/MinisSystemAccess", isDirectory: true) }
+        let link = URL(fileURLWithPath: Bundle.main.bundlePath).appendingPathComponent(".jbroot")
+        let root = link.resolvingSymlinksInPath()
+        let parent = root.deletingLastPathComponent().path
+        let name = root.lastPathComponent
+        let suffix = String(name.dropFirst(8))
+        guard root.path != link.path,
+              parent == "/var/containers/Bundle/Application" || parent == "/private/var/containers/Bundle/Application",
+              name.hasPrefix(".jbroot-"), suffix.utf8.count == 24,
+              suffix.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { return nil }
+        return root.appendingPathComponent("var/tmp/MinisSystemAccess", isDirectory: true)
+    }
+    static var current: Self { Self(rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? "rootless") ?? .rootless }
+}
+
+struct SystemAccessBootstrapContext: Equatable {
+    let mode: SystemAccessBootstrapMode
+    let generation: Int
+    @MainActor static var current: Self { Self(mode: .current, generation: UserDefaults.standard.integer(forKey: "system.access.bootstrap_generation")) }
+    @MainActor static func invalidate() {
+        let key = "system.access.bootstrap_generation"
+        UserDefaults.standard.set(UserDefaults.standard.integer(forKey: key) &+ 1, forKey: key)
+        OpenMinisCancelPrivilegedRequests()
+    }
+}
+
 enum SystemAccessSettings {
+    static var bootstrapMode: SystemAccessBootstrapMode { .current }
+    static var stateDirectory: URL? { bootstrapMode.stateDirectory }
     // Deprecated global preference names are intentionally ignored. Existing
     // installations do not inherit an old global grant into any conversation.
     @MainActor
@@ -55,7 +92,9 @@ enum SystemHelperClient {
         await perform(OpenMinisPrivilegedRequest.identityProbe())
     }
 
-    static func run(action: String, payload: [String: Any], sessionID: String?, requiredMode: SystemAccessMode? = nil) async -> SystemAccessEnvelope {
+    static func run(action: String, payload: [String: Any], sessionID: String?, requiredMode: SystemAccessMode? = nil, context: SystemAccessBootstrapContext? = nil) async -> SystemAccessEnvelope {
+        let pinned = context ?? .current
+        guard pinned == .current else { return SystemAccessEnvelope(value: ["ok": false, "code": "request_invalidated", "error": "越狱环境已变化，请重新确认请求。"]) }
         guard let effectiveMode = SystemAccessSettings.mode(for: sessionID) else {
             return SystemAccessEnvelope(value: ["ok": false, "code": "session_access_disabled", "error": "本会话未开启系统目录访问。"])
         }
@@ -65,25 +104,29 @@ enum SystemHelperClient {
         if (action == "write" || action == "rollback"), effectiveMode == .readonly {
             return SystemAccessEnvelope(value: ["ok": false, "code": "write_mode_required", "error": "本会话仅允许只读访问。"])
         }
-        // Backup/audit state is needed only by write and rollback. Request
-        // bodies travel over the helper's FD 3 channel, so identity and read
-        // never depend on this directory existing.
         if action == "write" || action == "rollback" {
+            guard let directory = pinned.mode.stateDirectory else {
+                return SystemAccessEnvelope(value: ["ok": false, "code": "bootstrap_unavailable", "error": "所选越狱环境不可用。"])
+            }
             do {
-                try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700])
-                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateDirectory.path)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             } catch {
                 return SystemAccessEnvelope(value: ["ok": false, "code": "state_directory_failed", "error": error.localizedDescription])
             }
+            guard pinned == .current else {
+                return SystemAccessEnvelope(value: ["ok": false, "code": "request_invalidated", "error": "越狱环境已变化，请重新确认请求。"])
+            }
         }
         var body = payload
-        if ["stage_chunk", "stage_abort", "plugin_install", "root_command", "file_stage_chunk", "file_publish", "file_abort"].contains(action) {
+        if ["root_command", "file_stage_chunk", "file_publish", "file_abort"].contains(action) {
             body["protocol"] = 3
         }
         body["mode"] = effectiveMode.rawValue
+        body["bootstrap_mode"] = pinned.mode.rawValue
         let request = OpenMinisPrivilegedRequest(action: action, payload: body, sessionID: sessionID)
-        return await perform(request)
+        let result = await perform(request)
+        return pinned == .current ? result : SystemAccessEnvelope(value: ["ok": false, "code": "request_invalidated", "error": "越狱环境已变化，请重新确认请求。"] )
     }
 
     private static func perform(_ request: OpenMinisPrivilegedRequest) async -> SystemAccessEnvelope {
@@ -108,12 +151,6 @@ enum SystemHelperClient {
         }
     }
 
-    /// Xina's root persona receives uid 0 but gets EPERM inside the app data
-    /// container, so helper state lives in the rootless bootstrap temp area.
-    /// The helper resolves this path itself and rejects symlinks/loose modes.
-    static var stateDirectory: URL {
-        URL(fileURLWithPath: "/var/jb/var/tmp/MinisSystemAccess", isDirectory: true)
-    }
 }
 
 @MainActor
@@ -152,9 +189,9 @@ final class SystemWriteConfirmer {
 
 @MainActor
 enum SystemAccessAudit {
-    static var fileURL: URL { SystemHelperClient.stateDirectory.appendingPathComponent("Audit/system-access.jsonl") }
+    static var fileURL: URL? { SystemAccessSettings.stateDirectory?.appendingPathComponent("Audit/system-access.jsonl") }
     static func entries(limit: Int = 100, sessionID: String? = nil) -> [[String: Any]] {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
+        guard let fileURL, let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
         let parsed: [[String: Any]] = text.split(separator: "\n").compactMap {
             guard let data = String($0).data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data),
@@ -181,66 +218,22 @@ extension AIChatViewModel {
         return String(describing: value)
     }
 
-    func executeRootOperation(_ action: String, payload: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
+    func executeRootOperation(_ action: String, payload: [String: Any], sessionID: String, mode: SystemAccessMode,
+                              context: SystemAccessBootstrapContext = .current) async -> FileToolResult {
+        guard context == .current else { return FileToolResult(output: "越狱环境已变化，请重新确认。", success: false) }
         guard mode != .readonly else { return FileToolResult(output: "当前为只读模式；root 操作需要有限写入或专家写入。", success: false) }
-        let result = await SystemHelperClient.run(action: action, payload: payload, sessionID: sessionID, requiredMode: mode)
-        return systemToolJSON(result.value, success: result.ok)
-    }
-
-    private func executePluginInstall(_ args: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
-        guard mode != .readonly else { return FileToolResult(output: "当前为只读模式；插件安装需要有限写入或专家写入。", success: false) }
-        guard let debPath = args["deb_path"] as? String,
-              let package = args["package"] as? String,
-              debPath.hasPrefix("/var/minis/workspace/"), debPath.hasSuffix(".deb") else {
-            return FileToolResult(output: "需要当前会话工作区内的明确 deb_path 和 package。", success: false)
-        }
-        let bytes: Data
-        do {
-            bytes = try EmbeddedToolchainProjectSnapshotBuilder.readWorkspaceFile(
-                guestPath: debPath, workspace: sessionWorkspaceDirectory, limit: 32 * 1024 * 1024)
-        } catch {
-            return FileToolResult(output: "无法安全读取工作区 DEB：\(error.localizedDescription)", success: false)
-        }
-        let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let packageID = package
-        let stageID = UUID().uuidString
-        let chunkSize = 1_500_000
-        let chunks = (bytes.count + chunkSize - 1) / chunkSize
-        let title = "确认安装插件"
-        let message = "文件：\(debPath)\n包：\(package)\n大小：\(bytes.count) B\nSHA-256：\(sha)\n目标：/var/jb（通过固定 dpkg argv）\n\n安装结果会自动回传，不需要截图。"
-        guard await SystemWriteConfirmer.shared.confirm(title: title, message: message, confirmButtonTitle: "安装", sessionID: sessionID) else {
-            return FileToolResult(output: "用户已取消插件安装。", success: false)
-        }
-        var last: SystemAccessEnvelope?
-        for index in 0..<chunks {
-            let start = index * chunkSize; let end = min(bytes.count, start + chunkSize)
-            let encoded = bytes[start..<end].base64EncodedString()
-            last = await SystemHelperClient.run(action: "stage_chunk", payload: [
-                "mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID,
-                "package": packageID, "offset": start, "total_bytes": bytes.count,
-                "total_sha256": sha, "chunk_base64": encoded, "final": index == chunks - 1
-            ], sessionID: sessionID, requiredMode: mode)
-            if last?.ok != true {
-                _ = await SystemHelperClient.run(action: "stage_abort", payload: [
-                    "mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID
-                ], sessionID: sessionID, requiredMode: mode)
-                return systemToolJSON(last?.value ?? ["ok": false, "code": "stage_failed"], success: false)
-            }
-        }
-        let result = await SystemHelperClient.run(action: "plugin_install", payload: [
-            "mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID, "package": packageID,
-            "total_sha256": sha
-        ], sessionID: sessionID, requiredMode: mode)
+        let result = await SystemHelperClient.run(action: action, payload: payload, sessionID: sessionID, requiredMode: mode, context: context)
         return systemToolJSON(result.value, success: result.ok)
     }
 
     private func executeFileCopy(_ args: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
+        let context = SystemAccessBootstrapContext.current
         guard mode != .readonly else { return FileToolResult(output: "当前为只读模式；文件复制需要有限写入或专家写入。", success: false) }
         guard let sourcePath = args["source_path"] as? String,
               let targetPath = args["target_path"] as? String,
               sourcePath.hasPrefix("/var/minis/workspace/"),
-              targetPath.hasPrefix("/var/jb/Library/MobileSubstrate/DynamicLibraries/") else {
-            return FileToolResult(output: "源文件必须来自当前会话工作区，目标只能是 /var/jb/Library/MobileSubstrate/DynamicLibraries 下的 dylib 或 plist。", success: false)
+              targetPath.hasPrefix(context.mode.dynamicLibrariesPrefix) else {
+            return FileToolResult(output: "源文件必须来自当前会话工作区，目标只能是所选越狱环境 DynamicLibraries 下的 dylib 或 plist。", success: false)
         }
         let sourceBytes: Data
         do {
@@ -260,7 +253,7 @@ extension AIChatViewModel {
         let sha = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let stageID = UUID().uuidString; let chunkSize = 1_500_000; let chunks = (bytes.count + chunkSize - 1) / chunkSize
         let message = "源：\(sourcePath)\n目标：\(targetPath)\n大小：\(bytes.count) B\nSHA-256：\(sha)\n\n目标文件已存在时会拒绝覆盖；结果会自动回传。"
-        guard await SystemWriteConfirmer.shared.confirm(title: "确认复制文件到 /var/jb", message: message, confirmButtonTitle: "复制", sessionID: sessionID) else {
+        guard await SystemWriteConfirmer.shared.confirm(title: "确认复制文件到所选越狱环境", message: message, confirmButtonTitle: "复制", sessionID: sessionID) else {
             return FileToolResult(output: "用户已取消文件复制。", success: false)
         }
         var last: SystemAccessEnvelope?
@@ -270,20 +263,21 @@ extension AIChatViewModel {
                 "mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID,
                 "target": targetPath, "offset": start, "total_bytes": bytes.count,
                 "total_sha256": sha, "chunk_base64": bytes[start..<end].base64EncodedString(), "final": index == chunks - 1
-            ], sessionID: sessionID, requiredMode: mode)
+            ], sessionID: sessionID, requiredMode: mode, context: context)
             if last?.ok != true {
-                _ = await SystemHelperClient.run(action: "file_abort", payload: ["mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID], sessionID: sessionID, requiredMode: mode)
+                _ = await SystemHelperClient.run(action: "file_abort", payload: ["mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID], sessionID: sessionID, requiredMode: mode, context: context)
                 return systemToolJSON(last?.value ?? ["ok": false, "code": "file_stage_failed"], success: false)
             }
         }
         let result = await SystemHelperClient.run(action: "file_publish", payload: [
             "mode": mode.rawValue, "session_id": sessionID, "stage_id": stageID,
             "target": targetPath, "total_sha256": sha
-        ], sessionID: sessionID, requiredMode: mode)
+        ], sessionID: sessionID, requiredMode: mode, context: context)
         return systemToolJSON(result.value, success: result.ok)
     }
 
     private func executeRootCommand(_ args: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
+        let context = SystemAccessBootstrapContext.current
         guard mode != .readonly else { return FileToolResult(output: "当前为只读模式；root 操作需要有限写入或专家写入。", success: false) }
         guard let operation = args["operation"] as? String else { return FileToolResult(output: "缺少固定 operation。", success: false) }
         if operation == "springboard_reload" {
@@ -292,9 +286,10 @@ extension AIChatViewModel {
                 return FileToolResult(output: "用户已取消重启桌面。", success: false)
             }
         }
+        guard context == .current else { return FileToolResult(output: "越狱环境已变化，请重新确认。", success: false) }
         var payload: [String: Any] = ["mode": mode.rawValue, "session_id": sessionID, "operation": operation]
         if let package = args["package"] as? String { payload["package"] = package }
-        return await executeRootOperation("root_command", payload: payload, sessionID: sessionID, mode: mode)
+        return await executeRootOperation("root_command", payload: payload, sessionID: sessionID, mode: mode, context: context)
     }
 
     func executeSystemAccessTool(name: String, args: [String: Any]) async -> FileToolResult {
@@ -311,8 +306,6 @@ extension AIChatViewModel {
             let maxBytes = max(1, min(262_144, (args["max_bytes"] as? Int) ?? 65_536))
             let result = await SystemHelperClient.run(action: "read", payload: ["path": path, "max_bytes": maxBytes], sessionID: sessionID)
             return systemToolJSON(result.value, success: result.ok)
-        case "system_plugin_install":
-            return await executePluginInstall(args, sessionID: sessionID, mode: sessionMode)
         case "system_file_copy":
             return await executeFileCopy(args, sessionID: sessionID, mode: sessionMode)
         case "system_root_command":
@@ -330,6 +323,7 @@ extension AIChatViewModel {
     }
 
     private func executeConfirmedSystemWrite(_ args: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
+        let context = SystemAccessBootstrapContext.current
         guard mode != .readonly else {
             return FileToolResult(output: "当前为只读模式；请在设置中切换为有限写入或专家写入。", success: false)
         }
@@ -339,7 +333,8 @@ extension AIChatViewModel {
         guard content.utf8.count <= 1_048_576 else {
             return FileToolResult(output: "拒绝：写入内容超过 1 MiB。", success: false)
         }
-        let read = await SystemHelperClient.run(action: "read", payload: ["path": path, "max_bytes": 262_144], sessionID: sessionID)
+        let read = await SystemHelperClient.run(action: "read", payload: ["path": path, "max_bytes": 262_144], sessionID: sessionID, context: context)
+        guard context == .current else { return FileToolResult(output: "越狱环境已变化，未显示旧环境预览。", success: false) }
         let existed = read.ok
         let old = read.value["content"] as? String ?? ""
         let expected = (read.value["sha256"] as? String) ?? "missing"
@@ -351,14 +346,16 @@ extension AIChatViewModel {
         guard await SystemWriteConfirmer.shared.confirm(title: existed ? "确认修改系统文件" : "确认创建系统文件", message: message, confirmButtonTitle: "写入", sessionID: sessionID) else {
             return FileToolResult(output: "用户已取消系统文件写入。", success: false)
         }
+        guard context == .current else { return FileToolResult(output: "越狱环境已变化，请重新确认。", success: false) }
         let auditID = UUID().uuidString
         let result = await SystemHelperClient.run(action: "write", payload: [
             "path": path, "content": content, "expected_sha256": expected, "audit_id": auditID
-        ], sessionID: sessionID, requiredMode: mode)
+        ], sessionID: sessionID, requiredMode: mode, context: context)
         return systemToolJSON(result.value, success: result.ok)
     }
 
     private func executeConfirmedSystemRollback(_ args: [String: Any], sessionID: String, mode: SystemAccessMode) async -> FileToolResult {
+        let context = SystemAccessBootstrapContext.current
         guard mode != .readonly else {
             return FileToolResult(output: "当前为只读模式，无法回滚系统文件。", success: false)
         }
@@ -373,9 +370,10 @@ extension AIChatViewModel {
             confirmButtonTitle: "回滚", sessionID: sessionID) else {
             return FileToolResult(output: "用户已取消系统文件回滚。", success: false)
         }
+        guard context == .current else { return FileToolResult(output: "越狱环境已变化，请重新确认。", success: false) }
         let result = await SystemHelperClient.run(action: "rollback", payload: [
             "rollback_audit_id": sourceID, "audit_id": UUID().uuidString
-        ], sessionID: sessionID, requiredMode: mode)
+        ], sessionID: sessionID, requiredMode: mode, context: context)
         return systemToolJSON(result.value, success: result.ok)
     }
 
@@ -414,7 +412,7 @@ extension AIChatViewModel {
                     "max_bytes": AgentToolParam(type: .integer, description: "最大读取字节数，1...262144。")],
                 required: ["tool_title", "path"], propertyOrdering: ["tool_title", "path", "max_bytes"]),
             AgentToolDefinition(name: "system_file_write",
-                description: "修改受审查的 rootless 越狱文本文件。调用会先读取旧内容、显示有限 diff 并要求用户前台确认；helper 校验旧哈希、自动备份、fsync 并原子替换。只读模式不可用。",
+                description: "修改所选 Rootless/RootHide 越狱环境中的受审查文本文件。调用会先读取旧内容、显示有限 diff 并要求用户前台确认；helper 校验旧哈希、自动备份、fsync 并原子替换。只读模式不可用。",
                 parameters: ["tool_title": title,
                     "path": AgentToolParam(type: .string, description: "受允许层级中的绝对路径。"),
                     "content": AgentToolParam(type: .string, description: "完整 UTF-8 新内容，最多 1 MiB。")],
@@ -429,12 +427,6 @@ extension AIChatViewModel {
                 parameters: ["tool_title": title,
                     "limit": AgentToolParam(type: .integer, description: "返回最近记录数，1...500。")],
                 required: ["tool_title"], propertyOrdering: ["tool_title", "limit"]),
-            AgentToolDefinition(name: "system_plugin_install",
-                description: "在前台确认后，分块传输并校验当前会话工作区内已构建的受审 rootless DEB，然后由真实 iOS root helper 使用固定 dpkg argv 安装；自动回传 stdout、stderr、退出码、超时和结果，不需要截图。",
-                parameters: ["tool_title": title,
-                    "deb_path": AgentToolParam(type: .string, description: "当前会话工作区内明确的 DEB 文件路径。"),
-                    "package": AgentToolParam(type: .string, description: "期待安装的包 ID。")],
-                required: ["tool_title", "deb_path", "package"], propertyOrdering: ["tool_title", "deb_path", "package"]),
             AgentToolDefinition(name: "system_file_copy",
                 description: "在前台确认后，将当前会话工作区内的二进制或 plist 分块复制到 rootless /var/jb DynamicLibraries；目标文件已存在时拒绝覆盖，自动回传 SHA-256 和结果。",
                 parameters: ["tool_title": title,

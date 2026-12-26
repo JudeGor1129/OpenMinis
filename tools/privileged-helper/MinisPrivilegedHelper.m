@@ -14,8 +14,11 @@
 #include <sys/types.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <mach-o/dyld.h>
 #include "HelperLease.h"
 #import "../../src/ios/Diagnostics/SessionSystemAccessPolicy.h"
+static NSString *BootstrapMode = @"rootless";
+static NSString *BootstrapRoot;
 #import "../../src/ios/Diagnostics/RootOperations.h"
 
 #define READ_LIMIT (256u * 1024u)
@@ -48,7 +51,7 @@ static void Emit(NSDictionary *object, int code) {
 
 static void Fail(NSString *action, NSString *code, NSString *message) {
     NSMutableDictionary *result = [IdentityFields() mutableCopy];
-    NSNumber *protocol = [@[@"stage_chunk", @"stage_abort", @"plugin_install", @"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"] containsObject:action] ? @3 : @PROTOCOL_VERSION;
+    NSNumber *protocol = [@[@"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"] containsObject:action] ? @3 : @PROTOCOL_VERSION;
     [result addEntriesFromDictionary:@{@"protocol": protocol, @"ok": @NO,
            @"action": action ?: @"unknown", @"code": code ?: @"error",
            @"stage": ExecutionStage ?: @"unknown",
@@ -57,21 +60,17 @@ static void Fail(NSString *action, NSString *code, NSString *message) {
 }
 
 static NSString *StateBase(NSString *action) {
-    // Audit/backup state lives in one fixed directory under the active
-    // rootless bootstrap. The helper resolves it itself instead of trusting a
-    // path from the GUI, and refuses symlinked components or loose modes.
-    char bootstrap[PATH_MAX];
-    if (!realpath("/var/jb", bootstrap))
-        Fail(action, @"state_directory_invalid", @"Active rootless bootstrap cannot be resolved.");
-    NSString *expected = [[NSString stringWithUTF8String:bootstrap]
-        stringByAppendingPathComponent:@"var/tmp/MinisSystemAccess"];
-    char resolved[PATH_MAX];
-    if (!realpath(expected.fileSystemRepresentation, resolved) ||
-        ![[NSString stringWithUTF8String:resolved] isEqualToString:expected])
-        Fail(action, @"state_directory_invalid", @"System-access state directory is missing or not canonical.");
+    NSString *expected = MinisStateDirectoryForBootstrap(BootstrapRoot);
+    if (!expected.length)
+        Fail(action, @"state_directory_invalid", @"Selected bootstrap state directory cannot resolve.");
     struct stat st;
+    if (lstat(expected.fileSystemRepresentation, &st) != 0) {
+        if (errno != ENOENT || mkdir(expected.fileSystemRepresentation, 0700) != 0)
+            Fail(action, @"state_directory_failed", @"Cannot create system-access state directory.");
+    }
     if (lstat(expected.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ||
-        (st.st_uid != 0 && st.st_uid != 501) || (st.st_mode & 077) != 0)
+        (st.st_mode & 077) != 0 || (st.st_uid != 0 && st.st_uid != 501) ||
+        ![MinisCanonicalPath(expected) isEqualToString:expected])
         Fail(action, @"state_directory_invalid", @"System-access state directory owner or permissions are unsafe.");
     return expected;
 }
@@ -105,9 +104,27 @@ static NSArray<NSString *> *PermanentDenies(void) {
              @"/var/jb/basebin", @"/var/jb/var/lib/dyld", @"/var/jb/System/Library/Caches/com.apple.dyld"];
 }
 
+static NSString *LogicalTierForMode(NSString *root) {
+    if ([BootstrapMode isEqualToString:@"rootless"]) return root;
+    if (Under(root, @"/var/jb")) return [root substringFromIndex:7];
+    return [@"/rootfs" stringByAppendingString:root];
+}
+static BOOL IsPermanentlyDenied(NSString *path) {
+    NSString *policy = path;
+    if ([BootstrapMode isEqualToString:@"roothide"] && Under(policy, @"/rootfs")) policy = [policy substringFromIndex:7];
+    for (NSString *deny in PermanentDenies()) if (Under(policy, deny)) return YES;
+    if ([BootstrapMode isEqualToString:@"roothide"] && BootstrapRoot.length) {
+        for (NSString *deny in PermanentDenies()) if (Under(deny, @"/var/jb")) {
+            NSString *mapped = [BootstrapRoot stringByAppendingString:[deny substringFromIndex:7]];
+            if (Under(path, mapped)) return YES;
+        }
+    }
+    return NO;
+}
 static NSDictionary<NSString *, NSString *> *AllowedRoots(NSString *mode, BOOL writing) {
+    NSDictionary *base;
     if (!writing) {
-        return @{
+        base = @{
             @"/var/log": @"diagnostic-read",
             @"/var/mobile/Library/Logs": @"diagnostic-read",
             @"/var/jb/var/log": @"jailbreak-read",
@@ -117,24 +134,30 @@ static NSDictionary<NSString *, NSString *> *AllowedRoots(NSString *mode, BOOL w
             @"/var/jb/Library/MobileSubstrate/DynamicLibraries": @"injection-read",
             @"/var/jb/etc/apt": @"package-config-read"
         };
+    } else {
+        NSMutableDictionary *roots = [@{
+            @"/var/jb/var/tmp": @"limited",
+            @"/var/jb/Library/PreferenceLoader": @"limited",
+            @"/var/jb/Library/PreferenceBundles": @"limited",
+            @"/var/jb/Library/MobileSubstrate/DynamicLibraries": @"limited",
+            @"/var/jb/var/mobile/Library/Preferences": @"limited"
+        } mutableCopy];
+        if ([mode isEqualToString:@"expert"]) {
+            roots[@"/var/jb/etc"] = @"expert";
+            roots[@"/var/jb/usr/local"] = @"expert";
+            roots[@"/var/jb/Library/LaunchDaemons"] = @"expert";
+        }
+        base = roots;
     }
-    NSMutableDictionary *roots = [@{
-        @"/var/jb/var/tmp": @"limited",
-        @"/var/jb/Library/PreferenceLoader": @"limited",
-        @"/var/jb/Library/PreferenceBundles": @"limited",
-        @"/var/jb/Library/MobileSubstrate/DynamicLibraries": @"limited",
-        @"/var/jb/var/mobile/Library/Preferences": @"limited"
-    } mutableCopy];
-    if ([mode isEqualToString:@"expert"]) {
-        roots[@"/var/jb/etc"] = @"expert";
-        roots[@"/var/jb/usr/local"] = @"expert";
-        roots[@"/var/jb/Library/LaunchDaemons"] = @"expert";
-    }
-    return roots;
+    if ([BootstrapMode isEqualToString:@"rootless"]) return base;
+    NSMutableDictionary *mapped = [NSMutableDictionary dictionaryWithCapacity:base.count];
+    for (NSString *root in base) mapped[LogicalTierForMode(root)] = base[root];
+    return mapped;
 }
 
 @interface SafePath : NSObject
 @property(nonatomic, copy) NSString *literal;
+@property(nonatomic, copy) NSString *physical;
 @property(nonatomic, copy) NSString *real;
 @property(nonatomic, copy) NSString *tier;
 @end
@@ -148,51 +171,39 @@ static SafePath *ValidateTarget(NSString *raw, BOOL mayNotExist, NSString *actio
         Fail(action, @"path_invalid", @"Path must be a canonical absolute path.");
     for (NSString *part in raw.pathComponents)
         if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) Fail(action, @"path_invalid", @"Dot path components are forbidden.");
-    if (![raw.stringByStandardizingPath isEqualToString:raw])
-        Fail(action, @"path_invalid", @"Path must already be standardized.");
-    for (NSString *deny in PermanentDenies()) if (Under(raw, deny))
-        Fail(action, @"path_permanently_denied", @"Credential, launchd, trust/basebin paths are permanently denied.");
-    if (Under(raw, @"/System") || Under(raw, @"/private/preboot") || Under(raw, @"/Applications") ||
-        Under(raw, @"/bin") || Under(raw, @"/sbin") || Under(raw, @"/usr/bin") || Under(raw, @"/usr/sbin"))
-        Fail(action, @"raw_os_path_denied", @"Raw OS, application, executable, and preboot paths are never writable.");
+    if (![raw.stringByStandardizingPath isEqualToString:raw]) Fail(action, @"path_invalid", @"Path must already be standardized.");
+    if (IsPermanentlyDenied(raw)) Fail(action, @"path_permanently_denied", @"Credential and trust/cache paths are permanently denied.");
+    NSString *policy = ([BootstrapMode isEqualToString:@"roothide"] && Under(raw,@"/rootfs")) ? [raw substringFromIndex:7] : raw;
+    if (Under(policy,@"/System") || Under(policy,@"/private/preboot") || Under(policy,@"/Applications") ||
+        Under(policy,@"/bin") || Under(policy,@"/sbin") || Under(policy,@"/usr/bin") || Under(policy,@"/usr/sbin"))
+        Fail(action, @"raw_os_path_denied", @"Raw OS, application, executable, and preboot paths are denied.");
     NSDictionary<NSString *, NSString *> *roots = AllowedRoots(mode, writing);
-    NSString *matchedRoot = nil, *tier = nil;
-    for (NSString *root in roots) if (Under(raw, root) && (!matchedRoot || root.length > matchedRoot.length)) {
-        matchedRoot = root; tier = roots[root];
-    }
-    if (!matchedRoot) Fail(action, @"path_outside_tiers", @"Path is outside the reviewed read/write tiers.");
+    NSString *matchedRoot=nil,*tier=nil;
+    for (NSString *root in roots) if (Under(raw,root) && (!matchedRoot || root.length>matchedRoot.length)) { matchedRoot=root; tier=roots[root]; }
+    if (!matchedRoot) Fail(action,@"path_outside_tiers",@"Path is outside the reviewed read/write tiers.");
     if (writing) {
-        NSString *ext = raw.pathExtension.lowercaseString;
-        NSSet *textExtensions = [NSSet setWithArray:@[@"plist", @"strings", @"json", @"txt", @"conf", @"cfg", @"list", @"sources", @"sh"]];
+        NSString *ext=raw.pathExtension.lowercaseString;
+        NSSet *text=[NSSet setWithArray:@[@"plist",@"strings",@"json",@"txt",@"conf",@"cfg",@"list",@"sources",@"sh"]];
         if ([matchedRoot containsString:@"MobileSubstrate/DynamicLibraries"] && ![ext isEqualToString:@"plist"])
-            Fail(action, @"extension_denied", @"DynamicLibraries writes are limited to companion plist files; dylib replacement is not supported.");
+            Fail(action,@"extension_denied",@"DynamicLibraries writes only accept companion plist files.");
         if ([matchedRoot containsString:@"LaunchDaemons"] && ![ext isEqualToString:@"plist"])
-            Fail(action, @"extension_denied", @"LaunchDaemons writes are limited to plist files.");
-        if (ext.length && ![textExtensions containsObject:ext])
-            Fail(action, @"extension_denied", @"Only reviewed text/config file extensions are writable.");
+            Fail(action,@"extension_denied",@"LaunchDaemons writes only accept plist files.");
+        if (ext.length && ![text containsObject:ext]) Fail(action,@"extension_denied",@"Only reviewed text/config extensions are writable.");
     }
-    struct stat lst;
-    BOOL exists = lstat(raw.fileSystemRepresentation, &lst) == 0;
-    if (exists && S_ISLNK(lst.st_mode)) Fail(action, @"symlink_denied", @"Target symlinks are forbidden.");
-    if (exists && !S_ISREG(lst.st_mode)) Fail(action, @"not_regular", @"Target must be a regular file.");
-    if (!exists && (!mayNotExist || errno != ENOENT)) Fail(action, @"target_missing", @"Target does not exist.");
-    NSString *probe = exists ? raw : raw.stringByDeletingLastPathComponent;
-    char resolved[PATH_MAX];
-    if (!realpath(probe.fileSystemRepresentation, resolved)) Fail(action, @"realpath_failed", @"Target parent cannot be resolved.");
-    NSString *real = [NSString stringWithUTF8String:resolved];
-    if (!exists) real = [real stringByAppendingPathComponent:raw.lastPathComponent];
-    char resolvedRoot[PATH_MAX];
-    if (!realpath(matchedRoot.fileSystemRepresentation, resolvedRoot))
-        Fail(action, @"tier_unavailable", @"The selected path tier is not installed.");
-    NSString *realRoot = [NSString stringWithUTF8String:resolvedRoot];
-    if (!Under(real, realRoot)) Fail(action, @"realpath_outside_tier", @"Resolved path escapes its literal tier.");
-    for (NSString *deny in PermanentDenies()) if (Under(real, deny))
-        Fail(action, @"path_permanently_denied", @"Resolved path enters a permanent deny tier.");
-    SafePath *safe = [SafePath new];
-    safe.literal = raw;
-    safe.real = real;
-    safe.tier = tier;
-    return safe;
+    NSString *physical=MinisSystemAccessPhysicalPath(raw,BootstrapMode,BootstrapRoot);
+    NSString *physicalRoot=MinisSystemAccessPhysicalPath(matchedRoot,BootstrapMode,BootstrapRoot);
+    if (!physical || !physicalRoot) Fail(action,@"path_mapping_failed",@"Selected path cannot be mapped to the active bootstrap.");
+    struct stat lst; BOOL exists=lstat(physical.fileSystemRepresentation,&lst)==0;
+    if (exists && S_ISLNK(lst.st_mode)) Fail(action,@"symlink_denied",@"Target symlinks are forbidden.");
+    if (exists && !S_ISREG(lst.st_mode)) Fail(action,@"not_regular",@"Target must be a regular file.");
+    if (!exists && (!mayNotExist || errno!=ENOENT)) Fail(action,@"target_missing",@"Target does not exist.");
+    NSString *probe=exists ? physical : physical.stringByDeletingLastPathComponent; char resolved[PATH_MAX];
+    if (!realpath(probe.fileSystemRepresentation,resolved)) Fail(action,@"realpath_failed",@"Target parent cannot be resolved.");
+    NSString *real=[NSString stringWithUTF8String:resolved]; if (!exists) real=[real stringByAppendingPathComponent:raw.lastPathComponent];
+    NSString *realRoot=MinisCanonicalPath(physicalRoot);
+    if (!realRoot || !MinisPathUnder(real,realRoot)) Fail(action,@"realpath_outside_tier",@"Resolved path escapes its reviewed tier.");
+    if (IsPermanentlyDenied(real)) Fail(action,@"path_permanently_denied",@"Resolved path enters a permanent deny tier.");
+    SafePath *safe=[SafePath new]; safe.literal=raw; safe.physical=real; safe.real=real; safe.tier=tier; return safe;
 }
 
 static NSData *ReadRegular(NSString *path, NSUInteger limit, struct stat *snapshot, NSString *action) {
@@ -308,7 +319,7 @@ static NSString *RequiredMode(NSDictionary *request, NSString *action, BOOL writ
 static void DoIdentity(NSString *action) {
     NSMutableDictionary *result = [MutableCommon(action) mutableCopy];
     result[@"helper_version"] = @"2.3";
-    result[@"capabilities"] = @[@"bounded_utf8_read", @"atomic_utf8_write", @"rollback", @"staged_deb_install", @"fixed_root_commands", @"structured_command_output"];
+    result[@"capabilities"] = @[@"bounded_utf8_read", @"atomic_utf8_write", @"rollback", @"fixed_root_commands", @"structured_command_output"];
     BOOL root = [result[@"root_verified"] boolValue];
     result[@"ok"] = @(root);
     if (!root) {
@@ -325,7 +336,7 @@ static void DoRead(NSDictionary *request, NSString *action) {
     SafePath *safe = ValidateTarget(RequiredString(request, @"path", action), NO, action, mode, NO);
     NSUInteger asked = [request[@"max_bytes"] isKindOfClass:NSNumber.class] ? [request[@"max_bytes"] unsignedIntegerValue] : 131072;
     if (asked == 0 || asked > READ_LIMIT) Fail(action, @"read_bound_invalid", @"max_bytes must be 1...262144.");
-    NSData *data = ReadRegular(safe.literal, asked, NULL, action);
+    NSData *data = ReadRegular(safe.physical, asked, NULL, action);
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (!text) Fail(action, @"not_utf8", @"Target is not valid UTF-8.");
     NSMutableDictionary *result = [MutableCommon(action) mutableCopy];
@@ -367,10 +378,10 @@ static void DoWrite(NSDictionary *request, NSString *base, NSString *action) {
     if (!newData || newData.length > CONTENT_LIMIT) Fail(action, @"content_too_large", @"UTF-8 content exceeds 1 MiB.");
     SafePath *safe = ValidateTarget(path, YES, action, mode, YES);
     struct stat originalStat = {0};
-    BOOL existed = lstat(path.fileSystemRepresentation, &originalStat) == 0;
+    BOOL existed = lstat(safe.physical.fileSystemRepresentation, &originalStat) == 0;
     NSData *oldData = nil; NSString *beforeSHA = nil;
     if (existed) {
-        oldData = ReadRegular(path, BACKUP_LIMIT, &originalStat, action); beforeSHA = HexSHA(oldData);
+        oldData = ReadRegular(safe.physical, BACKUP_LIMIT, &originalStat, action); beforeSHA = HexSHA(oldData);
         if (![expected isEqualToString:beforeSHA]) Fail(action, @"expected_sha_mismatch", @"Target changed since it was read; no write occurred.");
     } else if (![expected isEqualToString:@"missing"]) {
         Fail(action, @"expected_sha_mismatch", @"Target is missing but expected_sha256 did not say missing.");
@@ -385,14 +396,14 @@ static void DoWrite(NSDictionary *request, NSString *base, NSString *action) {
     // Re-check immediately before rename. Both content and inode/timestamp snapshot
     // must still match the caller's expected state.
     if (existed) {
-        struct stat currentStat; NSData *current = ReadRegular(path, BACKUP_LIMIT, &currentStat, action);
+        struct stat currentStat; NSData *current = ReadRegular(safe.physical, BACKUP_LIMIT, &currentStat, action);
         if (!SameSnapshot(originalStat, currentStat) || ![HexSHA(current) isEqualToString:expected])
             Fail(action, @"expected_sha_race", @"Target raced after backup; no write occurred.");
     } else {
-        struct stat check; if (lstat(path.fileSystemRepresentation, &check) == 0 || errno != ENOENT)
+        struct stat check; if (lstat(safe.physical.fileSystemRepresentation, &check) == 0 || errno != ENOENT)
             Fail(action, @"expected_sha_race", @"Target appeared before atomic rename; no write occurred.");
     }
-    AtomicData(newData, path, existed ? (originalStat.st_mode & 0777) : 0644, action);
+    AtomicData(newData, safe.physical, existed ? (originalStat.st_mode & 0777) : 0644, action);
     NSMutableDictionary *metadata = [NSMutableDictionary dictionaryWithDictionary:@{
         @"session_id": sessionID, @"audit_id": auditID, @"action": action, @"path": safe.literal, @"real_path": safe.real,
         @"tier": safe.tier, @"before_sha256": beforeSHA ?: (id)NSNull.null, @"after_sha256": afterSHA,
@@ -419,7 +430,7 @@ static void DoRollback(NSDictionary *request, NSString *base, NSString *action) 
     NSString *path = RequiredString(backup, @"path", action);
     NSString *afterSHA = RequiredString(backup, @"after_sha256", action);
     SafePath *safe = ValidateTarget(path, NO, action, mode, YES);
-    struct stat currentStat; NSData *current = ReadRegular(path, BACKUP_LIMIT, &currentStat, action);
+    struct stat currentStat; NSData *current = ReadRegular(safe.physical, BACKUP_LIMIT, &currentStat, action);
     if (![HexSHA(current) isEqualToString:afterSHA])
         Fail(action, @"rollback_race", @"Current file no longer matches the audited write; rollback refused.");
     BOOL originalExists = [backup[@"original_exists"] boolValue];
@@ -431,17 +442,17 @@ static void DoRollback(NSDictionary *request, NSString *base, NSString *action) 
         if (!old || old.length > BACKUP_LIMIT || !expectedBefore || ![HexSHA(old) isEqualToString:expectedBefore])
             Fail(action, @"backup_corrupt", @"Rollback backup content failed integrity validation.");
         // One last snapshot check closes the normal read/confirm/write race.
-        struct stat latest; NSData *latestData = ReadRegular(path, BACKUP_LIMIT, &latest, action);
+        struct stat latest; NSData *latestData = ReadRegular(safe.physical, BACKUP_LIMIT, &latest, action);
         if (!SameSnapshot(currentStat, latest) || ![HexSHA(latestData) isEqualToString:afterSHA])
             Fail(action, @"rollback_race", @"Current file changed before rollback rename.");
         mode_t mode = [backup[@"before_mode"] unsignedShortValue] & 0777;
         AtomicData(old, path, mode ?: 0644, action); restoredSHA = HexSHA(old); restoredBytes = old.length;
     } else {
-        struct stat latest; NSData *latestData = ReadRegular(path, BACKUP_LIMIT, &latest, action);
+        struct stat latest; NSData *latestData = ReadRegular(safe.physical, BACKUP_LIMIT, &latest, action);
         if (!SameSnapshot(currentStat, latest) || ![HexSHA(latestData) isEqualToString:afterSHA])
             Fail(action, @"rollback_race", @"Current file changed before creation rollback.");
-        if (unlink(path.fileSystemRepresentation) != 0) Fail(action, @"rollback_unlink_failed", @"Cannot remove the file created by the audited write.");
-        SyncDirectory(path.stringByDeletingLastPathComponent, action);
+        if (unlink(safe.physical.fileSystemRepresentation) != 0) Fail(action, @"rollback_unlink_failed", @"Cannot remove the file created by the audited write.");
+        SyncDirectory(safe.physical.stringByDeletingLastPathComponent, action);
     }
     NSDictionary *metadata = @{@"session_id": sessionID, @"audit_id": newAuditID, @"action": action, @"rollback_of": sourceID,
         @"path": safe.literal, @"real_path": safe.real, @"tier": safe.tier,
@@ -482,10 +493,10 @@ int main(int argc, char **argv) {
         // argv carries only the allowlisted verb; the request body arrives on FD 3.
         if (argc != 2 || !argv[1]) return 64;
         NSString *action = [NSString stringWithUTF8String:argv[1]];
-        NSSet *allowed = [NSSet setWithArray:@[@"identity", @"read", @"write", @"rollback", @"stage_chunk", @"stage_abort", @"plugin_install", @"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"]];
+        NSSet *allowed = [NSSet setWithArray:@[@"identity", @"read", @"write", @"rollback", @"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"]];
         if (![allowed containsObject:action]) Fail(action, @"action_denied", @"Action is not allowlisted.");
         if (!MinisHelperAwaitLaunchPermit(STDIN_FILENO)) return 125;
-        unsigned alarmSeconds = ([action isEqualToString:@"plugin_install"] || [action isEqualToString:@"file_stage_chunk"] || [action isEqualToString:@"file_publish"]) ? 195 : ([action isEqualToString:@"root_command"] ? 40 : 20);
+        unsigned alarmSeconds = ([action isEqualToString:@"file_stage_chunk"] || [action isEqualToString:@"file_publish"]) ? 195 : ([action isEqualToString:@"root_command"] ? 40 : 20);
         alarm(alarmSeconds);
         pthread_t monitor;
         if (pthread_create(&monitor, NULL, LeaseMonitor, NULL) != 0) Fail(action, @"lease_failed", @"Cannot monitor parent lease.");
@@ -500,8 +511,17 @@ int main(int argc, char **argv) {
         NSError *error = nil;
         NSDictionary *request = [NSJSONSerialization JSONObjectWithData:body options:0 error:&error];
         if (![request isKindOfClass:NSDictionary.class]) Fail(action, @"invalid_json", @"Request is not a JSON object.");
+        id selected = request[@"bootstrap_mode"];
+        if (![selected isKindOfClass:NSString.class] || ![@[@"rootless", @"roothide"] containsObject:selected])
+            Fail(action, @"bootstrap_mode_invalid", @"Select either rootless or roothide.");
+        BootstrapMode = [selected copy];
+        char executable[PATH_MAX]; uint32_t executableSize = sizeof(executable);
+        if (_NSGetExecutablePath(executable, &executableSize) != 0)
+            Fail(action, @"bootstrap_missing", @"Helper executable path is unavailable.");
+        BootstrapRoot = MinisBootstrapRootForMode(BootstrapMode, [NSString stringWithUTF8String:executable]);
+        if (!BootstrapRoot) Fail(action, @"bootstrap_missing", @"Selected bootstrap is not available or trusted.");
         NSNumber *requestProtocol = [request[@"protocol"] isKindOfClass:NSNumber.class] ? request[@"protocol"] : nil;
-        BOOL extended = [@[@"stage_chunk", @"stage_abort", @"plugin_install", @"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"] containsObject:action];
+        BOOL extended = [@[@"root_command", @"file_stage_chunk", @"file_publish", @"file_abort"] containsObject:action];
         if (![request[@"action"] isEqual:action] ||
             !([requestProtocol isEqual:@PROTOCOL_VERSION] || (extended && [requestProtocol isEqual:@3])))
             Fail(action, @"protocol_mismatch", @"Request protocol/action mismatch.");
@@ -512,12 +532,9 @@ int main(int argc, char **argv) {
         if ([action isEqualToString:@"read"]) DoRead(request, action);
         if ([action isEqualToString:@"write"]) DoWrite(request, StateBase(action), action);
         if ([action isEqualToString:@"rollback"]) DoRollback(request, StateBase(action), action);
-        if ([action isEqualToString:@"stage_chunk"]) MROStageChunk(request);
-        if ([action isEqualToString:@"stage_abort"]) MROStageAbort(request);
         if ([action isEqualToString:@"file_stage_chunk"]) MROFileStageChunk(request);
         if ([action isEqualToString:@"file_publish"]) MROFilePublish(request);
         if ([action isEqualToString:@"file_abort"]) MROFileAbort(request);
-        if ([action isEqualToString:@"plugin_install"]) MROInstall(request);
         if ([action isEqualToString:@"root_command"]) MRORootCommand(request);
         Fail(action, @"action_denied", @"Action is not implemented.");
     }

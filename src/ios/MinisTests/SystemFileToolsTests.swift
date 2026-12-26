@@ -37,6 +37,26 @@ final class SystemFileToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testChangingBootstrapModeInvalidatesPinnedInFlightContext() {
+        let defaults = UserDefaults.standard
+        let key = SystemAccessBootstrapMode.preferenceKey
+        let generationKey = "system.access.bootstrap_generation"
+        let oldMode = defaults.object(forKey: key)
+        let oldGeneration = defaults.object(forKey: generationKey)
+        defer {
+            if let oldMode { defaults.set(oldMode, forKey: key) } else { defaults.removeObject(forKey: key) }
+            if let oldGeneration { defaults.set(oldGeneration, forKey: generationKey) } else { defaults.removeObject(forKey: generationKey) }
+        }
+        defaults.set(SystemAccessBootstrapMode.rootless.rawValue, forKey: key)
+        let pinned = SystemAccessBootstrapContext.current
+        SystemAccessBootstrapContext.invalidate()
+        defaults.set(SystemAccessBootstrapMode.roothide.rawValue, forKey: key)
+        XCTAssertNotEqual(pinned, SystemAccessBootstrapContext.current)
+        XCTAssertEqual(pinned.mode, .rootless)
+        XCTAssertEqual(SystemAccessBootstrapContext.current.mode, .roothide)
+    }
+
+    @MainActor
     func testSessionSystemAccessDefaultsOffAndPersistsPerSession() {
         let first = "ui-test-\(UUID().uuidString)"
         let second = "ui-test-\(UUID().uuidString)"

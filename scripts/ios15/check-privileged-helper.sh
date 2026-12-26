@@ -63,7 +63,8 @@ grep -q 'session_access_disabled' "$swift"
 grep -q '本会话权限' src/ios/Views/Chat/AIChatView.swift
 # The helper resolves its own backup/audit root under the active bootstrap.
 grep -q 'static NSString \*StateBase(' "$helper"
-grep -q 'var/tmp/MinisSystemAccess' "$helper"
+grep -q 'MinisStateDirectoryForBootstrap' "$helper"
+grep -q 'MinisSystemAccessPhysicalPath' src/ios/Diagnostics/BootstrapPath.h
 must_not_contain 'URLsForDirectory:NSLibraryDirectory' "$bridge"
 grep -q 'MinisValidateHelperResponse' "$bridge"
 grep -q 'MinisHelperHasZeroID' src/ios/Diagnostics/HelperResponseValidation.h
@@ -85,13 +86,13 @@ grep -q 'S_IXUSR' "$bridge"
 must_not_contain 'access(path.fileSystemRepresentation, X_OK)' "$bridge"
 grep -q 'UIApplicationDidEnterBackgroundNotification' "$bridge"
 grep -q 'OpenMinisCancelPrivilegedRequests' "$bridge"
-for action in identity read write rollback stage_chunk stage_abort plugin_install root_command; do grep -q "@\"$action\"" "$helper"; done
-for denied in Keychains /private/var/db /private/preboot /System /dev /var/jb/basebin; do grep -q "$denied" "$helper"; done
-grep -q '/var/jb/var/tmp' "$helper"
-grep -q '/var/jb/usr/local' "$helper"
-grep -q 'realpath_outside_tier' "$helper"
-grep -q 'extension_denied' "$helper"
-grep -q 'dylib replacement is not supported' "$helper"
+for action in identity read write rollback root_command file_stage_chunk file_publish file_abort; do grep -q "@\"$action\"" "$helper"; done
+must_not_contain_fixed plugin_install "$helper" "$swift" "$bridge" src/ios/Diagnostics/SessionSystemAccessPolicy.h src/ios/Diagnostics/HelperResponseValidation.h
+grep -q 'bootstrap_mode' "$helper"
+grep -q 'rootless' "$helper"
+grep -q 'roothide' "$helper"
+grep -q 'rootfs' src/ios/Diagnostics/BootstrapPath.h
+grep -q 'DynamicLibraries writes only accept companion plist files' "$helper"
 grep -q 'expected_sha_race' "$helper"
 grep -q 'fsync' "$helper"
 grep -q 'rename(temp.fileSystemRepresentation' "$helper"
@@ -100,9 +101,9 @@ grep -q 'SystemWriteConfirmer.shared.confirm' "$swift"
 grep -q 'testDirectHostWritesCannotBypassSystemConfirmation' "$tests"
 grep -q 'system_file_write' "$swift"
 grep -q 'system_file_rollback' "$swift"
-grep -q 'system_plugin_install' "$swift"
+must_not_contain_fixed system_plugin_install "$swift"
 grep -q 'system_root_command' "$swift"
-grep -q 'stage_chunk' "$swift"
+grep -q 'file_stage_chunk' "$swift"
 grep -Eq 'protocol.*= 3|protocol: 3' "$swift"
 grep -q 'dpkg' "$helper"
 grep -q 'session' "$swift"

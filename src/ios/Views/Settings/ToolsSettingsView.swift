@@ -146,20 +146,6 @@ struct ToolsSettingsView: View {
     var body: some View {
         Form {
             Section {
-                NavigationLink { MinisTrashPage() } label: {
-                    Label("废纸篓", systemImage: "trash")
-                }
-                NavigationLink { MinisTodoPage() } label: {
-                    Label("待办与小组件", systemImage: "checklist")
-                }
-                NavigationLink { MinisProfileEditor() } label: {
-                    Label(AppLocalized("My profile"), systemImage: "person.crop.circle")
-                }
-                NavigationLink { MinisScheduleForm(sessionID: nil) } label: {
-                    Label(AppLocalized("Schedule task"), systemImage: "calendar.badge.plus")
-                }
-            }
-            Section {
                 toolRow(AppLocalized("User Interaction"), tool: "user_ask", icon: "hand.tap", isOn: $interactionEnabled)
                 if interactionEnabled {
                     NavigationLink { UserAskSettingsView() } label: {

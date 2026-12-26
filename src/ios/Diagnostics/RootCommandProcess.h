@@ -12,6 +12,8 @@
 #include <stdint.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <stdio.h>
+#include <limits.h>
 #define MINIS_ROOT_OUTPUT_CAP 65536u
 
 typedef struct { pthread_mutex_t lock; pid_t pid; int revoked; } MinisRootChildControl;
@@ -65,10 +67,11 @@ static inline void MRChildDrain(int *fd, char *buf, size_t *used, MinisRootChild
         else { close(*fd); *fd = -1; }
     }
 }
-static inline MinisRootChildResult MRRunChild(const char *program, char *const argv[],
-                                               unsigned timeoutMS, MinisRootChildControl *control) {
+static inline MinisRootChildResult MRRunChildWithRoot(const char *program, char *const argv[],
+                                               unsigned timeoutMS, MinisRootChildControl *control, const char *root) {
     MinisRootChildResult r = { .exitCode = -1 };
-    if (!program || program[0] != '/' || !argv || !argv[0] || !control || !timeoutMS) {
+    if (!program || program[0] != '/' || !argv || !argv[0] || !control || !timeoutMS ||
+        !root || root[0] != '/' || strlen(root) >= PATH_MAX || strchr(root, ':')) {
         r.spawnError = EINVAL; return r;
     }
     r.out = calloc(MINIS_ROOT_OUTPUT_CAP + 1u, 1); r.err = calloc(MINIS_ROOT_OUTPUT_CAP + 1u, 1);
@@ -99,8 +102,11 @@ static inline MinisRootChildResult MRRunChild(const char *program, char *const a
         MR_CALL(posix_spawn_file_actions_addclose(&a, o[i]));
         MR_CALL(posix_spawn_file_actions_addclose(&a, e[i]));
     }
-    char *env[] = { "PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
-                    "HOME=/var/empty", "LANG=C", "LC_ALL=C", "TMPDIR=/var/jb/var/tmp", NULL };
+    char pathEnv[2 * PATH_MAX + 64], tmpEnv[PATH_MAX + 32];
+    int pathLen=snprintf(pathEnv,sizeof(pathEnv),"PATH=%s/usr/bin:%s/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin",root,root);
+    int tmpLen=snprintf(tmpEnv,sizeof(tmpEnv),"TMPDIR=%s/var/tmp",root);
+    if(pathLen<0||tmpLen<0||(size_t)pathLen>=sizeof(pathEnv)||(size_t)tmpLen>=sizeof(tmpEnv)){x=EOVERFLOW;goto spawn_cleanup;}
+    char *env[]={pathEnv,"HOME=/var/empty","LANG=C","LC_ALL=C",tmpEnv,NULL};
     pid_t pid = -1;
     pthread_mutex_lock(&control->lock);
     if (control->revoked) { x = ECANCELED; r.cancelled = 1; }
@@ -145,5 +151,8 @@ fail_pipes:
     }
     return r;
 #undef MR_CALL
+}
+static inline MinisRootChildResult MRRunChild(const char *program, char *const argv[], unsigned timeoutMS, MinisRootChildControl *control) {
+    return MRRunChildWithRoot(program, argv, timeoutMS, control, "/var/jb");
 }
 #endif

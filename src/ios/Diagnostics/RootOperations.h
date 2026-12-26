@@ -7,8 +7,20 @@
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
-#include "PluginArchivePolicy.h"
+#include "BootstrapPath.h"
 #include "RootCommandProcess.h"
+
+#define MINIS_ROOT_FILE_LIMIT (32u * 1024u * 1024u)
+static inline int MROPackageID(const char *p) {
+    if (!p || strlen(p) < 2 || strlen(p) > 128 || *p == '-') return 0;
+    for (; *p; ++p) if (!( (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || strchr("+.-", *p) )) return 0;
+    return 1;
+}
+static inline int MROManagedLabel(const char *p, int expert) {
+    if (!MROPackageID(p)) return 0;
+    return expert || ((strncmp(p, "com.judegor.", 12) == 0 && strlen(p) > 12) ||
+                      (strncmp(p, "com.openminis.", 14) == 0 && strlen(p) > 14));
+}
 
 static pthread_mutex_t MROActiveLock = PTHREAD_MUTEX_INITIALIZER;
 static MinisRootChildControl *MROActiveChild = NULL;
@@ -48,18 +60,30 @@ static NSDictionary *MROIDs(void) {
     return @{@"uid": @(getuid()), @"euid": @(geteuid()), @"gid": @(getgid()), @"egid": @(getegid()), @"root_verified": @(getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0)};
 }
 static NSString *MROStateBase(NSString *action) {
-    char bootstrap[PATH_MAX];
-    if (!realpath("/var/jb", bootstrap)) MROFail(action, @"bootstrap_missing", @"Active rootless bootstrap cannot resolve.");
-    NSString *base = [NSString stringWithFormat:@"%s/var/tmp/MinisSystemAccess", bootstrap];
+    NSString *base = MinisStateDirectoryForBootstrap(BootstrapRoot);
+    if (!base.length) MROFail(action, @"bootstrap_missing", @"Selected bootstrap cannot resolve.");
     struct stat st;
     if (lstat(base.fileSystemRepresentation, &st) != 0) {
-        if (mkdir(base.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) MROFail(action, @"state_create_failed", @"Cannot create root operation state.");
-        (void)chmod(base.fileSystemRepresentation, 0700);
+        if (errno != ENOENT || mkdir(base.fileSystemRepresentation, 0700) != 0)
+            MROFail(action, @"state_create_failed", @"Cannot create root operation state.");
+        if (getuid() == 0 && chown(base.fileSystemRepresentation, 501, 501) != 0)
+            MROFail(action, @"state_owner_failed", @"Cannot assign state directory to the app user.");
     }
-    char resolved[PATH_MAX];
-    if (!realpath(base.fileSystemRepresentation, resolved) || ![[NSString stringWithUTF8String:resolved] isEqualToString:base])
+    if (lstat(base.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ||
+        (st.st_mode & 077) || (st.st_uid != 0 && st.st_uid != 501))
+        MROFail(action, @"state_invalid", @"Root operation state directory is unsafe.");
+    for (NSString *name in @[@"Backups", @"Audit", @"Files"]) {
+        NSString *child = [base stringByAppendingPathComponent:name];
+        BOOL created = mkdir(child.fileSystemRepresentation, 0700) == 0;
+        if (!created && errno != EEXIST) MROFail(action, @"state_create_failed", @"Cannot create state subdirectory.");
+        if (created && st.st_uid == 501 && getuid() == 0) (void)chown(child.fileSystemRepresentation, 501, st.st_gid);
+        struct stat childStat;
+        if (lstat(child.fileSystemRepresentation, &childStat) || !S_ISDIR(childStat.st_mode) || S_ISLNK(childStat.st_mode) ||
+            childStat.st_uid != st.st_uid || (childStat.st_mode & 077))
+            MROFail(action, @"state_invalid", @"State subdirectory is unsafe.");
+    }
+    if (![MinisCanonicalPath(base) isEqualToString:base])
         MROFail(action, @"state_invalid", @"Root operation state path is not canonical.");
-    if (lstat(base.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || (st.st_mode & 077) != 0 || (st.st_uid != 0 && st.st_uid != 501)) MROFail(action, @"state_invalid", @"Root operation state directory is unsafe.");
     return base;
 }
 static void MROFsyncDir(NSString *path, NSString *action) {
@@ -84,21 +108,29 @@ static BOOL MROSHA(NSString *value) {
     NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
     return [value rangeOfCharacterFromSet:bad].location == NSNotFound;
 }
-static NSString *MROStagePath(NSString *base, NSString *stageID, BOOL final, NSString *action) {
-    NSString *dir = [base stringByAppendingPathComponent:@"Packages"];
-    struct stat st; if (lstat(dir.fileSystemRepresentation, &st) != 0) { if (mkdir(dir.fileSystemRepresentation, 0700) && errno != EEXIST) MROFail(action, @"staging_create_failed", @"Cannot create package staging directory."); }
-    if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || (st.st_mode & 077) != 0) MROFail(action, @"staging_invalid", @"Package staging directory is unsafe.");
-    return [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", stageID, final ? @"deb" : @"part"]];
-}
 static void MROAudit(NSString *base, NSDictionary *metadata, NSString *action) {
-    NSString *dir = [base stringByAppendingPathComponent:@"Audit"]; mkdir(dir.fileSystemRepresentation, 0700);
+    NSString *dir = [base stringByAppendingPathComponent:@"Audit"];
     NSString *path = [dir stringByAppendingPathComponent:@"system-access.jsonl"];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:metadata options:0 error:NULL]; NSMutableData *line = [json mutableCopy]; [line appendBytes:"\n" length:1];
+    NSMutableDictionary *entry = [metadata mutableCopy];
+    entry[@"bootstrap_mode"] = BootstrapMode ?: @"rootless";
+    NSData *json = [NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];
+    NSMutableData *line = [json mutableCopy]; [line appendBytes:"\n" length:1];
     int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) MROFail(action, @"audit_open_failed", @"Cannot open audit log.");
+    struct stat baseStat, auditStat;
+    if (lstat(base.fileSystemRepresentation, &baseStat) || fstat(fd, &auditStat) || !S_ISREG(auditStat.st_mode) || auditStat.st_nlink != 1 ||
+        (auditStat.st_uid != 0 && auditStat.st_uid != baseStat.st_uid)) {
+        close(fd); MROFail(action, @"audit_invalid", @"Audit file ownership or type is unsafe.");
+    }
+    if (getuid() == 0 && (auditStat.st_uid != baseStat.st_uid || auditStat.st_gid != baseStat.st_gid) &&
+        fchown(fd, baseStat.st_uid, baseStat.st_gid) != 0) {
+        close(fd); MROFail(action, @"audit_owner_failed", @"Cannot align audit ownership with selected bootstrap state.");
+    }
+    (void)fchmod(fd, 0600);
     const uint8_t *p = line.bytes; size_t left = line.length;
     while (left) { ssize_t n = write(fd, p, left); if (n < 0 && errno == EINTR) continue; if (n <= 0) { close(fd); MROFail(action, @"audit_write_failed", @"Cannot write audit log."); } p += n; left -= (size_t)n; }
-    if (fsync(fd) || close(fd)) MROFail(action, @"audit_sync_failed", @"Cannot sync audit log."); MROFsyncDir(dir, action);
+    if (fsync(fd) || close(fd)) MROFail(action, @"audit_sync_failed", @"Cannot sync audit log.");
+    MROFsyncDir(dir, action);
 }
 static NSData *MROChunk(NSDictionary *request, NSString *action) {
     NSString *encoded = MRORequired(request, @"chunk_base64", action);
@@ -117,22 +149,36 @@ static NSString *MROFilePath(NSString *base, NSString *stageID, NSString *suffix
     if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || (st.st_mode & 077) != 0) MROFail(action, @"file_staging_invalid", @"File staging directory is unsafe.");
     return [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", stageID, suffix]];
 }
-static mode_t MROCopyTargetMode(NSString *target, NSString *action) {
-    NSString *root = @"/var/jb/Library/MobileSubstrate/DynamicLibraries";
+static NSString *MROCopyTargetPhysicalPath(NSString *target, NSString *action) {
+    NSString *logicalRoot = [BootstrapMode isEqualToString:@"rootless"]
+        ? @"/var/jb/Library/MobileSubstrate/DynamicLibraries"
+        : @"/Library/MobileSubstrate/DynamicLibraries";
     if (![target isKindOfClass:NSString.class] || !target.isAbsolutePath || target.length > PATH_MAX - 1 ||
-        ![target hasPrefix:[root stringByAppendingString:@"/"]] || [target containsString:@"//"] ||
-        ![target.stringByStandardizingPath isEqualToString:target] || [target rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+        ![target hasPrefix:[logicalRoot stringByAppendingString:@"/"]] || [target containsString:@"//"] ||
+        ![target.stringByStandardizingPath isEqualToString:target] ||
+        [target rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
         MROFail(action, @"copy_target_invalid", @"Target must be one canonical DynamicLibraries file.");
-    for (NSString *part in target.pathComponents) if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) MROFail(action, @"copy_target_invalid", @"Dot path components are forbidden.");
+    for (NSString *part in target.pathComponents)
+        if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) MROFail(action, @"copy_target_invalid", @"Dot path components are forbidden.");
     NSString *name = target.lastPathComponent;
-    if (name.length == 0 || name.length > 128 || (![name.pathExtension.lowercaseString isEqualToString:@"dylib"] && ![name.pathExtension.lowercaseString isEqualToString:@"plist"]))
+    if (!name.length || name.length > 128 ||
+        (![name.pathExtension.lowercaseString isEqualToString:@"dylib"] && ![name.pathExtension.lowercaseString isEqualToString:@"plist"]))
         MROFail(action, @"copy_extension_denied", @"Only a dylib or companion plist can be copied into DynamicLibraries.");
-    char parent[PATH_MAX], expected[PATH_MAX];
-    if (!realpath(target.stringByDeletingLastPathComponent.fileSystemRepresentation, parent) || !realpath(root.fileSystemRepresentation, expected) || strcmp(parent, expected))
+    NSString *physical = MinisSystemAccessPhysicalPath(target, BootstrapMode, BootstrapRoot);
+    NSString *physicalRoot = MinisSystemAccessPhysicalPath(logicalRoot, BootstrapMode, BootstrapRoot);
+    NSString *parent = MinisCanonicalPath(physical.stringByDeletingLastPathComponent);
+    NSString *expected = MinisCanonicalPath(physicalRoot);
+    if (!physical || !parent || !expected || ![parent isEqualToString:expected])
         MROFail(action, @"copy_parent_invalid", @"DynamicLibraries parent is not canonical.");
-    struct stat st; if (lstat(target.fileSystemRepresentation, &st) == 0) MROFail(action, @"copy_target_exists", @"Refusing to overwrite an existing injection file.");
+    struct stat st;
+    if (lstat(physical.fileSystemRepresentation, &st) == 0)
+        MROFail(action, @"copy_target_exists", @"Refusing to overwrite an existing injection file.");
     if (errno != ENOENT) MROFail(action, @"copy_target_stat_failed", @"Cannot inspect the injection target.");
-    return [name.pathExtension.lowercaseString isEqualToString:@"dylib"] ? 0755 : 0644;
+    return physical;
+}
+static mode_t MROCopyTargetMode(NSString *target, NSString *action) {
+    (void)MROCopyTargetPhysicalPath(target, action);
+    return [target.pathExtension.lowercaseString isEqualToString:@"dylib"] ? 0755 : 0644;
 }
 static void MROFileAbort(NSDictionary *request) {
     NSString *action=@"file_abort", *mode=MRORequired(request,@"mode",action), *stageID=MRORequired(request,@"stage_id",action), *session=MRORequired(request,@"session_id",action);
@@ -153,65 +199,28 @@ static void MROFileStageChunk(NSDictionary *request) {
     int fd=open(part.fileSystemRepresentation,O_RDWR|O_NOFOLLOW|O_CLOEXEC);if(fd<0)MROFail(action,@"file_stage_open_failed",@"Cannot open staged file.");if(fstat(fd,&st)||!S_ISREG(st.st_mode)||(size_t)st.st_size!=offset){close(fd);MROFail(action,@"file_stage_offset_mismatch",@"File stage is not append-only.");}if(lseek(fd,(off_t)offset,SEEK_SET)<0){close(fd);MROFail(action,@"file_stage_seek_failed",@"Cannot seek staged file.");}const uint8_t *p=chunk.bytes;size_t left=chunk.length;while(left){ssize_t n=write(fd,p,left);if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);MROFail(action,@"file_stage_write_failed",@"Cannot append staged file.");}p+=n;left-=n;}if(fsync(fd)||close(fd))MROFail(action,@"file_stage_sync_failed",@"Cannot sync staged file.");NSUInteger received=offset+chunk.length;BOOL final=[request[@"final"] boolValue];if(final){if(received!=total)MROFail(action,@"file_stage_incomplete",@"Final chunk does not complete file.");NSData *all=[NSData dataWithContentsOfFile:part options:NSDataReadingMappedIfSafe error:NULL];if(!all||all.length!=total||![MROHexSHA(all) isEqualToString:totalSHA.lowercaseString])MROFail(action,@"file_stage_hash_failed",@"Staged file hash failed.");NSString *bin=MROFilePath(base,stageID,@"bin",action);if(rename(part.fileSystemRepresentation,bin.fileSystemRepresentation))MROFail(action,@"file_stage_finalize_failed",@"Cannot finalize staged file.");MROFsyncDir(bin.stringByDeletingLastPathComponent,action);NSMutableDictionary *result=[MROIDs() mutableCopy];[result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"staged",@"session_id":session,@"stage_id":stageID,@"target":target,@"bytes":@(total),@"sha256":totalSHA.lowercaseString}];MROAudit(base,result,action);MROEmit(result,0);}NSMutableDictionary *result=[MROIDs() mutableCopy];[result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"chunk",@"session_id":session,@"stage_id":stageID,@"target":target,@"bytes_received":@(received),@"total_bytes":@(total)}];MROEmit(result,0);
 }
 static void MROFilePublish(NSDictionary *request) {
-    NSString *action=@"file_publish",*mode=MRORequired(request,@"mode",action),*stageID=MRORequired(request,@"stage_id",action),*session=MRORequired(request,@"session_id",action),*target=MRORequired(request,@"target",action),*expectedSHA=MRORequired(request,@"total_sha256",action);if(![mode isEqualToString:@"limited"]&&! [mode isEqualToString:@"expert"])MROFail(action,@"mode_invalid",@"File publish requires limited or expert mode.");if(!MROUUID(stageID)||!MinisSessionSystemAccessKey(session)||!MROSHA(expectedSHA.lowercaseString))MROFail(action,@"request_invalid",@"File publish identity is invalid.");mode_t fileMode=MROCopyTargetMode(target,action);NSString *base=MROStateBase(action),*bin=MROFilePath(base,stageID,@"bin",action),*metaPath=MROFilePath(base,stageID,@"json",action);NSData *metaData=[NSData dataWithContentsOfFile:metaPath options:0 error:NULL];NSDictionary *meta=metaData?[NSJSONSerialization JSONObjectWithData:metaData options:0 error:NULL]:nil; if(![meta isKindOfClass:NSDictionary.class]||![meta[@"session_id"] isEqual:session]||![meta[@"target"] isEqual:target]||![meta[@"sha256"] isEqual:expectedSHA.lowercaseString])MROFail(action,@"file_stage_identity_mismatch",@"File stage metadata does not match.");struct stat st;if(lstat(bin.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||S_ISLNK(st.st_mode)||(st.st_mode&077)!=0)MROFail(action,@"file_stage_missing",@"Final staged file is missing or unsafe.");NSData *data=[NSData dataWithContentsOfFile:bin options:NSDataReadingMappedIfSafe error:NULL];if(!data||![MROHexSHA(data) isEqualToString:expectedSHA.lowercaseString])MROFail(action,@"file_stage_changed",@"Staged file changed after transfer.");if(link(bin.fileSystemRepresentation,target.fileSystemRepresentation))MROFail(action,errno==EEXIST?@"copy_target_exists":@"copy_publish_failed",@"Cannot publish file without overwriting.");if(chmod(target.fileSystemRepresentation,fileMode)||fsync(open(target.stringByDeletingLastPathComponent.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC)))MROFail(action,@"copy_sync_failed",@"Published file could not be synced.");unlink(bin.fileSystemRepresentation);unlink(metaPath.fileSystemRepresentation);MROFsyncDir([base stringByAppendingPathComponent:@"Files"],action);NSMutableDictionary *result=[MROIDs() mutableCopy];[result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"published",@"session_id":session,@"stage_id":stageID,@"target":target,@"bytes":@(data.length),@"sha256":expectedSHA.lowercaseString}];MROAudit(base,result,action);MROEmit(result,0);
-}
-static void MROStageAbort(NSDictionary *request) {
-    NSString *action=@"stage_abort",*mode=MRORequired(request,@"mode",action),*stageID=MRORequired(request,@"stage_id",action),*session=MRORequired(request,@"session_id",action);
-    if (![mode isEqualToString:@"limited"] && ![mode isEqualToString:@"expert"]) MROFail(action,@"mode_invalid",@"Staging cleanup requires limited or expert mode.");
-    if (!MROUUID(stageID)||!MinisSessionSystemAccessKey(session)) MROFail(action,@"request_invalid",@"Stage identity is invalid.");
-    NSString *base=MROStateBase(action); for (NSString *suffix in @[@"part", @"deb"]) { NSString *path=MROStagePath(base,stageID,[suffix isEqualToString:@"deb"],action); struct stat st; if(lstat(path.fileSystemRepresentation,&st)==0) { if(!S_ISREG(st.st_mode)||S_ISLNK(st.st_mode)||(st.st_mode&077)!=0) MROFail(action,@"stage_invalid",@"Staged package is unsafe."); if(unlink(path.fileSystemRepresentation)) MROFail(action,@"stage_abort_failed",@"Cannot remove staged package."); } } MROFsyncDir([base stringByAppendingPathComponent:@"Packages"],action); NSMutableDictionary *result=[MROIDs() mutableCopy]; [result addEntriesFromDictionary:@{@"protocol":@3, @"ok":@YES, @"action":action, @"stage":@"aborted", @"session_id":session, @"stage_id":stageID}]; MROAudit(base,result,action); MROEmit(result,0);
-}
-static void MROStageChunk(NSDictionary *request) {
-    NSString *action = @"stage_chunk"; NSString *mode = MRORequired(request, @"mode", action), *stageID = MRORequired(request, @"stage_id", action), *package = MRORequired(request, @"package", action), *session = MRORequired(request, @"session_id", action), *totalSHA = MRORequired(request, @"total_sha256", action);
-    if (![mode isEqualToString:@"limited"] && ![mode isEqualToString:@"expert"]) MROFail(action, @"mode_invalid", @"Staging requires limited or expert mode.");
-    if (!MROUUID(stageID) || !MRPackageID(package.UTF8String) || !MinisSessionSystemAccessKey(session) || !MROSHA(totalSHA.lowercaseString)) MROFail(action, @"request_invalid", @"Stage identity is invalid.");
-    NSNumber *offsetNumber = request[@"offset"], *totalNumber = request[@"total_bytes"]; if (![offsetNumber isKindOfClass:NSNumber.class] || ![totalNumber isKindOfClass:NSNumber.class]) MROFail(action, @"request_invalid", @"Chunk offset and total are required.");
-    NSUInteger offset = offsetNumber.unsignedIntegerValue, total = totalNumber.unsignedIntegerValue; NSData *chunk = MROChunk(request, action);
-    if (total == 0 || total > MINIS_ROOT_FILE_LIMIT || offset > total || chunk.length > total - offset) MROFail(action, @"request_invalid", @"Chunk range is outside the package bound.");
-    BOOL final = [request[@"final"] boolValue]; NSString *base = MROStateBase(action); NSString *part = MROStagePath(base, stageID, NO, action); struct stat st = {0};
-    if (offset == 0) { if (lstat(part.fileSystemRepresentation, &st) == 0) MROFail(action, @"stage_exists", @"Stage ID already exists; refusing overwrite."); int fd = open(part.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd < 0) MROFail(action, @"stage_create_failed", @"Cannot create staging part."); close(fd); }
-    int fd = open(part.fileSystemRepresentation, O_RDWR | O_NOFOLLOW | O_CLOEXEC); if (fd < 0) MROFail(action, @"stage_open_failed", @"Cannot open staging part.");
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (size_t)st.st_size != offset) { close(fd); MROFail(action, @"stage_offset_mismatch", @"Stage offset is not append-only."); }
-    const uint8_t *p = chunk.bytes; size_t left = chunk.length; if (lseek(fd, (off_t)offset, SEEK_SET) < 0) { close(fd); MROFail(action, @"stage_seek_failed", @"Cannot seek staging part."); }
-    while (left) { ssize_t n = write(fd, p, left); if (n < 0 && errno == EINTR) continue; if (n <= 0) { close(fd); MROFail(action, @"stage_write_failed", @"Cannot append staging part."); } p += n; left -= (size_t)n; }
-    if (fsync(fd) || close(fd)) MROFail(action, @"stage_sync_failed", @"Cannot sync staging part.");
-    NSUInteger received = offset + chunk.length;
-    if (final) {
-        if (received != total) MROFail(action, @"stage_incomplete", @"Final chunk does not complete the package.");
-        NSData *all = [NSData dataWithContentsOfFile:part options:NSDataReadingMappedIfSafe error:NULL]; MinisPluginInfo info = {0};
-        if (!all || all.length != total || !MinisInspectPlugin(all.bytes, all.length, &info) || strcmp(info.package, package.UTF8String) || ![MROHexSHA(all) isEqualToString:totalSHA.lowercaseString]) MROFail(action, @"deb_rejected", @"Staged DEB failed archive, package or SHA validation.");
-        NSString *finalPath = MROStagePath(base, stageID, YES, action); if (rename(part.fileSystemRepresentation, finalPath.fileSystemRepresentation)) MROFail(action, @"stage_finalize_failed", @"Cannot finalize staged package."); MROFsyncDir(finalPath.stringByDeletingLastPathComponent, action);
-        NSMutableDictionary *result = [MROIDs() mutableCopy]; [result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"staged",@"session_id":session,@"stage_id":stageID,@"package":package,@"version":[NSString stringWithUTF8String:info.version] ?: @"",@"staged_path":finalPath,@"bytes":@(total),@"sha256":totalSHA.lowercaseString}]; MROAudit(base,result,action); MROEmit(result,0);
-    }
-    NSMutableDictionary *result = [MROIDs() mutableCopy]; [result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"chunk",@"session_id":session,@"stage_id":stageID,@"package":package,@"bytes_received":@(received),@"total_bytes":@(total)}]; MROEmit(result,0);
-}
-static NSDictionary *MRORunDpkg(NSString *path, NSString *package, NSString *mode) {
-    char *argv[] = {(char*)"/var/jb/usr/bin/dpkg", (char*)"--status-fd", (char*)"1", (char*)"-i", (char*)path.fileSystemRepresentation, NULL};
-    MinisRootChildControl c; c.lock=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER; c.pid=0;c.revoked=0; MROSetActiveChild(&c); MinisRootChildResult r=MRRunChild("/var/jb/usr/bin/dpkg",argv,180000,&c); MROClearActiveChild(&c);
-    NSString *out=r.out ? ([NSString stringWithUTF8String:r.out] ?: @"") : @""; NSString *err=r.err ? ([NSString stringWithUTF8String:r.err] ?: @"") : @"";
-    NSDictionary *d=@{@"package":package,@"mode":mode,@"exit_code":@(r.exitCode),@"signal":@(r.signal),@"timed_out":@(r.timedOut),@"output_truncated":@(r.truncated),@"stdout":out,@"stderr":err}; MRChildFree(&r); return d;
-}
-static void MROInstall(NSDictionary *request) {
-    NSString *action=@"plugin_install",*mode=MRORequired(request,@"mode",action),*stageID=MRORequired(request,@"stage_id",action),*package=MRORequired(request,@"package",action),*session=MRORequired(request,@"session_id",action),*expectedSHA=MRORequired(request,@"total_sha256",action);
-    if (![mode isEqualToString:@"limited"] && ![mode isEqualToString:@"expert"]) MROFail(action,@"mode_invalid",@"Plugin installation requires limited or expert mode.");
-    if (!MROUUID(stageID)||!MRPackageID(package.UTF8String)||!MinisSessionSystemAccessKey(session)||!MROSHA(expectedSHA.lowercaseString)) MROFail(action,@"request_invalid",@"Installation identity is invalid.");
-    if (!MRManagedLabel(package.UTF8String,[mode isEqualToString:@"expert"])) MROFail(action,@"package_not_allowed",@"Limited mode allows only managed package identifiers.");
-    NSString *base=MROStateBase(action),*path=MROStagePath(base,stageID,YES,action); struct stat st;
-    if (lstat(path.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||S_ISLNK(st.st_mode)||(st.st_mode&077)!=0) MROFail(action,@"stage_missing",@"Final staged package is missing or unsafe.");
-    NSData *staged=[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL]; MinisPluginInfo info={0};
-    if (!staged || !MinisInspectPlugin(staged.bytes, staged.length, &info) || strcmp(info.package, package.UTF8String) || ![MROHexSHA(staged) isEqualToString:expectedSHA.lowercaseString]) MROFail(action,@"stage_changed",@"Staged package changed after transfer; refusing install.");
-    NSDictionary *dpkg=MRORunDpkg(path,package,mode); BOOL ok=[dpkg[@"exit_code"] intValue]==0&&[dpkg[@"signal"] intValue]==0&&! [dpkg[@"timed_out"] boolValue];
-    NSMutableDictionary *result=[MROIDs() mutableCopy]; [result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@(ok),@"action":action,@"stage":@"dpkg",@"session_id":session,@"stage_id":stageID,@"package":package,@"rollback": @"remove package with system_package_remove; dpkg state is not blindly restored"}]; [result addEntriesFromDictionary:dpkg]; MROAudit(base,result,action); if(ok){unlink(path.fileSystemRepresentation);MROFsyncDir(path.stringByDeletingLastPathComponent,action);} MROEmit(result,ok?0:1);
+    NSString *action=@"file_publish",*mode=MRORequired(request,@"mode",action),*stageID=MRORequired(request,@"stage_id",action),*session=MRORequired(request,@"session_id",action),*target=MRORequired(request,@"target",action),*expectedSHA=MRORequired(request,@"total_sha256",action);if(![mode isEqualToString:@"limited"]&&! [mode isEqualToString:@"expert"])MROFail(action,@"mode_invalid",@"File publish requires limited or expert mode.");if(!MROUUID(stageID)||!MinisSessionSystemAccessKey(session)||!MROSHA(expectedSHA.lowercaseString))MROFail(action,@"request_invalid",@"File publish identity is invalid.");mode_t fileMode=MROCopyTargetMode(target,action);NSString *physicalTarget=MROCopyTargetPhysicalPath(target,action);NSString *base=MROStateBase(action),*bin=MROFilePath(base,stageID,@"bin",action),*metaPath=MROFilePath(base,stageID,@"json",action);NSData *metaData=[NSData dataWithContentsOfFile:metaPath options:0 error:NULL];NSDictionary *meta=metaData?[NSJSONSerialization JSONObjectWithData:metaData options:0 error:NULL]:nil; if(![meta isKindOfClass:NSDictionary.class]||![meta[@"session_id"] isEqual:session]||![meta[@"target"] isEqual:target]||![meta[@"sha256"] isEqual:expectedSHA.lowercaseString])MROFail(action,@"file_stage_identity_mismatch",@"File stage metadata does not match.");struct stat st;if(lstat(bin.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||S_ISLNK(st.st_mode)||(st.st_mode&077)!=0)MROFail(action,@"file_stage_missing",@"Final staged file is missing or unsafe.");NSData *data=[NSData dataWithContentsOfFile:bin options:NSDataReadingMappedIfSafe error:NULL];if(!data||![MROHexSHA(data) isEqualToString:expectedSHA.lowercaseString])MROFail(action,@"file_stage_changed",@"Staged file changed after transfer.");if(link(bin.fileSystemRepresentation,physicalTarget.fileSystemRepresentation))MROFail(action,errno==EEXIST?@"copy_target_exists":@"copy_publish_failed",@"Cannot publish file without overwriting.");if(chmod(physicalTarget.fileSystemRepresentation,fileMode)||fsync(open(physicalTarget.stringByDeletingLastPathComponent.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC)))MROFail(action,@"copy_sync_failed",@"Published file could not be synced.");unlink(bin.fileSystemRepresentation);unlink(metaPath.fileSystemRepresentation);MROFsyncDir([base stringByAppendingPathComponent:@"Files"],action);NSMutableDictionary *result=[MROIDs() mutableCopy];[result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@YES,@"action":action,@"stage":@"published",@"session_id":session,@"stage_id":stageID,@"target":target,@"bytes":@(data.length),@"sha256":expectedSHA.lowercaseString}];MROAudit(base,result,action);MROEmit(result,0);
 }
 static void MRORootCommand(NSDictionary *request) {
     NSString *action=@"root_command",*mode=MRORequired(request,@"mode",action),*operation=MRORequired(request,@"operation",action),*package=request[@"package"];
-    if(![mode isEqualToString:@"limited"]&&![mode isEqualToString:@"expert"])MROFail(action,@"mode_invalid",@"Root operations require limited or expert mode.");
-    char *argv[5]={0}; const char *program=NULL; BOOL expert=[mode isEqualToString:@"expert"];
-    if([operation isEqualToString:@"dpkg_status"] && package && MRManagedLabel(package.UTF8String,expert)){program="/var/jb/usr/bin/dpkg";argv[0]=(char*)program;argv[1]=(char*)"--status";argv[2]=(char*)package.UTF8String;}
-    else if([operation isEqualToString:@"springboard_reload"] && expert){program="/var/jb/usr/bin/sbreload";argv[0]=(char*)program;}
-    else MROFail(action,@"operation_denied",@"Only fixed dpkg_status and expert springboard_reload operations are allowed; no shell.");
-    MinisRootChildControl c;c.lock=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;c.pid=0;c.revoked=0;MROSetActiveChild(&c);MinisRootChildResult r=MRRunChild(program,argv,30000,&c);MROClearActiveChild(&c);
-    NSString *out=r.out?([NSString stringWithUTF8String:r.out]?:@""): @"";NSString *err=r.err?([NSString stringWithUTF8String:r.err]?:@""): @"";BOOL ok=r.exitCode==0&&r.signal==0&&!r.timedOut;
-    NSMutableDictionary *result=[MROIDs() mutableCopy];[result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@(ok),@"action":action,@"stage":@"fixed_argv",@"operation":operation,@"exit_code":@(r.exitCode),@"signal":@(r.signal),@"timed_out":@(r.timedOut),@"output_truncated":@(r.truncated),@"stdout":out,@"stderr":err}];MRChildFree(&r);MROEmit(result,ok?0:1);
+    if (![mode isEqualToString:@"limited"] && ![mode isEqualToString:@"expert"]) MROFail(action,@"mode_invalid",@"Root operations require limited or expert mode.");
+    BOOL expert=[mode isEqualToString:@"expert"], status=[operation isEqualToString:@"dpkg_status"];
+    if (status) {
+        if (![package isKindOfClass:NSString.class] || !MROManagedLabel(package.UTF8String,expert)) MROFail(action,@"operation_denied",@"Package ID is not allowed.");
+    } else if (!expert || ![operation isEqualToString:@"springboard_reload"]) {
+        MROFail(action,@"operation_denied",@"Only fixed dpkg status and expert SpringBoard reload are allowed.");
+    }
+    NSString *program=[BootstrapRoot stringByAppendingString:status ? @"/usr/bin/dpkg" : @"/usr/bin/sbreload"];
+    NSString *resolved=MinisCanonicalPath(program); struct stat st;
+    if (!resolved || !MinisPathUnder(resolved,BootstrapRoot) || stat(resolved.fileSystemRepresentation,&st) ||
+        !S_ISREG(st.st_mode) || (st.st_mode & 0022) || !(st.st_mode & S_IXUSR)) MROFail(action,@"bootstrap_unavailable",@"Selected fixed command is missing or unsafe.");
+    char *argv[]={(char *)program.fileSystemRepresentation,status?(char *)"--status":NULL,status?(char *)package.UTF8String:NULL,NULL};
+    MinisRootChildControl c; c.lock=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER; c.pid=0; c.revoked=0; MROSetActiveChild(&c);
+    MinisRootChildResult r=MRRunChildWithRoot(program.UTF8String,argv,30000,&c,BootstrapRoot.UTF8String); MROClearActiveChild(&c); pthread_mutex_destroy(&c.lock);
+    NSString *out=r.out?([NSString stringWithUTF8String:r.out]?:@""): @""; NSString *err=r.err?([NSString stringWithUTF8String:r.err]?:@""): @"";
+    BOOL ok=r.exitCode==0 && r.signal==0 && !r.timedOut; NSMutableDictionary *result=[MROIDs() mutableCopy];
+    [result addEntriesFromDictionary:@{@"protocol":@3,@"ok":@(ok),@"action":action,@"stage":@"fixed_argv",@"operation":operation,@"exit_code":@(r.exitCode),@"signal":@(r.signal),@"timed_out":@(r.timedOut),@"output_truncated":@(r.truncated),@"stdout":out,@"stderr":err}];
+    MRChildFree(&r); MROEmit(result,ok?0:1);
 }
+
 #endif
