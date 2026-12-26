@@ -83,6 +83,12 @@ def source_checks():
             # Only this exact reviewed migration may differ from the old baseline.
             assert hashlib.sha256(current).hexdigest()==ISH_UPGRADE_SHA[p], 'inherited upgrade drift: '+p
             original=current
+        if p=='src/ios/MinisTests/SystemFileToolsTests.swift':
+            # Pin the added bootstrap invalidation test and still compare every inherited byte.
+            assert hashlib.sha256(current).hexdigest()=='367885aa6ef25f30a5e9cc44e0ecfb2fe1ecf56865f59cbadd419cdf36e92d78', 'unreviewed SystemFileToolsTests change'
+            start=current.index(b'    @MainActor\n    func testChangingBootstrapModeInvalidatesPinnedInFlightContext()')
+            end=current.index(b'    @MainActor\n    func testSessionSystemAccessDefaultsOffAndPersistsPerSession()', start)
+            current=current[:start]+current[end:]
         if p=='src/ios/MinisTests/ContextPolicyTests.swift':
             # Preserve the previously reviewed context-cap/window coverage byte-for-byte.
             assert hashlib.sha256(current).hexdigest()=='4db0b6ecc9263756dc4f62088f8c709ce5bb32429cf46a9fbcd226e839181e0d', 'unreviewed ContextPolicyTests change'

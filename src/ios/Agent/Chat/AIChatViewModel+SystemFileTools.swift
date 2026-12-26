@@ -219,7 +219,7 @@ extension AIChatViewModel {
     }
 
     func executeRootOperation(_ action: String, payload: [String: Any], sessionID: String, mode: SystemAccessMode,
-                              context: SystemAccessBootstrapContext = .current) async -> FileToolResult {
+                              context: SystemAccessBootstrapContext) async -> FileToolResult {
         guard context == .current else { return FileToolResult(output: "越狱环境已变化，请重新确认。", success: false) }
         guard mode != .readonly else { return FileToolResult(output: "当前为只读模式；root 操作需要有限写入或专家写入。", success: false) }
         let result = await SystemHelperClient.run(action: action, payload: payload, sessionID: sessionID, requiredMode: mode, context: context)
