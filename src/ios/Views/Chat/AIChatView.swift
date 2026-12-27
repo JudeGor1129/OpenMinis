@@ -3837,10 +3837,22 @@ struct AIChatView: View {
             Button { showAttachmentMenu = true } label: {
                 icon
             }
-            .confirmationDialog("Add Attachment", isPresented: $showAttachmentMenu) {
-                Button { showCamera = true } label: { Label("Take Photo", systemImage: "camera") }
-                Button { showPhotoPicker = true } label: { Label("Choose Photos & Videos", systemImage: "photo.on.rectangle") }
-                Button { showDocumentPicker = true } label: { Label("Add File", systemImage: "doc") }
+            .sheet(isPresented: $showAttachmentMenu) {
+                AttachmentChoiceSheet(
+                    onCamera: {
+                        showAttachmentMenu = false
+                        showCamera = true
+                    },
+                    onPhotos: {
+                        showAttachmentMenu = false
+                        showPhotoPicker = true
+                    },
+                    onFile: {
+                        showAttachmentMenu = false
+                        showDocumentPicker = true
+                    },
+                    onCancel: { showAttachmentMenu = false }
+                )
             }
         }
     }
@@ -5882,6 +5894,44 @@ private struct ProviderImportPromptModifier: ViewModifier {
     }
 }
 
+// MARK: - Attachment Choice Bottom Sheet
+
+private struct AttachmentChoiceSheet: View {
+    let onCamera: () -> Void
+    let onPhotos: () -> Void
+    let onFile: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(AppLocalized("Add Attachment"))
+                .font(.title2.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            attachmentButton("Take Photo", systemImage: "camera", action: onCamera)
+            attachmentButton("Choose Photos & Videos", systemImage: "photo.on.rectangle", action: onPhotos)
+            attachmentButton("Add File", systemImage: "doc", action: onFile)
+
+            Button(AppLocalized("Cancel"), role: .cancel, action: onCancel)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
+        }
+        .padding(24)
+        .minisChatSheetSize(.attachmentChoice)
+        .minisSheetGrabberHidden(false)
+    }
+
+    private func attachmentButton(_ title: String, systemImage: String,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(AppLocalized(String.LocalizationValue(title)), systemImage: systemImage)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+    }
+}
+
 // MARK: - Provider Import Bottom Sheet
 
 /// Bottom sheet offering "Import as Provider" vs "Add as Chat Attachment" for a
@@ -7505,6 +7555,75 @@ struct DownloadLocateTarget: Identifiable {
     var id: String { filename }
 }
 
+private struct ChatStopChoiceSheet: View {
+    let onStopAll: () -> Void
+    let onStopCurrent: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(AppLocalized("Stop running work?"))
+                .font(.title2.weight(.semibold))
+            Text(AppLocalized("Choose whether to stop all delegated work or only this conversation."))
+                .font(.body)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            stopButton("Stop all sub agents", destructive: true, action: onStopAll)
+            stopButton("Stop current conversation", destructive: true, action: onStopCurrent)
+
+            Button(AppLocalized("Cancel"), role: .cancel, action: onCancel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .padding(24)
+        .minisChatSheetSize(.medium)
+        .minisSheetGrabberHidden(false)
+    }
+
+    private func stopButton(_ title: String, destructive: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(AppLocalized(String.LocalizationValue(title)))
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .foregroundColor(destructive ? .red : .accentColor)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+}
+
+private struct ScheduledStopConfirmationSheet: View {
+    let onStop: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(AppLocalized("Scheduled Tasks Planned"))
+                .font(.title2.weight(.semibold))
+            Text(AppLocalized("This conversation has scheduled tasks planned. Stopping will also cancel them."))
+                .font(.body)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(AppLocalized("Stop All"), role: .destructive, action: onStop)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(12)
+
+            Button(AppLocalized("Cancel"), role: .cancel, action: onCancel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .padding(24)
+        .minisChatSheetSize(.medium)
+        .minisSheetGrabberHidden(false)
+    }
+}
+
 // MARK: - Composer send / stop button  [T-sub-agents-busy]
 
 /// The composer's trailing button, in its own struct so it can observe
@@ -7586,19 +7705,30 @@ private struct ChatSendButton: View {
             // to a different action (New Chat from the "…" menu), so the two
             // can never contend — they are driven by separate flags and
             // separate user gestures.
-            .confirmationDialog(AppLocalized("Stop running work?"), isPresented: $showStopChoice, titleVisibility: .visible) {
-                Button(AppLocalized("Stop all sub agents"), role: .destructive) {
-                    if let sid = vm.sessionId { _ = AgentJobRegistry.shared.cancelAll(parent: sid, reason: "user_stop_all", silent: true) }
-                    vm.cancel()
-                }
-                Button(AppLocalized("Stop current conversation"), role: .destructive) { vm.cancel() }
-                Button(AppLocalized("Cancel"), role: .cancel) {}
-            } message: { Text(AppLocalized("Choose whether to stop all delegated work or only this conversation.")) }
-            .alert(AppLocalized("Scheduled Tasks Planned"), isPresented: $showScheduledStopConfirm) {
-                Button(AppLocalized("Stop All"), role: .destructive) { vm.cancel() }
-                Button(AppLocalized("Cancel"), role: .cancel) {}
-            } message: {
-                Text(AppLocalized("This conversation has scheduled tasks planned. Stopping will also cancel them."))
+            .sheet(isPresented: $showStopChoice) {
+                ChatStopChoiceSheet(
+                    onStopAll: {
+                        showStopChoice = false
+                        if let sid = vm.sessionId {
+                            _ = AgentJobRegistry.shared.cancelAll(parent: sid, reason: "user_stop_all", silent: true)
+                        }
+                        vm.cancel()
+                    },
+                    onStopCurrent: {
+                        showStopChoice = false
+                        vm.cancel()
+                    },
+                    onCancel: { showStopChoice = false }
+                )
+            }
+            .sheet(isPresented: $showScheduledStopConfirm) {
+                ScheduledStopConfirmationSheet(
+                    onStop: {
+                        showScheduledStopConfirm = false
+                        vm.cancel()
+                    },
+                    onCancel: { showScheduledStopConfirm = false }
+                )
             }
             .accessibilityLabel(vm.isProcessing
                 ? Text("Stop generating", comment: "VoiceOver label for the stop button")
