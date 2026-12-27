@@ -43,7 +43,7 @@ check('var newOverrides = ModelOverrides()' not in editor, 'no empty rebuild on 
 local = provider.split('struct UnavailableAgentProvider: AgentProvider {', 1)[1]
 check('throw reason' in local and all(s not in local for s in ('URLSession','URLRequest','Keychain','AnthropicProvider','Task {')), 'unavailable provider has no transport or credential dependency')
 check(all(s not in compiler for s in ('URLSession(', 'URLRequest(', 'KeychainHelper.', 'ProcessInfo.')), 'compiler is not wired to I/O')
-for file in ('ProviderAdapterProfile.swift', 'ProviderAdapterCompiler.swift', 'ProviderAdapterBinding.swift', 'ProviderAdapterBindingStorage.swift', 'ProviderSnapshotPersistence.swift', 'ProviderAdapterRuntime.swift', 'ProviderAdapterDraft.swift', 'ProviderAdapterEditor.swift'):
+for file in ('ProviderAdapterProfile.swift', 'ProviderAdapterCompiler.swift', 'ProviderAdapterBinding.swift', 'ProviderAdapterBindingStorage.swift', 'ProviderSnapshotPersistence.swift', 'ProviderAdapterRuntime.swift', 'ProviderAdapterDraft.swift', 'MPDirectory.swift', 'MPProfile.swift', 'MPRun.swift'):
     check(project.count(f'/* {file} in Sources */') == 2 and project.count(f'/* {file} */') == 3, file+' registered once in main target')
 
 # Persistence policy source checks complement, but never replace, Swift tests.
@@ -84,15 +84,19 @@ for key in ('The selected provider no longer exists. Choose another provider.', 
 runtime = (IOS/'Providers/ProviderAdapterRuntime.swift').read_text()
 wire = (IOS/'Providers/OpenAI/OpenAIProvider.swift').read_text()
 models = (IOS/'Providers/OpenAI/OpenAIModelsAPI.swift').read_text().split('static func fetchAdapterModels(',1)[1].split('// MARK:',1)[0]
-form = (IOS/'Views/Providers/ProviderAdapterEditor.swift').read_text()
+form = (IOS/'Providers/MPDirectory.swift').read_text()
+run = (IOS/'Providers/MPRun.swift').read_text()
+profile = (IOS/'Providers/MPProfile.swift').read_text()
 draft = (IOS/'Providers/ProviderAdapterDraft.swift').read_text()
 setup = (IOS/'Views/Providers/AddProviderView.swift').read_text()
-check('case customAdapter' in (IOS/'Providers/ProviderTypes.swift').read_text(), 'separate provider type, never inferred from base URL')
-check('try await makeAdapterProvider(instance: instance, entry: entry)' in plain and factory.count('try await LLMProviderFactory.makeAdapterProvider(instance: instance, entry: entry)') == 2, 'LLM, Agent and title builders use the same adapter creator')
-resolver = plain.split('static func adapterRuntime(for',1)[1].split('static func makeAdapterProvider',1)[0]
-check('instance.providerType == .customAdapter' in resolver and 'return nil' not in resolver and 'try await db.adapterBindingIfPresent' in resolver and 'binding.resolve()' in resolver, 'type and local snapshot required before credentials')
-check('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in store and 'local-adapter-v1' in store and 'ProviderKeychainHelper.adapterKey(' in plain, 'device-only key slot')
-check('guard let database = db' in helper and 'newAdapter: newAdapter' in helper and 'if !succeeded { ProviderKeychainHelper.deleteAdapterKey' in store, 'initial binding participates in queued commit; failed commit compensates key')
+check('case customAdapter = "jsDefinitionV1"' in (IOS/'Providers/ProviderTypes.swift').read_text(), 'new wire identity, not an old JSON profile')
+check('makeDefinitionProvider' in factory and 'MPModelProvider(' in factory and 'MPModelProvider(' in plain and 'makeAdapterProvider(' not in factory+plain, 'both factories use the JS runtime')
+check('binding.rawJSON == MPReceipt(profile).rawJSON' in plain and 'newAdapter.binding.isScriptReceipt' in db and 'binding.isScriptReceipt' in storage, 'verify receipt before execution')
+check('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in store and 'local-js-provider-v1' in store and 'ProviderKeychainHelper.definitionKey(' in profile, 'device-only script and config')
+check('guard let database = db' in helper and 'newAdapter: newAdapter' in helper and 'if !succeeded { ProviderKeychainHelper.deleteDefinitionKey' in store, 'initial receipt participates in transaction')
+check('ProviderAdapterEditor.swift' not in project and 'ProviderAdapterFields' not in setup and 'MPDetail(id:' in editor and 'MPChooser(' in (IOS/'Views/MCP/SessionMCPsView.swift').read_text(), 'replace old screens, not native providers')
+check('MinisProviders in Resources' in project and 'profile.permits(url)' in run and 'completionHandler(nil)' in profile and 'guard !inspect' in run, 'bundled resources, isolated inspection and no redirects')
+check('profile.ssh' in run and 'profile.micro' in run and 'approved' in form and 'try profile.validate()' in form, 'native grants restricted to pinned definitions and reviewed configuration')
 check(bulk.index('if let newAdapter') < bulk.index('saveAdapterBinding(') < bulk.index('"COMMIT"'), 'binding written before commit')
 check('readRecord(db:' in storage and 'else { return nil }' in storage.split('private static func readRecord',1)[1] and 'throw Failure.missingInstance' in storage, 'absent LEFT JOIN slot differs from missing parent')
 check(wire.count('try adapterRuntime.apply(to:') == wire.count('try adapterRuntime.applyBodyDefaults(') == 3, 'both protocols and agent apply headers and defaults')
@@ -101,13 +105,10 @@ check(wire.count('throw ProviderAdapterRuntimeError.unsupportedOperation') >= 4 
 check('completionHandler(nil)' in runtime and 'ProviderAdapterRedirectBlocker()' in wire and 'ProviderAdapterRedirectBlocker()' in models, 'redirect blocking installed on inference and discovery sessions')
 check('config.httpCookieStorage = nil' in wire and 'config.httpCookieStorage = nil' in models and 'httpShouldHandleCookies = false' in runtime, 'cookie handling disabled')
 check('OpenAIModelsCache' not in models and 'modelsRequest(credential:' in models and 'limit = 4 * 1024 * 1024' in models, 'explicit discovery endpoint, isolated cache and size bound')
-check('ProviderAdapterFields(draft:' in setup and 'ProviderAdapterEditor(instance:' in editor and 'try await db.saveAdapterBinding' in form, 'add and edit UI connected')
-check('origin = old.origin' in draft and 'lockedOrigin: record.binding != nil' in form and 'destination.origin == draft.origin' in form, 'existing server locked on reset and save')
 exporter=draft.split('func exportTemplateData()',1)[1].split('mutating func importTemplate',1)[0]
 importer=draft.split('mutating func importTemplate',1)[1].split('func makeBinding()',1)[0]
 check('headers: [:]' in exporter and 'Self.portableDefaults(source.bodyDefaults)' in exporter and 'basePath: verified.destination.basePath' in exporter and 'verified.destination.origin' not in exporter, 'export omits origin, credentials, headers and free text')
 check('templateVersion' in importer and 'headers.isEmpty' in importer and 'defaults.values.allSatisfy' in importer and 'ProviderAdapterDestination(origin: origin' in importer, 'import is versioned, bounded and keeps local server')
-check('replacement.isEmpty' in form and 'ProviderKeychainHelper.adapterKey(instanceId: instance.id)' in form and '(try? ProviderAdapterDraft(binding: saved)) != draft' in form, 'diagnostic requires saved configuration and saved key')
 check('body.removeValue(forKey: "max_completion_tokens")' in models and 'body["max_tokens"] = 1' in models and 'body["max_output_tokens"] = 1' in models, 'diagnostic caps output after applying profile defaults')
 keys=set(re.findall(r'AppLocalized\("([^"\n]+)"',runtime+draft+form))
 check(all(all(lang in catalog['strings'].get(key,{}).get('localizations',{}) for lang in ('zh-Hans','zh-Hant')) for key in keys), 'runtime, draft and editor translations exist')

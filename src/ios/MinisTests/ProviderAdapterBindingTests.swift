@@ -4,6 +4,16 @@ import XCTest
 @testable import Minis
 
 final class ProviderAdapterBindingTests: XCTestCase {
+    func testScriptReceiptIsNotALegacyTransport() throws {
+        let digest = String(repeating: "9a", count: 32)
+        let good = try ProviderAdapterBinding(preserving: Data(("js-v1:" + digest).utf8))
+        XCTAssertTrue(good.isScriptReceipt)
+        XCTAssertThrowsError(try good.resolve())
+        for text in ["js-v1:", "js-v2:" + digest, "js-v1:" + digest + "0", "js-v1:" + digest.uppercased()] {
+            XCTAssertFalse(try ProviderAdapterBinding(preserving: Data(text.utf8)).isScriptReceipt)
+        }
+    }
+
     private func made() throws -> ProviderAdapterBinding {
         let p = ProviderAdapterProfile(schemaVersion: 1, profileID: "fixture", revision: 3, wireProtocol: "openai-chat", inferencePath: "chat/completions", modelsPath: nil, authentication: "bearer", headers: [:], bodyDefaults: ["seed": .integer(Int64.max), "store": .bool(false)], allowsToolCalls: true)
         return try .make(profile: p, destination: .init(origin: "https://relay.example", basePath: "/v1", allowsLoopbackHTTP: false))

@@ -701,7 +701,7 @@ actor ProviderConfigDB {
                       parent.effectiveCustomBaseURL == nil, !parent.azureMode else {
                     throw ProviderAdapterBindingStorage.Failure.conflict
                 }
-                _ = try ProviderAdapterRuntime(compiled: newAdapter.binding.resolve())
+                guard newAdapter.binding.isScriptReceipt else { throw ProviderAdapterBindingStorage.Failure.corruptRecord }
                 let empty = try adapterBinding(instanceID: newAdapter.id)
                 guard empty.binding == nil else { throw ProviderAdapterBindingStorage.Failure.conflict }
                 let saved = try saveAdapterBinding(instanceID: newAdapter.id, binding: newAdapter.binding, expected: empty)

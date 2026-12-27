@@ -142,12 +142,10 @@ extension AIChatViewModel {
                 provider: LLMProviderFactory.makeCopilotProvider(instance: instance, model: entry.model))
         case .customAdapter:
             do {
-                let provider = try await LLMProviderFactory.makeAdapterProvider(instance: instance, entry: entry)
+                let provider = try await LLMProviderFactory.makeDefinitionProvider(instance: instance, entry: entry)
                 return OpenAIAgentProvider(provider: provider)
-            } catch let error as ProviderAdapterRuntimeError {
-                return UnavailableAgentProvider(model: entry.model, reason: .adapter(error))
             } catch {
-                return UnavailableAgentProvider(model: entry.model, reason: .adapter(.invalidConfiguration))
+                return UnavailableAgentProvider(model: entry.model, reason: .unsupportedType)
             }
         case .unsupported:
             logger.error("\(instance.providerType) has no agent provider; rejecting locally")
@@ -221,7 +219,7 @@ extension AIChatViewModel {
                 return provider
             }
         case .customAdapter:
-            return try await LLMProviderFactory.makeAdapterProvider(instance: instance, entry: entry)
+            return MPModelProvider(instance, try await LLMProviderFactory.definition(for: instance), entry.model)
         case .openAI:
             // Mistral compat: use legacy max_tokens + skip stream_options +
             // suppress reasoning auto-inject. Mirrors LLMProviderFactory.makeOpenAIProvider.

@@ -118,14 +118,15 @@ enum ProviderAdapterBindingStorage {
     static func save(db: OpaquePointer, instanceID: String, binding: ProviderAdapterBinding,
                      expected: Record) throws -> Record {
         try validateID(instanceID)
-        _ = try binding.resolve()
+        if !binding.isScriptReceipt { _ = try binding.resolve() }
         guard expected.instanceID == instanceID else { throw Failure.conflict }
         // Never normalize/overwrite a future or damaged record via ordinary
         // save. Explicit clear is the only escape hatch for inspected bytes.
         let current = try load(db: db, instanceID: instanceID)
         guard current == expected else { throw Failure.conflict }
         if let oldBinding = current.binding {
-            do { _ = try oldBinding.resolve() }
+            guard oldBinding.isScriptReceipt == binding.isScriptReceipt else { throw Failure.uneditableRecord }
+            do { if !oldBinding.isScriptReceipt { _ = try oldBinding.resolve() } }
             catch { throw Failure.uneditableRecord }
         }
         let token = UUID().uuidString

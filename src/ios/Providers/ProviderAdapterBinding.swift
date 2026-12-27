@@ -15,6 +15,13 @@ struct ProviderAdapterBinding: Equatable, Sendable {
         self.rawJSON = rawJSON
     }
 
+    // The old envelope stays opaque on upgrade. An API 1 receipt has no URL,
+    // headers or credentials, and is never a valid legacy transport profile.
+    var isScriptReceipt: Bool {
+        rawJSON.count == 70 && rawJSON.starts(with: "js-v1:".utf8) &&
+            rawJSON.dropFirst(6).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     private struct Header: Decodable { let bindingVersion: Int }
     private struct Envelope: Codable {
         let bindingVersion: Int

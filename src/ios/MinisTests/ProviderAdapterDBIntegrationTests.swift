@@ -12,9 +12,10 @@ final class ProviderAdapterDBIntegrationTests: XCTestCase {
         var config = await db.dumpProviderConfig()
         let parent = ProviderInstance(label: "fixture", providerType: .customAdapter, credentialType: .apiKey)
         config.instances.append(parent)
-        var draft = ProviderAdapterDraft()
-        draft.origin = "https://fixture.invalid"
-        let binding = try draft.makeBinding()
+        let profile = MPProfile(source: "fixture", origin: "local")
+        let binding = try ProviderAdapterBinding(preserving: MPReceipt(profile).rawJSON)
+        XCTAssertTrue(binding.isScriptReceipt)
+        XCTAssertThrowsError(try binding.resolve())
         let bad = await db.bulkReplace(from: config, newAdapter: ("wrong", binding))
         XCTAssertFalse(bad)
         let rolledBack = await db.dumpProviderConfig()

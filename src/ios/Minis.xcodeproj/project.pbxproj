@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F1A0010000000000000002 /* MPProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0010000000000000001 /* MPProfile.swift */; };
+		F1A0020000000000000002 /* MPRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0020000000000000001 /* MPRun.swift */; };
+		F1A0030000000000000002 /* MPDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0030000000000000001 /* MPDirectory.swift */; };
+		F1A00000000000000000000A /* MinisProviders in Resources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000009 /* MinisProviders */; };
 		B10000000000000000000014 /* EmbeddedTheosExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000014 /* EmbeddedTheosExecutor.swift */; };
 		B10000000000000000000013 /* EmbeddedTheosCompilePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000013 /* EmbeddedTheosCompilePlan.swift */; };
 		B10000000000000000000012 /* EmbeddedToolchainDebPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000012 /* EmbeddedToolchainDebPackage.swift */; };
@@ -240,7 +244,6 @@
 		E5D00020 /* ProviderInstancesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00030 /* ProviderInstancesView.swift */; };
 		E5D00021 /* ProviderInstanceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00031 /* ProviderInstanceDetailView.swift */; };
 		E5D00022 /* AddProviderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00032 /* AddProviderView.swift */; };
-		A11700000000000000000003 /* ProviderAdapterEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B11700000000000000000003 /* ProviderAdapterEditor.swift */; };
 		E5D00023 /* ModelGroupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00033 /* ModelGroupsView.swift */; };
 		E5D00024 /* ModelGroupDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00034 /* ModelGroupDetailView.swift */; };
 		E5D00025 /* SessionModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D00035 /* SessionModelPicker.swift */; };
@@ -768,6 +771,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F1A0010000000000000001 /* MPProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/MPProfile.swift; sourceTree = SOURCE_ROOT; };
+		F1A0020000000000000001 /* MPRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/MPRun.swift; sourceTree = SOURCE_ROOT; };
+		F1A0030000000000000001 /* MPDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Providers/MPDirectory.swift; sourceTree = SOURCE_ROOT; };
+		F1A000000000000000000009 /* MinisProviders */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Providers/MinisProviders; sourceTree = SOURCE_ROOT; };
 		B20000000000000000000014 /* EmbeddedTheosExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedTheosExecutor.swift; sourceTree = "<group>"; };
 		B20000000000000000000013 /* EmbeddedTheosCompilePlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedTheosCompilePlan.swift; sourceTree = "<group>"; };
 		B20000000000000000000012 /* EmbeddedToolchainDebPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedToolchainDebPackage.swift; sourceTree = "<group>"; };
@@ -1058,7 +1065,6 @@
 		E5D00030 /* ProviderInstancesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInstancesView.swift; sourceTree = "<group>"; };
 		E5D00031 /* ProviderInstanceDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderInstanceDetailView.swift; sourceTree = "<group>"; };
 		E5D00032 /* AddProviderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddProviderView.swift; sourceTree = "<group>"; };
-		B11700000000000000000003 /* ProviderAdapterEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAdapterEditor.swift; sourceTree = "<group>"; };
 		E5D00033 /* ModelGroupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelGroupsView.swift; sourceTree = "<group>"; };
 		E5D00034 /* ModelGroupDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelGroupDetailView.swift; sourceTree = "<group>"; };
 		E5D00035 /* SessionModelPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionModelPicker.swift; sourceTree = "<group>"; };
@@ -2713,8 +2719,11 @@
 		F1V00012 /* Providers */ = {
 			isa = PBXGroup;
 			children = (
+				F1A0010000000000000001 /* MPProfile.swift */,
+				F1A0020000000000000001 /* MPRun.swift */,
+				F1A0030000000000000001 /* MPDirectory.swift */,
+				F1A000000000000000000009 /* MinisProviders */,
 				E5D00032 /* AddProviderView.swift */,
-				B11700000000000000000003 /* ProviderAdapterEditor.swift */,
 				E5KIMIUI2 /* KimiDeviceLoginSheet.swift */,
 				E5D00038 /* AgentLoopModelsView.swift */,
 				E5D00034 /* ModelGroupDetailView.swift */,
@@ -3128,6 +3137,7 @@
 				E5VC0000C /* zh_background_wordfreq.txt in Resources */,
 				E5JB00004 /* hmm_model.utf8 in Resources */,
 				D1C700000000000000000007 /* ThinkingOrbs-THIRD-PARTY-LICENSE.txt in Resources */,
+				F1A00000000000000000000A /* MinisProviders in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3652,7 +3662,6 @@
 				E5TRE001 /* ThinkingRuleEditorView.swift in Sources */,
 				E5SVP0021 /* ShadowVoiceProviderDetailView.swift in Sources */,
 				E5D00022 /* AddProviderView.swift in Sources */,
-				A11700000000000000000003 /* ProviderAdapterEditor.swift in Sources */,
 				E5KIMIUI1 /* KimiDeviceLoginSheet.swift in Sources */,
 				E5D00023 /* ModelGroupsView.swift in Sources */,
 				E5D000F1 /* SwipeEditDestination.swift in Sources */,
@@ -3829,6 +3838,9 @@
 				8B886DA8A270E8FB58A9A1FA /* SpeechPlayerControl.swift in Sources */,
 				7A49962E84F115865D41B933 /* AudioSessionCoordinator.swift in Sources */,
 				C0B1AF9A75C90C3C178A8804 /* VoiceTextSanitizer.swift in Sources */,
+				F1A0010000000000000002 /* MPProfile.swift in Sources */,
+				F1A0020000000000000002 /* MPRun.swift in Sources */,
+				F1A0030000000000000002 /* MPDirectory.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1221,10 +1221,14 @@ final class OpenAIProvider: LLMProvider {
     }
 
     /// Build and execute a streaming request, returning raw SSE lines for the agent provider to parse.
+    // Only set by the JS agent factory. Never retry via native HTTP.
+    var scriptedTransport: (([String: Any]) -> AsyncThrowingStream<String, Error>)?
+
     func streamRaw(
         body: [String: Any],
         isResponsesAPI: Bool
     ) async throws -> (AsyncThrowingStream<String, Error>, Int) {
+        if let scriptedTransport { return (scriptedTransport(body), 200) }
         let request = try await makeStreamRawRequest(body: body, isResponsesAPI: isResponsesAPI)
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the

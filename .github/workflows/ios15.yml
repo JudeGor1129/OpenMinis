@@ -58,8 +58,8 @@ concurrency:
 
 jobs:
   navigation-check:
-    # Avoid the hosted arm64 capacity failure confirmed in check-run annotations.
-    runs-on: macos-15-intel
+    # Use the hosted Apple Silicon pool for iOS 15 cross-compilation.
+    runs-on: macos-15
     # #454 passed WorkBuddy tests/typecheck, then hit 15m during later contracts.
     # Preserve every check; allow the complete unchanged suite to finish.
     timeout-minutes: 30
@@ -80,6 +80,7 @@ jobs:
           python3 scripts/ios15/check-workbuddy-checkin-ui.py 2>&1 | tee ci-logs/workbuddy-checkin-ui.txt
           python3 scripts/ios15/check-markdown-tables.py --require-swift 2>&1 | tee ci-logs/markdown-tables.txt
           python3 scripts/ios15/check-network-ui-compat.py --require-swift 2>&1 | tee ci-logs/network-ui-compat.txt
+          python3 scripts/ios15/test-minisproviders.py
           python3 scripts/ios15/check-provider-adapter.py --require-swift 2>&1 | tee ci-logs/provider-adapter-fixtures.txt
           python3 scripts/ios15/check-provider-inbound-retry.py 2>&1 | tee ci-logs/provider-inbound-retry.txt
           python3 scripts/ios15/test-provider-adapter-storage-sql.py 2>&1 | tee ci-logs/provider-storage-sql.txt
@@ -149,8 +150,8 @@ jobs:
         github.ref == 'refs/heads/twork-parity-lld-20261111' ||
         github.ref == 'refs/heads/perf-preserve-20261113') &&
        contains(github.event.head_commit.message, '[ios15-full-build]'))
-    # Cross-compiles the same arm64 iOS App; avoid the hosted arm64 queue outage.
-    runs-on: macos-15-intel
+    # Use the hosted Apple Silicon pool for iOS 15 cross-compilation.
+    runs-on: macos-15
     # #438 reached app link/post-processing but hit the 120-minute job cap.
     # Allow the unchanged checks, dependency build and packaging to finish.
     timeout-minutes: 180

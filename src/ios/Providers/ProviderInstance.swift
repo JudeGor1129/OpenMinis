@@ -307,7 +307,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
     /// tests / diagnostics can force a fresh read.
     func computeHasAnyCredential() -> Bool {
         if providerType == .customAdapter {
-            return credentialType == .apiKey && ProviderKeychainHelper.adapterKey(instanceId: id)?.isEmpty == false
+            return credentialType == .apiKey && ProviderKeychainHelper.definitionKey(instanceId: id)?.isEmpty == false
         }
         if providerType == .workBuddyGlobal {
             return credentialType == .oauth && effectiveCustomBaseURL == nil

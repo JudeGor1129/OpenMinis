@@ -251,9 +251,9 @@ struct ProviderInstanceDetailView: View {
             if instance.providerType == .customAdapter {
                 Section {
                     NavigationLink {
-                        ProviderAdapterEditor(instance: instance)
+                        MPDetail(id: instance.id)
                     } label: {
-                        Label(AppLocalized("Adapter settings and key"), systemImage: "slider.horizontal.3")
+                        Label("MinisProviders", systemImage: "slider.horizontal.3")
                     }
                 } footer: {
                     Text(AppLocalized("The profile and key are local to this device. Other devices need their own settings."))

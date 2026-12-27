@@ -680,6 +680,11 @@ extension AIChatViewModel {
     }
 
     func stopCurrentCommand() {
+        if let sessionId, let remote = MPComputers.shared.running[sessionId] {
+            commandCancelledByUser = true
+            remote.stop()
+            return
+        }
         // A tool can be in several cancellable states:
         //   - one or more live iSH processes (runningCommandPids non-empty),
         //   - a pre-execution delay countdown (toolDelayWaitActive),

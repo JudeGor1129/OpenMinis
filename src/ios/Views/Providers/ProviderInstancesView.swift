@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ProviderInstancesView: View {
     @ObservedObject private var store = ProviderConfigStore.shared
     @State private var showAddProvider = false
+    @State private var showMinisProviders = false
     @State private var showImportFile = false
     @State private var importMessage: String?
     @State private var showImportResult = false
@@ -130,6 +131,11 @@ struct ProviderInstancesView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
+                        showMinisProviders = true
+                    } label: {
+                        Label("MinisProviders", systemImage: "puzzlepiece.extension")
+                    }
+                    Button {
                         showAddProvider = true
                     } label: {
                         Label(AppLocalized("Add Provider"), systemImage: "plus")
@@ -157,6 +163,10 @@ struct ProviderInstancesView: View {
             MinisNavigationContainer {
                 AddProviderView()
             }
+        }
+        .sheet(isPresented: $showMinisProviders) {
+            NavigationView { MPDirectory() }
+                .navigationViewStyle(.stack)
         }
         .fileImporter(isPresented: $showImportFile, allowedContentTypes: [.json]) { result in
             switch result {

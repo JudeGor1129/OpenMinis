@@ -895,32 +895,26 @@ final class ProviderConfigStore: ObservableObject {
 
     /// Do not publish the new UUID or fetch a catalog until its profile is durable.
     /// Keychain is outside SQLite. Compensate a failed commit for this fresh UUID only.
-    func addAdapter(label: String, binding: ProviderAdapterBinding, apiKey: String) async throws {
-        guard loadDegradation == .none, db != nil, pendingAdapter == nil else {
-            throw ProviderAdapterRuntimeError.invalidConfiguration
-        }
-        _ = try ProviderAdapterRuntime(compiled: binding.resolve())
-        try ProviderAdapterRuntime.validateCredential(apiKey)
-        let instance = ProviderInstance(label: label, providerType: .customAdapter, credentialType: .apiKey,
-                                        appendV1Suffix: false)
-        guard ProviderKeychainHelper.storeNewAdapterKey(apiKey, instanceId: instance.id) else {
-            throw ProviderAdapterRuntimeError.credentialSaveFailed
+    func addDefinition(label: String, profile: MPProfile) async throws {
+        guard let m = profile.manifest, !m.computer, loadDegradation == .none,
+              let database = db, pendingAdapter == nil else { throw MPFailure.invalidConfiguration }
+        try profile.validate()
+        let instance = ProviderInstance(label: label, providerType: .customAdapter, credentialType: .apiKey, appendV1Suffix: false)
+        let binding = try ProviderAdapterBinding(preserving: MPReceipt(profile).rawJSON)
+        guard ProviderKeychainHelper.storeNewDefinitionKey(try profile.encoded, instanceId: instance.id) else {
+            throw MPFailure("无法保存本机定义。")
         }
         var staged = config
         staged.instances.append(instance)
         pendingAdapter = instance
         let saved: Bool = await withCheckedContinuation { continuation in
             enqueuePersistence(snapshot: staged, emitsDirty: true, newAdapter: (instance.id, binding)) { succeeded in
-                if !succeeded { ProviderKeychainHelper.deleteAdapterKey(instanceId: instance.id) }
+                if !succeeded { ProviderKeychainHelper.deleteDefinitionKey(instanceId: instance.id) }
                 continuation.resume(returning: succeeded)
             }
         }
-        guard saved else { throw ProviderAdapterRuntimeError.invalidConfiguration }
-    }
-
-    func adapterSettingsChanged() {
-        configRevision &+= 1
-        objectWillChange.send()
+        guard saved, db === database, self.instance(for: instance.id) == instance else { throw MPFailure.invalidConfiguration }
+        await refreshModels(for: instance)
     }
 
     func addInstance(_ instance: ProviderInstance) {
@@ -1126,7 +1120,7 @@ final class ProviderConfigStore: ObservableObject {
 
     func removeInstance(_ instanceId: String) {
         if instance(for: instanceId)?.providerType == .customAdapter {
-            ProviderKeychainHelper.deleteAdapterKey(instanceId: instanceId)
+            ProviderKeychainHelper.deleteDefinitionKey(instanceId: instanceId)
         }
         if let type = instance(for: instanceId)?.providerType,
            type == .workBuddy || type == .workBuddyGlobal {
@@ -3101,12 +3095,10 @@ final class ProviderConfigStore: ObservableObject {
             let token = try await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
             return try await CopilotModelsAPI.fetchModels(sessionToken: token)
         case (.customAdapter, _):
-            let runtime = try await LLMProviderFactory.adapterRuntime(for: instance)
-            guard runtime.compiled.modelsURL != nil else { throw ProviderAdapterRuntimeError.modelsEndpointNotConfigured }
-            guard let key = ProviderKeychainHelper.adapterKey(instanceId: instance.id) else { throw ProviderAdapterRuntimeError.missingCredential }
-            let models = try await OpenAIModelsAPI.fetchAdapterModels(runtime: runtime, credential: key)
-            let current = try await LLMProviderFactory.adapterRuntime(for: instance)
-            guard current.compiled == runtime.compiled else { throw ProviderAdapterRuntimeError.invalidConfiguration }
+            let profile = try await LLMProviderFactory.definition(for: instance)
+            let models = try await MPRun.models(profile, id: instance.id)
+            let current = try await LLMProviderFactory.definition(for: instance)
+            guard current.digest == profile.digest else { throw ProviderAdapterRuntimeError.invalidConfiguration }
             return models
         case (.unsupported, _):
             // Synced from a newer build — can't fetch; keep whatever's stored.
@@ -3437,17 +3429,17 @@ enum ProviderKeychainHelper {
         UserDefaults.standard.set(date, forKey: apiKeySavedAtUDKey(instanceId: instanceId))
     }
 
-    // Local adapters use a separate device-only slot. Generic export, backup,
+    // Script definitions use a separate device-only slot. Generic export, backup,
     // and credential sync only know the normal api-key account.
-    private static func adapterQuery(_ id: String) -> [String: Any] {
+    private static func definitionQuery(_ id: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "com.openminis.app.provider.\(id)",
-         kSecAttrAccount as String: "local-adapter-v1",
+         kSecAttrAccount as String: "local-js-provider-v1",
          kSecAttrSynchronizable as String: false]
     }
 
-    static func storeNewAdapterKey(_ key: String, instanceId: String, replace: Bool = false) -> Bool {
-        let query = adapterQuery(instanceId)
+    static func storeNewDefinitionKey(_ key: String, instanceId: String, replace: Bool = false) -> Bool {
+        let query = definitionQuery(instanceId)
         let value = [kSecValueData as String: Data(key.utf8)]
         var status = replace ? SecItemUpdate(query as CFDictionary, value as CFDictionary) : errSecItemNotFound
         if status == errSecItemNotFound {
@@ -3461,8 +3453,8 @@ enum ProviderKeychainHelper {
         return true
     }
 
-    static func adapterKey(instanceId: String) -> String? {
-        var query = adapterQuery(instanceId)
+    static func definitionKey(instanceId: String) -> String? {
+        var query = definitionQuery(instanceId)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: AnyObject?
@@ -3471,8 +3463,11 @@ enum ProviderKeychainHelper {
         return String(data: data, encoding: .utf8)
     }
 
-    static func deleteAdapterKey(instanceId: String) {
-        SecItemDelete(adapterQuery(instanceId) as CFDictionary)
+    static func deleteDefinitionKey(instanceId: String) {
+        if let p = try? MPProfile.load(instanceId) {
+            SecItemDelete(definitionQuery("mp-store-" + instanceId + p.digest) as CFDictionary)
+        }
+        SecItemDelete(definitionQuery(instanceId) as CFDictionary)
         notifyAuthChanged(instanceId: instanceId)
     }
 

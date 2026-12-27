@@ -86,6 +86,11 @@ struct SessionMCPsView: View {
 
         MinisNavigationContainer {
             List {
+                MPChooser(session: resolvedSessionId, ensure: {
+                    let sid = await ensureSessionId?() ?? ""
+                    if !sid.isEmpty { resolvedSessionId = sid }
+                    return sid
+                })
                 if store.servers.isEmpty {
                     Section {
                         Text("No MCP servers configured. Add servers in Settings → MCP Integrations.")

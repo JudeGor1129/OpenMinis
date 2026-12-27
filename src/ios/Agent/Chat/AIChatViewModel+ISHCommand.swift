@@ -42,6 +42,21 @@ extension AIChatViewModel {
         // charged against `effectiveTimeout` (it has its own budget inside
         // OnDemandBash). Only the shell_execute path reaches here; the
         // interactive terminal uses a different path and is untouched.
+        // Same preflight and permission checks as a local command. Never retry locally.
+        if let session = sessionId, let id = MPComputers.shared.selections[session] {
+            var result = ""
+            var clipped = false
+            let status = try await MPComputers.shared.execute(id: id, session: session, command: command, timeout: effectiveTimeout) { chunk in
+                let room = max(0, 128000 - result.utf8.count)
+                if chunk.utf8.count > room { clipped = true }
+                if room > 0 {
+                    let part = String(decoding: chunk.utf8.prefix(room), as: UTF8.self)
+                    result.append(part)
+                    lineCallback(part)
+                }
+            }
+            return CommandResult(output: result, exitCode: status, captureTruncated: clipped)
+        }
         let bashism = BashismDetector.detect(command)
         var bashReminder: String? = nil
         if bashism.needsBash {

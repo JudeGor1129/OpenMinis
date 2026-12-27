@@ -141,7 +141,6 @@ struct AddProviderView: View {
     @State private var selectedType: ProviderType?
     @State private var selectedCredential: ProviderCredential?
     @State private var apiKeyInput = ""
-    @State private var adapterDraft = ProviderAdapterDraft()
     @State private var showApiKeyPlaintext = false
     @State private var labelInput = ""
     /// True once the user has manually edited the label. We use this to
@@ -227,7 +226,6 @@ struct AddProviderView: View {
     // and appendV1Suffix / Responses-API toggles alone carry no secret.
     private var hasUnsavedInput: Bool {
         if pendingOAuthDone { return true }
-        if selectedType == .customAdapter && adapterDraft != ProviderAdapterDraft() { return true }
         if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         if !manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         if labelEdited && !labelInput.trimmingCharacters(in: .whitespaces).isEmpty { return true }
@@ -488,7 +486,7 @@ struct AddProviderView: View {
             // your own risk", and `CopilotDeviceLoginSheet`'s consent page is
             // the gate that actually matters, since it stands between the user
             // and the first network call.
-            return $0 != .openAIResponses && $0 != .antigravity
+            return $0 != .customAdapter && $0 != .openAIResponses && $0 != .antigravity
                 && !$0.isUnsupported
         }
     }
@@ -822,16 +820,9 @@ struct AddProviderView: View {
                 } header: {
                     Text("API Key")
                 } footer: {
-                    if selectedType == .customAdapter {
-                        Text(AppLocalized("The key stays in this device’s Keychain and is sent only to the configured server."))
-                    } else {
-                        Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
-                    }
                 }
 
-            if selectedType == .customAdapter {
-                ProviderAdapterFields(draft: $adapterDraft)
-            } else if selectedType != .antigravity {
+            if selectedType != .antigravity {
                 customBaseURLSection
             }
 
@@ -1051,24 +1042,6 @@ struct AddProviderView: View {
         // [T-empty-key-compat-endpoints] Empty key is allowed for third-party
         // compatible endpoints (see emptyKeyAllowedForCurrentInput).
         guard !trimmedKey.isEmpty || emptyKeyAllowedForCurrentInput else { return }
-
-        if type == .customAdapter {
-            do {
-                let binding = try adapterDraft.makeBinding()
-                let label = trimmedLabel.isEmpty ? defaultLabel(for: type) : trimmedLabel
-                isSaving = true
-                errorMessage = nil
-                Task { @MainActor in
-                    defer { isSaving = false }
-                    do {
-                        try await store.addAdapter(label: label, binding: binding, apiKey: trimmedKey)
-                        apiKeyInput = ""
-                        dismiss()
-                    } catch { errorMessage = ProviderAdapterDraft.message(error) }
-                }
-            } catch { errorMessage = ProviderAdapterDraft.message(error) }
-            return
-        }
 
         // Map OpenAI + Responses API format to .openAIResponses provider type
         let effectiveType: ProviderType = (type == .openAI && useResponsesAPI) ? .openAIResponses : type

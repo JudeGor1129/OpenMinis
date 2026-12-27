@@ -30,7 +30,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
     /// WorkBuddy AI global account sign-in, routed and stored independently.
     case workBuddyGlobal
     /// Local profile required. Older clients preserve this raw type as unsupported.
-    case customAdapter
+    case customAdapter = "jsDefinitionV1"
     /// Sentinel for a provider type this app build doesn't recognize — e.g. a
     /// NEWER build synced an instance whose `provider_type` string isn't a known
     /// case here. We DECODE to this instead of throwing/dropping, so the instance
@@ -58,7 +58,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         case .githubCopilot: return "GitHub Copilot"
         case .workBuddy: return "WorkBuddy"
         case .workBuddyGlobal: return "WorkBuddy AI"
-        case .customAdapter: return AppLocalized("Custom Adapter")
+        case .customAdapter: return AppLocalized("MinisProviders")
         case .unsupported: return "Unsupported"
         }
     }
@@ -144,7 +144,7 @@ enum ProviderType: String, Codable, CaseIterable, Hashable, Sendable {
         case .workBuddyGlobal: return AppLocalized("Sign in with WorkBuddy AI — unofficial integration")
         case .antigravity:
             return AppLocalized("\(builtInModels.count) built-in models")
-        case .customAdapter: return AppLocalized("Chat Completions or Responses with custom paths and request defaults")
+        case .customAdapter: return AppLocalized("JavaScript model provider definition")
         case .unsupported:
             return AppLocalized("\(builtInModels.count) built-in models")
         }
