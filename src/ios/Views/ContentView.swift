@@ -1280,6 +1280,143 @@ private func probeRowHeight(_ h: CGFloat, _ tag: String) {
 }
 #endif
 
+struct IncomingShareSessionPicker: View {
+    let onSelectSession: (String) -> Void
+    let onStartNewSession: () -> Void
+    let onCancel: () -> Void
+
+    @State private var sessions: [ChatSession] = []
+    @State private var folders: [ChatFolder] = []
+    @State private var expandedFolderIDs: Set<String> = []
+    @State private var isLoading = true
+    @ObservedObject private var locks = SessionLockStore.shared
+
+    private var selectableSessions: [ChatSession] {
+        sessions.filter { !$0.isChild && !$0.isRemote && !locks.isLocked($0.id) }
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    Button(action: onStartNewSession) {
+                        Label(AppLocalized("New conversation"), systemImage: "plus.bubble")
+                    }
+                    .accessibilityIdentifier("share.new-session")
+                }
+
+                ForEach(folders) { folder in
+                    let members = selectableSessions.filter { $0.folderId == folder.id }
+                    if !members.isEmpty {
+                        Section {
+                            if expandedFolderIDs.contains(folder.id) {
+                                ForEach(members) { session in
+                                    sessionRow(session)
+                                }
+                            }
+                        } header: {
+                            Button {
+                                withAnimation(MinisMotion.transition) {
+                                    if expandedFolderIDs.contains(folder.id) {
+                                        expandedFolderIDs.remove(folder.id)
+                                    } else {
+                                        expandedFolderIDs.insert(folder.id)
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    Image(systemName: expandedFolderIDs.contains(folder.id) ? "chevron.down" : "chevron.right")
+                                        .font(.caption2)
+                                    Label(folder.name, systemImage: "folder.fill")
+                                    Spacer()
+                                    Text("\(members.count)")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .accessibilityIdentifier("share.folder.\(folder.id)")
+                        }
+                    }
+                }
+
+                let ungrouped = selectableSessions.filter { session in
+                    guard let folderID = session.folderId else { return true }
+                    return !folders.contains(where: { $0.id == folderID })
+                }
+                if !ungrouped.isEmpty {
+                    Section(header: Text(AppLocalized("Ungrouped"))) {
+                        ForEach(ungrouped) { session in
+                            sessionRow(session)
+                        }
+                    }
+                }
+
+                if isLoading {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if selectableSessions.isEmpty {
+                    Text("还没有可选择的会话")
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
+            .listStyle(InsetGroupedListStyle())
+            .navigationTitle("选择会话")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+            }
+            .task { await loadSessionsAndFolders() }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    private func sessionRow(_ session: ChatSession) -> some View {
+        Button { onSelectSession(session.id) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.title?.isEmpty == false ? session.title! : AppLocalized("New Conversation"))
+                    .lineLimit(1)
+                    .foregroundColor(.primary)
+                if let preview = session.lastMessage, !preview.isEmpty {
+                    Text(preview)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .accessibilityIdentifier("share.session.\(session.id)")
+    }
+
+    @MainActor
+    private func loadSessionsAndFolders() async {
+        let loadedSessions = await ChatStore.shared.listSessions()
+        let loadedFolders = await ChatStore.shared.listFolders()
+        guard !Task.isCancelled else { return }
+        sessions = loadedSessions
+        folders = loadedFolders
+        expandedFolderIDs = Set(loadedFolders.map(\.id))
+        isLoading = false
+    }
+}
+
+private enum IncomingShareSelectionDestination {
+    case session(String)
+    case newSession(String)
+
+    var sessionID: String {
+        switch self {
+        case .session(let id), .newSession(let id): return id
+        }
+    }
+}
+
 /// Sheets triggered from the toolbar menu, consolidated into a single `.sheet(item:)`.
 enum ToolSheet: String, Identifiable {
     case settings
@@ -1521,6 +1658,9 @@ struct ModernContentView: View {
     @State private var hasAlarms = false
     @State private var scheduleTarget: MinisScheduleTarget?
     @State private var activeToolSheet: ToolSheet?
+    @State private var pendingIncomingShare: PendingShare?
+    @State private var pendingIncomingShareDestination: IncomingShareSelectionDestination?
+    @State private var showingIncomingShareSessionPicker = false
     #if DEBUG
     // [debug] Keep the screen awake (disable the idle/auto-lock timer) while the
     // app is in the foreground. Memory-only on purpose — NOT persisted, so it
@@ -2003,6 +2143,15 @@ struct ModernContentView: View {
                 }
             }
         }
+        .sheet(isPresented: $showingIncomingShareSessionPicker, onDismiss: {
+            finishIncomingShareSessionSelection()
+        }) {
+            IncomingShareSessionPicker(
+                onSelectSession: selectIncomingShareSession,
+                onStartNewSession: startNewSessionForIncomingShare,
+                onCancel: cancelIncomingShareSessionSelection
+            )
+        }
         // Something else is taking over the screen (an incoming share, a
         // WebApp deep link, a `.minisbak` opened from Files). iOS will not
         // present a second sheet from the same root while one is up, so a tool
@@ -2190,6 +2339,7 @@ struct ModernContentView: View {
             // the exact symptom reported from the Mac build).
             folders = await ChatStore.shared.listFolders()
             let shareAlreadyHandled = shareCoordinator.bufferVersion > 0
+                || pendingIncomingShare != nil || showingIncomingShareSessionPicker
             // A Home Screen Quick Action that fired during launch will
             // open the right session itself via `quickActionRouter.newChatTrigger`.
             // Skip the Launch Session logic so we don't open a second,
@@ -2234,25 +2384,10 @@ struct ModernContentView: View {
                 // screen logic so we don't clobber it with a different session.
                 shareLog.info("[Share] .task: share already handled by onChange — skipping launchScreen logic")
             } else if shareCoordinator.hasPendingShare {
-                // onChange hasn't fired yet (e.g. onOpenURL arrived during await).
-                // Process share here and open a new session for it.
-                shareLog.info("[Share] .task: processing pending share")
-                processPendingShare()
-                shareLog.info("[Share] .task: buffer stored, bufferVersion=\(shareCoordinator.bufferVersion) buffer=\(shareCoordinator.pendingShareBuffer != nil)")
-                // [T-share-routes-to-background-session] Cold launch: nothing is
-                // on screen yet (this branch runs before any launch-screen
-                // navigation), so the "foreground session" the warm path looks
-                // for does not exist and a new session IS the right
-                // destination. It is still stamped onto the buffer, which is
-                // what stops a session restored moments later — e.g. the
-                // Launch-Session default, or a chat resuming an agent loop —
-                // from mounting first and swallowing the share.
-                let target = Self.makeNewSessionId()
-                shareCoordinator.setBufferTarget(target)
-                shareLog.info("[Share] .task: cold launch — opening new session \(target.prefix(16)) for share")
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) { openSession(target) }
+                // Cold-start share: show the same explicit destination chooser
+                // as a warm share. Do not let launchScreen open a default chat.
+                shareLog.info("[Share] .task: presenting destination picker for cold-start share")
+                presentIncomingShareSessionPicker()
             } else if CrashReporter.shared.shouldBypassSessionRestore {
                 // [T-ios-session-crash-loop] The last two launches both died in
                 // the foreground within a minute of each other — the signature
@@ -2491,48 +2626,7 @@ struct ModernContentView: View {
             fetchAlarmsIfNeeded()
         }
         .onChange(of: shareCoordinator.hasPendingShare) { hasPending in
-            if hasPending {
-                let hadRecord = SharedContainerStore.loadPendingShare() != nil
-                processPendingShare()
-                // [T-share-double-raise] Only navigate when this raise actually
-                // carried content. A duplicate raise finds the record already
-                // consumed; opening a second blank session for it would replace
-                // the one the first pass just populated.
-                //
-                // [T-share-routes-to-background-session] Route to the chat the
-                // user is LOOKING AT, and only open a new session when there
-                // isn't one.
-                //
-                // The bug this fixes was never "a share reached an open chat" —
-                // it was a share reaching a chat the user was NOT looking at.
-                // Device log 2026-08-18 23:55:42: the file landed in session
-                // 87B79110, mid-agent-run in the BACKGROUND, purely because
-                // that view happened to be mounted; nothing checked whether the
-                // share was meant for it.
-                //
-                // So the destination is decided here, explicitly, and stamped
-                // onto the buffer — a foreground chat when there is one, a
-                // fresh session otherwise — and only that destination's view is
-                // allowed to consume it (see injectPendingShareIfNeeded).
-                // `navigationPath.isEmpty ? nil : currentStackSessionId` is the
-                // same "what is actually on screen" test the outgoing-session
-                // tracker at line ~1879 uses.
-                if hadRecord {
-                    let foreground: String? = navigationPath.isEmpty ? nil : currentStackSessionId
-                    if let foreground {
-                        // Already on screen — stamp it and navigate nowhere.
-                        shareCoordinator.setBufferTarget(foreground)
-                        shareLog.info("[Share] onChange: routing share into the foreground session \(foreground.prefix(16)) (no navigation needed)")
-                    } else {
-                        let target = Self.makeNewSessionId()
-                        shareCoordinator.setBufferTarget(target)
-                        shareLog.info("[Share] onChange: no session on screen — opening new session \(target.prefix(16)) for share")
-                        var tx = Transaction()
-                        tx.disablesAnimations = true
-                        withTransaction(tx) { openSession(target) }
-                    }
-                }
-            }
+            if hasPending { presentIncomingShareSessionPicker() }
         }
         .onChange(of: deepLink.showEnvironmentVariables) { show in
             if show {
@@ -2603,6 +2697,11 @@ struct ModernContentView: View {
                     // foreground-transition tick.
                     flushPendingBackgroundNavigation()
                     routePendingPetChat()
+                    if pendingIncomingShare != nil {
+                        showingIncomingShareSessionPicker = true
+                    } else {
+                        presentIncomingShareSessionPicker()
+                    }
                     fetchAlarmsIfNeeded()
                     if #available(iOS 17.0, *) {
                         SyncCore.shared.isAppInBackground = false
@@ -4664,49 +4763,82 @@ struct ModernContentView: View {
 
     // MARK: - Share Extension Handling
 
-    private func processPendingShare() {
-        shareLog.info("[Share] processPendingShare called")
-
-        // [T-share-vs-shortcut-state] An incoming share is the user's newest
-        // explicit intent. If a Shortcuts / Home-Screen quick-action workflow
-        // is still sitting in a non-idle state from an EARLIER launch (e.g.
-        // `waitingForChatMount` stranded because the app was backgrounded
-        // before the draft view mounted — that state has no timeout of its
-        // own), it keeps steering navigation: its `ensuringHome` timeout or
-        // `pendingDispatch` observer can fire `openSessionForPendingQuickAction`
-        // and REPLACE the share's freshly opened session (and arm a stale
-        // camera/voice cover on it) while the user is already typing. Clear
-        // stale residue before the share takes over navigation. The 10s bar
-        // leaves a genuinely in-flight workflow (cold quick-action launch
-        // racing a persisted share record) untouched — that one still owns
-        // its own checkpoints.
-        QuickActionWorkflow.shared.resetIfStale(olderThan: 10, reason: "incoming share takeover")
-
+    @MainActor
+    private func presentIncomingShareSessionPicker() {
+        guard shareCoordinator.hasPendingShare else { return }
+        if pendingIncomingShare != nil {
+            // A later share may have merged into the App Group manifest. Keep
+            // it there until the current choice consumes or cancels the batch.
+            return
+        }
         guard let pending = SharedContainerStore.loadPendingShare() else {
-            // [T-share-double-raise] Reaching here with a buffer already staged
-            // is the DUPLICATE pass, not a failure: the record was consumed and
-            // cleared microseconds ago by the first pass. Say so explicitly —
-            // the old "no data from extension" wording made a benign duplicate
-            // look like the extension had written nothing.
-            if shareCoordinator.pendingShareBuffer != nil {
-                shareLog.info("[Share] processPendingShare: record already consumed, buffer staged (duplicate raise) — no-op")
-            } else {
-                shareLog.warning("[Share] loadPendingShare returned nil — no data from extension")
-            }
             shareCoordinator.hasPendingShare = false
             return
         }
 
-        shareLog.info("[Share] Loaded \(pending.items.count) items into buffer — launch flow unchanged")
-        for (i, item) in pending.items.enumerated() {
-            shareLog.info("[Share]   item[\(i)] kind=\(item.kind.rawValue) value=\(String(item.value.prefix(100)))")
-        }
-
-        SharedContainerStore.clearPendingShare()
+        QuickActionWorkflow.shared.resetIfStale(olderThan: 10, reason: "incoming share takeover")
+        pendingIncomingShare = pending
         shareCoordinator.hasPendingShare = false
-        shareCoordinator.storeBuffer(pending)
-        // Navigation is NOT touched here. The normal launch screen logic runs independently.
-        // AIChatView will consume the buffer when a new chat session is created (cached.isNew=true).
+        activeToolSheet = nil
+
+        Task { @MainActor in
+            await Task.yield()
+            guard pendingIncomingShare != nil else { return }
+            if scenePhase == .active {
+                showingIncomingShareSessionPicker = true
+            }
+        }
+    }
+
+    private func selectIncomingShareSession(_ sessionID: String) {
+        stageIncomingShareSelection(.session(sessionID))
+    }
+
+    private func startNewSessionForIncomingShare() {
+        stageIncomingShareSelection(.newSession(Self.makeNewSessionId()))
+    }
+
+    private func stageIncomingShareSelection(_ destination: IncomingShareSelectionDestination) {
+        guard let first = pendingIncomingShare else { return }
+        // The share extension may append another item while the picker is open.
+        let pending = SharedContainerStore.loadPendingShare() ?? first
+        SharedContainerStore.clearPendingShare()
+        shareCoordinator.storeBuffer(pending, targetSessionId: destination.sessionID)
+        pendingIncomingShare = nil
+        pendingIncomingShareDestination = destination
+        shareCoordinator.hasPendingShare = false
+        showingIncomingShareSessionPicker = false
+    }
+
+    private func cancelIncomingShareSessionSelection() {
+        guard let first = pendingIncomingShare else {
+            showingIncomingShareSessionPicker = false
+            return
+        }
+        let pending = SharedContainerStore.loadPendingShare() ?? first
+        SharedContainerStore.clearPendingShare()
+        SharedContainerStore.cleanSharedFiles(for: pending)
+        pendingIncomingShare = nil
+        pendingIncomingShareDestination = nil
+        shareCoordinator.hasPendingShare = false
+        showingIncomingShareSessionPicker = false
+    }
+
+    private func finishIncomingShareSessionSelection() {
+        guard let destination = pendingIncomingShareDestination else {
+            cancelIncomingShareSessionSelection()
+            return
+        }
+        pendingIncomingShareDestination = nil
+        let id = destination.sessionID
+        // The picker destination is authoritative; do not consult a stale global active-session pointer.
+        if isWideLayout {
+            if selectedSessionId == id || newSessionRealId == id { return }
+            openSession(id)
+        } else {
+            if currentStackSessionId == id { return }
+            switchToSession(id)
+        }
     }
 
     // MARK: - Empty State

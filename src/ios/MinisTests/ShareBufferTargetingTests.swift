@@ -24,7 +24,7 @@ final class ShareBufferTargetingTests: XCTestCase {
         // ShareCoordinator.shared is a singleton; drain any buffer a previous
         // test (or the app itself) left so each case starts clean.
         let c = ShareCoordinator.shared
-        _ = c.consumeBuffer()
+        while c.consumeBuffer() != nil {}
         return c
     }
 
@@ -73,23 +73,25 @@ final class ShareBufferTargetingTests: XCTestCase {
         _ = c.consumeBuffer()
     }
 
-    /// [T-share-buffer-merge] A second share arriving before the first is
-    /// consumed still merges, and the merge must KEEP the destination already
-    /// decided for the first — otherwise the merged payload would become
-    /// unaddressed and any mounted chat could take it again.
-    func testMergePreservesTheExistingTarget() {
+    /// Shares selected to the same destination merge; different targets stay isolated.
+    func testSameDestinationSharesMergeAndWrongSessionCannotConsume() {
         let c = freshCoordinator()
-        c.storeBuffer(makeShare("a.zip"))
-        c.setBufferTarget("session-A")
-        c.storeBuffer(makeShare("b.zip"))
+        c.storeBuffer(makeShare("a.zip"), targetSessionId: "session-A")
+        c.storeBuffer(makeShare("b.zip"), targetSessionId: "session-A")
 
-        XCTAssertTrue(c.bufferTargets("session-A", draftId: nil),
-                      "merged buffer keeps the first share's destination")
-        XCTAssertFalse(c.bufferTargets("session-B", draftId: nil))
-
-        let consumed = c.consumeBuffer()
-        XCTAssertEqual(consumed?.items.count, 2, "both shares survive the merge")
+        XCTAssertNil(c.consumeBuffer(forSessionId: "session-B", draftId: nil))
+        let consumed = c.consumeBuffer(forSessionId: "session-A", draftId: nil)
+        XCTAssertEqual(consumed?.items.count, 2)
         XCTAssertEqual(Set((consumed?.items ?? []).map(\.value)), ["a.zip", "b.zip"])
+    }
+
+    func testDifferentDestinationsRemainQueuedSeparately() {
+        let c = freshCoordinator()
+        c.storeBuffer(makeShare("a.zip"), targetSessionId: "session-A")
+        c.storeBuffer(makeShare("b.zip"), targetSessionId: "session-B")
+        XCTAssertEqual(c.consumeBuffer(forSessionId: "session-A", draftId: nil)?.items.map(\.value), ["a.zip"])
+        XCTAssertTrue(c.bufferTargets("session-B", draftId: nil))
+        XCTAssertEqual(c.consumeBuffer(forSessionId: "session-B", draftId: nil)?.items.map(\.value), ["b.zip"])
     }
 
     /// De-duplication inside the merge is unchanged: a doubled delivery of the

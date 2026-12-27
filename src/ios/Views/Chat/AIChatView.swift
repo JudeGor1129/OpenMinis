@@ -498,8 +498,8 @@ private struct ChatURLSignals: ViewModifier {
     @Binding var previewTextFile: URL?
     @Binding var previewHTMLFile: URL?
     @Binding var previewDocumentFile: URL?
-    @Binding var shareFile: URL?
-    @Binding var missingMinisFileName: String?
+    let shareFile: Binding<URL?>
+    let onMissingFile: (String) -> Void
 
     func body(content: Content) -> some View {
         // Auto-present the in-app preview when a shell tool's stdout emits
@@ -586,14 +586,14 @@ private struct ChatURLSignals: ViewModifier {
             } else if minisDocumentExtensions.contains(ext) {
                 previewDocumentFile = fileURL
             } else {
-                shareFile = fileURL
+                shareFile.wrappedValue = fileURL
             }
         } else {
             // File doesn't exist on disk — likely deleted, from a pruned
             // session, or iCloud sync hasn't brought it down yet. Surface
             // a dismissable alert so the tap isn't silently ignored.
             let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            missingMinisFileName = name.isEmpty ? url.absoluteString : name
+            onMissingFile(name.isEmpty ? url.absoluteString : name)
         }
         return .handled
     }
@@ -619,6 +619,22 @@ private struct ChatVoiceIntentSignals: ViewModifier {
                 VoiceModePreference.shared.enteredFromText = true
                 VoiceModePreference.shared.isVoiceActive = true
             }
+        }
+    }
+}
+
+private enum ChatRootAlert: Identifiable {
+    case forcePull, enhancedCache, taskRunning, clearChat
+    case compactAbove(UUID), missingFile(String)
+
+    var id: String {
+        switch self {
+        case .forcePull: return "force-pull"
+        case .enhancedCache: return "enhanced-cache"
+        case .taskRunning: return "task-running"
+        case .clearChat: return "clear-chat"
+        case .compactAbove(let id): return "compact-\(id.uuidString)"
+        case .missingFile(let name): return "missing-file-\(name)"
         }
     }
 }
@@ -811,12 +827,9 @@ struct AIChatView: View {
     }
     @State private var draftUndo: DraftUndo?
     @State private var showMoveToSheet = false
-    @State private var showClearChatConfirm = false
-    /// [T-new-chat-menu-entry] Confirmation gate for "New Chat" from the "…"
-    /// menu while the current session is still streaming: stopping the task is
-    /// destructive enough to warrant an explicit confirm.
-    @State private var showNewChatStopConfirm = false
-    @State private var showForcePullConfirm = false
+    /// One stable root alert item avoids stacking several independent SwiftUI
+    /// AlertStorage trees on this frequently-updated chat view.
+    @State private var activeRootAlert: ChatRootAlert?
     // [inline-voice] Inline voice input mode: the composer's text area becomes a
     // VAD waveform + live transcript when active. Backed by a shared in-memory
     // preference so the voice/text choice carries across sessions (reset on cold
@@ -845,7 +858,6 @@ struct AIChatView: View {
     @AppStorage("appLanguage") private var observedAppLanguage: String = ""
     @State private var isForcePulling = false
     @State private var forcePullToast: String?
-    @State private var compactConfirmMessageId: UUID?
     /// True while unsent share-extension content is in the input bar.
     @State private var hasInjectedShareContent = false
     @State private var showModelPicker = false
@@ -854,7 +866,6 @@ struct AIChatView: View {
     @State private var scheduledChat: MinisScheduleTarget?
     @State private var showSessionMCPs = false
     @State private var showSessionMemory = false
-    @State private var showEnhancedCacheAlert = false
     @State private var showTokenUsage = false
     // [T-ios-json-open-provider-import-prompt] A shared/opened JSON file that
     // looks like a Provider export (providerType + credentialType + models)
@@ -981,7 +992,6 @@ struct AIChatView: View {
     /// Filename to show in the "file missing" alert. Set by `handleMinisURLTap`
     /// when `resolveMinisFileURL` returns nil for a tapped `minis://` link
     /// (file was deleted, the session was pruned, or iCloud hasn't synced yet).
-    @State private var missingMinisFileName: String?
 
     private func sessionRoleText(_ role: ChatMessageRole) -> String {
         switch role {
@@ -1363,148 +1373,84 @@ struct AIChatView: View {
                 titlePillEditSession = nil
             }
         }
-        .alert(AppLocalized("Force Pull Messages"), isPresented: $showForcePullConfirm) {
-            Button(AppLocalized("Pull from iCloud"), role: .destructive) {
-                runForcePull()
-            }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLocalized("This will delete all local messages for this chat and re-download them from iCloud. Local changes that haven't synced yet will be lost. Continue?"))
-        }
-        // [T-ios-json-open-provider-import-prompt] Shared/opened Provider-export
-        // JSON: let the user choose import-as-provider vs add-as-attachment.
-        // Extracted into a single modifier so the body's type-check stays cheap.
-        .modifier(ProviderImportPromptModifier(
-            pending: $pendingProviderImport,
-            result: $providerImportResult,
-            onImport: { json in configStore.importInstanceJSON(json) },
-            onAttach: { url in vm.addFileAttachment(from: url) }
-        ))
-        .overlay(alignment: .top) {
-            ZStack {
-                if let msg = forcePullToast {
-                    Text(msg)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.accentColor, in: Capsule())
-                        .padding(.top, 8)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .animation(MinisMotion.feedback, value: forcePullToast)
-        }
-        // [T-browser-download-ux-v2] Downloads panel opened from the floating
-        // download button (mounted next to the scroll buttons, see
-        // downloadFloatingButton). Completed rows jump to the file browser
-        // located at the downloaded file in the session workspace.
-        .sheet(isPresented: $showDownloadsPanel) {
-            BrowserDownloadPanelSheet(sessionId: vm.sessionId ?? "") { filename in
-                showDownloadsPanel = false
-                locateDownloadTarget = DownloadLocateTarget(filename: filename)
+        .alert(item: $activeRootAlert) { alert in
+            switch alert {
+            case .forcePull:
+                return Alert(title: Text(AppLocalized("Force Pull Messages")),
+                    message: Text(AppLocalized("This will delete all local messages for this chat and re-download them from iCloud. Local changes that haven't synced yet will be lost. Continue?")),
+                    primaryButton: .destructive(Text(AppLocalized("Pull from iCloud"))) { runForcePull() },
+                    secondaryButton: .cancel(Text(AppLocalized("Cancel"))))
+            case .enhancedCache:
+                return Alert(title: Text("Enhanced Cache"),
+                    message: Text("Enhanced cache extends the cache TTL from 5 minutes to 1 hour. Cache writes cost more (2x vs 1.25x base price), but cache reads remain cheap (0.1x). Recommended for long coding sessions where request gaps may exceed 5 minutes."),
+                    primaryButton: .default(Text("Enable")) {
+                        UserDefaults.standard.set(true, forKey: "enhancedCacheConfirmed")
+                        cached.vm.enhancedCacheEnabled = true
+                    }, secondaryButton: .cancel(Text("Cancel")))
+            case .taskRunning:
+                return Alert(title: Text(AppLocalized("Task Running")),
+                    message: Text(AppLocalized("A task is running in this chat. Starting a new chat will stop it.")),
+                    primaryButton: .destructive(Text(AppLocalized("Stop & New Chat"))) {
+                        vm.cancel()
+                        NotificationCenter.default.post(name: .newChatRequested, object: nil)
+                    }, secondaryButton: .cancel(Text(AppLocalized("Cancel"))))
+            case .clearChat:
+                return Alert(title: Text(AppLocalized("Clear Chat")),
+                    message: Text(AppLocalized("All messages in this session will be permanently deleted.")),
+                    primaryButton: .destructive(Text(AppLocalized("Clear"))) { vm.clearChat() },
+                    secondaryButton: .cancel(Text(AppLocalized("Cancel"))))
+            case .compactAbove(let id):
+                return Alert(title: Text(AppLocalized("Compact Above")),
+                    message: Text(AppLocalized("Messages above this point will be compacted into a summary. This cannot be undone.")),
+                    primaryButton: .destructive(Text(AppLocalized("Compact"))) {
+                        vm.startCompactTask(origin: .longPress) { await vm.compactBefore(id) }
+                    }, secondaryButton: .cancel(Text(AppLocalized("Cancel"))))
+            case .missingFile(let name):
+                return Alert(title: Text(AppLocalized("File Not Found")),
+                    message: Text(AppLocalized("\(name) is unavailable. It may have been deleted or not yet synced from iCloud.")),
+                    dismissButton: .cancel(Text(AppLocalized("OK"))))
             }
         }
-        .sheet(item: $locateDownloadTarget) { target in
-            if vm.sessionId != nil {
-                MinisNavigationContainer {
-                    FileBrowserView(
-                        rootPath: vm.sessionWorkspaceDirectory,
-                        rootLabel: "/var/minis/workspace",
-                        highlightFileName: target.filename
-                    )
-                }
-            }
-        }
-        .alert("Enhanced Cache", isPresented: $showEnhancedCacheAlert) {
-            Button("Enable") {
-                UserDefaults.standard.set(true, forKey: "enhancedCacheConfirmed")
-                cached.vm.enhancedCacheEnabled = true
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Enhanced cache extends the cache TTL from 5 minutes to 1 hour. Cache writes cost more (2x vs 1.25x base price), but cache reads remain cheap (0.1x). Recommended for long coding sessions where request gaps may exceed 5 minutes.")
-        }
-        .alert(AppLocalized("Context Near Capacity"), isPresented: Binding(get: { vm.showCompactBeforeSendPrompt }, set: { vm.showCompactBeforeSendPrompt = $0 })) {
-            Button(AppLocalized("Compact & Send")) {
-                vm.compactAndSend()
-            }
-            // [T-chat-auto-compact-opt-in] One-tap opt-in: compact now AND
-            // remember (globally, UserDefaults "autoCompactOnThreshold") to
-            // auto-compact without prompting whenever the threshold fires in
-            // future conversations.
-            Button(AppLocalized("Compact & Enable Auto-Compact")) {
-                vm.autoCompactEnabled = true
-                vm.compactAndSend()
-            }
-            Button(AppLocalized("Cancel"), role: .cancel) {
-                vm.cancelCompactBeforeSend()
-            }
-        } message: {
-            Text(AppLocalized("Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on."))
-        }
-        .alert(AppLocalized("Context Full"), isPresented: Binding(get: { vm.showContextExhaustedPrompt }, set: { vm.showContextExhaustedPrompt = $0 })) {
-            Button(AppLocalized("New Session")) {
-                vm.showContextExhaustedPrompt = false
-                vm.cancelCompactBeforeSend()
-                NotificationCenter.default.post(name: .newChatRequested, object: nil)
-            }
-            Button(AppLocalized("Clear Chat"), role: .destructive) {
-                vm.showContextExhaustedPrompt = false
-                vm.cancelCompactBeforeSend()
-                vm.clearChat()
-            }
-            Button(AppLocalized("Cancel"), role: .cancel) {
-                vm.cancelCompactBeforeSend()
-            }
-        } message: {
-            Text(AppLocalized("The conversation context has reached its limit. Start a new session or clear the chat to continue."))
-        }
-        // [T-new-chat-menu-entry] Streaming guard for the "…" menu's New Chat:
-        // confirm → stop the running task, then create; cancel → stay put.
-        .alert(AppLocalized("Task Running"), isPresented: $showNewChatStopConfirm) {
-            Button(AppLocalized("Stop & New Chat"), role: .destructive) {
-                vm.cancel()
-                NotificationCenter.default.post(name: .newChatRequested, object: nil)
-            }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLocalized("A task is running in this chat. Starting a new chat will stop it."))
-        }
-        .alert(AppLocalized("Clear Chat"), isPresented: $showClearChatConfirm) {
-            Button(AppLocalized("Clear"), role: .destructive) { vm.clearChat() }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
-        } message: {
-            Text(AppLocalized("All messages in this session will be permanently deleted."))
-        }
-        // Bridge VM's slash-command "/clear" request into the local @State that
-        // drives the confirmation alert above, so the menu and slash-command
-        // entry points share one alert instance.
-        .onChange(of: vm.clearChatConfirmRequested) { requested in
-            if requested {
-                showClearChatConfirm = true
-                vm.clearChatConfirmRequested = false
-            }
-        }
-        .alert(AppLocalized("Compact Above"), isPresented: Binding(
-            get: { compactConfirmMessageId != nil },
-            set: { if !$0 { compactConfirmMessageId = nil } }
-        )) {
-            Button(AppLocalized("Compact"), role: .destructive) {
-                if let id = compactConfirmMessageId {
-                    // [T-ios-compact-task-binding] Must go through
-                    // startCompactTask, not a bare Task: an unretained task is
-                    // invisible to cancel()'s `compactTask?.cancel()`, so Stop
-                    // could not interrupt a long-press compaction and a hung
-                    // one wedged `isCompacting` for the rest of the session.
-                    vm.startCompactTask(origin: .longPress) {
-                        await vm.compactBefore(id)
+        .confirmationDialog(
+            AppLocalized(vm.showContextExhaustedPrompt ? "Context Full" : "Context Near Capacity"),
+            isPresented: Binding(
+                get: { vm.showCompactBeforeSendPrompt || vm.showContextExhaustedPrompt },
+                set: { isPresented in
+                    if !isPresented {
+                        vm.showCompactBeforeSendPrompt = false
+                        vm.showContextExhaustedPrompt = false
+                        vm.cancelCompactBeforeSend()
                     }
                 }
+            ),
+            titleVisibility: .visible
+        ) {
+            if vm.showContextExhaustedPrompt {
+                Button(AppLocalized("New Session")) {
+                    vm.showContextExhaustedPrompt = false
+                    vm.cancelCompactBeforeSend()
+                    NotificationCenter.default.post(name: .newChatRequested, object: nil)
+                }
+                Button(AppLocalized("Clear Chat"), role: .destructive) {
+                    vm.showContextExhaustedPrompt = false
+                    vm.cancelCompactBeforeSend()
+                    vm.clearChat()
+                }
+                Button(AppLocalized("Cancel"), role: .cancel) { vm.cancelCompactBeforeSend() }
+            } else {
+                Button(AppLocalized("Compact & Send")) { vm.compactAndSend() }
+                Button(AppLocalized("Compact & Enable Auto-Compact")) {
+                    vm.autoCompactEnabled = true
+                    vm.compactAndSend()
+                }
+                Button(AppLocalized("Cancel"), role: .cancel) { vm.cancelCompactBeforeSend() }
             }
-            Button(AppLocalized("Cancel"), role: .cancel) {}
         } message: {
-            Text(AppLocalized("Messages above this point will be compacted into a summary. This cannot be undone."))
+            if vm.showContextExhaustedPrompt {
+                Text(AppLocalized("The conversation context has reached its limit. Start a new session or clear the chat to continue."))
+            } else {
+                Text(AppLocalized("Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on."))
+            }
         }
         .offloadPermissionDialog()
         .environment(\.openMinisURL, OpenMinisURLAction { url in
@@ -1516,18 +1462,6 @@ struct AIChatView: View {
         .fullScreenCover(item: $previewImageFile) { fileURL in
             MinisImageFilePreviewView(fileURL: fileURL)
                 .environment(\.previewAddToInput, { vm.addFileAttachment(from: fileURL) })
-        }
-        .alert(
-            AppLocalized("File Not Found"),
-            isPresented: Binding(
-                get: { missingMinisFileName != nil },
-                set: { if !$0 { missingMinisFileName = nil } }
-            ),
-            presenting: missingMinisFileName
-        ) { _ in
-            Button(AppLocalized("OK"), role: .cancel) { missingMinisFileName = nil }
-        } message: { name in
-            Text(AppLocalized("\(name) is unavailable. It may have been deleted or not yet synced from iCloud."))
         }
         .fullScreenCover(item: $imageGallery) { presentation in
             MessageImageGallery(items: presentation.items, startIndex: presentation.startIndex)
@@ -1579,7 +1513,6 @@ struct AIChatView: View {
                 }
             })
         }
-        .modifier(urlSignals)
         .sheet(item: $previewHTMLFile) { fileURL in
             MinisHTMLPreviewView(fileURL: fileURL, onExpand: { _ in
                 fullBrowserIsLocal = true
@@ -2408,7 +2341,7 @@ struct AIChatView: View {
             minisLogger.info("[Share] injectPendingShareIfNeeded — buffer is addressed to another session (mine: sessionId=\(sessionId ?? "nil") draftId=\(draftId ?? "nil")); leaving it")
             return
         }
-        guard let pending = shareCoordinator.consumeBuffer() else {
+        guard let pending = shareCoordinator.consumeBuffer(forSessionId: sessionId ?? vm.sessionId, draftId: draftId) else {
             minisLogger.info("[Share] injectPendingShareIfNeeded — no buffer or expired")
             return
         }
@@ -2456,7 +2389,7 @@ struct AIChatView: View {
         }
 
         // Clean up shared files after ingestion
-        SharedContainerStore.cleanSharedFiles()
+        SharedContainerStore.cleanSharedFiles(for: pending)
 
         minisLogger.info("[Share] Injection complete. inputText='\(String(self.vm.inputText.prefix(100)))' attachments=\(self.vm.attachments.count)")
 
@@ -2590,9 +2523,9 @@ struct AIChatView: View {
             // [T-chat-menu-compact-entry] Same effect as the /compact slash
             // command (AIChatViewModel+SlashCommands case "compact").
             onCompact: { vm.compactAll() },
-            onClearChat: { showClearChatConfirm = true },
+            onClearChat: { activeRootAlert = .clearChat },
             onForceSync: { runForceSync() },
-            onForcePull: { showForcePullConfirm = true },
+            onForcePull: { activeRootAlert = .forcePull },
             onOpenTerminal: { [weak pageEvents] in pageEvents?.showTerminal(prefill: nil) },
             onOpenCompiler: { showBuildConsole = true },
             onOpenBrowser: { showBrowserSheet = true },
@@ -2613,7 +2546,7 @@ struct AIChatView: View {
             },
             setEnhancedCache: { newValue in
                 if newValue && !UserDefaults.standard.bool(forKey: "enhancedCacheConfirmed") {
-                    showEnhancedCacheAlert = true
+                    activeRootAlert = .enhancedCache
                 } else {
                     cached.vm.enhancedCacheEnabled = newValue
                 }
@@ -2662,7 +2595,7 @@ struct AIChatView: View {
     /// and a double-tap just re-mints the draft instead of creating two rows.
     private func requestNewChatFromMenu() {
         if vm.isProcessing {
-            showNewChatStopConfirm = true
+            activeRootAlert = .taskRunning
         } else {
             NotificationCenter.default.post(name: .newChatRequested, object: nil)
         }
@@ -3399,7 +3332,7 @@ struct AIChatView: View {
                 onStop: { vm.stopCurrentCommand() },
                 onBrowserTakeover: { vm.browserTakeoverActive = true },
                 onTakeoverDone: { vm.resumeFromBrowserTakeover() },
-                onCompact: { msgId in compactConfirmMessageId = msgId },
+                onCompact: { msgId in activeRootAlert = .compactAbove(msgId) },
                 onRevertCompact: { Task { await vm.revertCompact() } },
                 onForceSync: { [self] in
                     guard let sid = vm.sessionId else { return }
@@ -3681,7 +3614,7 @@ struct AIChatView: View {
             previewHTMLFile: $previewHTMLFile,
             previewDocumentFile: $previewDocumentFile,
             shareFile: $shareFile,
-            missingMinisFileName: $missingMinisFileName)
+            onMissingFile: { name in activeRootAlert = .missingFile(name) })
     }
 
     private func handleMinisURLTap(_ url: URL) -> OpenURLAction.Result {

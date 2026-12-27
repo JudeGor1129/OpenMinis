@@ -101,6 +101,16 @@ final class TextFadeAnimator {
     /// streaming — each call adds its words to the shared in-flight set.
     func scheduleAnimation(for range: NSRange, in targetStorage: NSTextStorage) {
         guard range.length > 0 else { return }
+        // iOS 15 reports repeatedly fault in CoreGraphics glyph-strike release
+        // during text-layer display. They do not identify this animator, so this
+        // is a conservative isolation step, not a confirmed root-cause fix:
+        // preserve appended content but avoid per-frame NSTextStorage mutation
+        // on iOS 15 while keeping the animation on newer systems.
+        if #available(iOS 16.0, *) {
+            // Continue with the animated reveal below.
+        } else {
+            return
+        }
         let storageLen = targetStorage.length
         // Defensive clamp: the caller computed `range` from the same storage,
         // but a racing edit could have shrunk it. Never index out of bounds.

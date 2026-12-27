@@ -232,7 +232,12 @@ private struct LegacySettingsRoute {
 }
 
 private enum LegacyHomeModal: Equatable {
-    case settings, groupDetail, createGroup, terminal, rootfs, browser, browserSettings
+    case settings, groupDetail, createGroup, terminal, rootfs, browser, browserSettings, shareSessionPicker
+}
+
+private enum LegacyShareDestination {
+    case session(String)
+    case newSession(draftID: String)
 }
 
 // AppLockOverlay is below sheets at the app root. Cover this sheet immediately
@@ -296,6 +301,9 @@ private struct LegacyContentView: View {
     @State private var keepScreenAwake = false
     @StateObject private var browserPool = BrowserTabPool()
     @ObservedObject private var shareCoordinator = ShareCoordinator.shared
+    @State private var pendingShareSelection: PendingShare?
+    @State private var pendingShareDestination: LegacyShareDestination?
+    @State private var showingShareSessionPicker = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -707,6 +715,11 @@ private struct LegacyContentView: View {
                     Task { @MainActor in
                         await Task.yield()
                         routePendingPetChat()
+                        if pendingShareSelection != nil {
+                            showingShareSessionPicker = true
+                        } else {
+                            routePendingShare()
+                        }
                     }
                     resumePendingSettings()
                 }
@@ -760,6 +773,16 @@ private struct LegacyContentView: View {
                     }
                 }
                 .onAppear { legacyModalDidAppear(.createGroup) }
+            }
+            .sheet(isPresented: $showingShareSessionPicker, onDismiss: {
+                finishPendingShareSelection()
+            }) {
+                IncomingShareSessionPicker(
+                    onSelectSession: selectShareSession,
+                    onStartNewSession: startNewSessionForShare,
+                    onCancel: cancelIncomingShareSelection
+                )
+                .onAppear { legacyModalDidAppear(.shareSessionPicker) }
             }
     }
 
@@ -864,28 +887,88 @@ private struct LegacyContentView: View {
 
     @MainActor
     private func routePendingShare() {
-        guard shareCoordinator.hasPendingShare else { return }
+        guard shareCoordinator.hasPendingShare, pendingShareSelection == nil else { return }
         guard let pending = SharedContainerStore.loadPendingShare() else {
             shareCoordinator.hasPendingShare = false
-            // Multiple scene/URL callbacks may observe the same notification.
-            // The first delivery already consumed the on-disk record; absence
-            // here is not evidence that the attachment failed to import.
             return
         }
-        // The foreground chat owns delivery when it is visible. Otherwise use
-        // an explicit draft; never let a hidden mounted chat steal this share.
-        let target = AIChatViewModel.activeSessionId ?? (showingDraft ? draftID : "__new__\(UUID().uuidString)")
-        shareCoordinator.storeBuffer(pending, targetSessionId: target)
+
+        QuickActionWorkflow.shared.resetIfStale(olderThan: 10, reason: "incoming share takeover")
+        pendingShareSelection = pending
+        showingSettings = false
+        showingTerminal = false
+        showingRootfs = false
+        showingBrowser = false
+        showingBrowserSettings = false
+        managingFolder = nil
+        creatingGroup = false
+
+        Task { @MainActor in
+            await Task.yield()
+            guard pendingShareSelection != nil else { return }
+            if scenePhase == .active {
+                showingShareSessionPicker = true
+            }
+        }
+    }
+
+    private func selectShareSession(_ sessionID: String) {
+        stageIncomingShare(targetID: sessionID, destination: .session(sessionID))
+    }
+
+    private func startNewSessionForShare() {
+        let draftID = "__new__\(UUID().uuidString)"
+        stageIncomingShare(targetID: draftID, destination: .newSession(draftID: draftID))
+    }
+
+    private func stageIncomingShare(targetID: String, destination: LegacyShareDestination) {
+        guard let first = pendingShareSelection else { return }
+        // A rapid second share may have merged into the on-disk manifest while
+        // the picker was open. Prefer that newer merged record before clearing it.
+        let pending = SharedContainerStore.loadPendingShare() ?? first
         SharedContainerStore.clearPendingShare()
+        shareCoordinator.storeBuffer(pending, targetSessionId: targetID)
+        pendingShareSelection = nil
+        pendingShareDestination = destination
         shareCoordinator.hasPendingShare = false
-        if AIChatViewModel.activeSessionId == nil {
-            showingSettings = false
-            showingTerminal = false
-            showingRootfs = false
-            showingBrowser = false
-            showingBrowserSettings = false
-            draftID = target
-            showingDraft = true
+        showingShareSessionPicker = false
+    }
+
+    private func cancelIncomingShareSelection() {
+        if let pending = pendingShareSelection {
+            SharedContainerStore.clearPendingShare()
+            SharedContainerStore.cleanSharedFiles(for: pending)
+        }
+        pendingShareSelection = nil
+        pendingShareDestination = nil
+        shareCoordinator.hasPendingShare = false
+        showingShareSessionPicker = false
+    }
+
+    private func finishPendingShareSelection() {
+        legacyModalDidDismiss(.shareSessionPicker)
+        guard let destination = pendingShareDestination else {
+            cancelIncomingShareSelection()
+            return
+        }
+        pendingShareDestination = nil
+
+        switch destination {
+        case .newSession(let draftID):
+            showingSession = false
+            startDraft(with: draftID)
+        case .session(let sessionID):
+            if showingSession && openedSessionID == sessionID { return }
+            showingDraft = false
+            showingSession = false
+            let identity = UUID()
+            petNavigationIdentity = identity
+            Task { @MainActor in
+                await Task.yield()
+                guard petNavigationIdentity == identity, scenePhase == .active else { return }
+                openedSessionID = sessionID
+                showingSession = true
+            }
         }
     }
 
@@ -965,14 +1048,14 @@ private struct LegacyContentView: View {
         }
     }
 
-    private func startDraft(in folderId: String? = nil) {
+    private func startDraft(in folderId: String? = nil, with requestedDraftID: String? = nil) {
         // NavigationView owns the push transition for user-initiated links;
         // changing the activation flag itself must stay atomic.
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             draftGroupId = folderId
-            draftID = "__new__\(UUID().uuidString)"
+            draftID = requestedDraftID ?? "__new__\(UUID().uuidString)"
             showingDraft = true
         }
     }

@@ -58,6 +58,18 @@ enum SharedContainerStore {
         sharedDefaults?.synchronize()
     }
 
+    /// Remove only attachments owned by a cancelled share; other buffered shares stay intact.
+    static func cleanSharedFiles(for share: PendingShare) {
+        guard let dir = sharedFileDirectory else { return }
+        for item in share.items where item.kind == .attachment {
+            let name = item.value
+            guard !name.isEmpty, name != ".", name != "..",
+                  URL(fileURLWithPath: name).lastPathComponent == name,
+                  !name.contains("/") else { continue }
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
     /// Remove all files from the shared transfer directory.
     static func cleanSharedFiles() {
         guard let dir = sharedFileDirectory else { return }

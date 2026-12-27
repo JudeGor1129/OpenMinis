@@ -122,98 +122,75 @@ final class ShareCoordinator: ObservableObject {
         var targetSessionId: String?
     }
 
-    /// Written by processPendingShare() in ContentView, consumed once by AIChatView.
-    private(set) var pendingShareBuffer: PendingShareBuffer?
+    /// Payloads stay separately addressed so a later share cannot retarget a
+    /// pending draft that belongs to an earlier user choice.
+    private var pendingShareBuffers: [PendingShareBuffer] = []
+    var pendingShareBuffer: PendingShareBuffer? { pendingShareBuffers.first }
 
     /// Incremented each time a new buffer is stored. AIChatView observes this to
     /// trigger injection when the user is already inside a session (warm start).
     @Published private(set) var bufferVersion: Int = 0
 
-    /// Write share content into the buffer.
-    /// [T-share-buffer-merge] APPEND to an unconsumed buffer instead of
-    /// replacing it. A second share arriving while the first still sits in
-    /// the buffer (AIChatView hasn't injected yet — app mid-launch, covers
-    /// dismissing, user on the session list) used to overwrite the first
-    /// share's items entirely. Items are de-duplicated by (kind, value) —
-    /// attachment file names are UUID-suffixed so distinct files never
-    /// collide, while a doubled delivery of the same record stays single.
-    /// bufferedAt renews so the merged buffer gets a fresh TTL window.
+    /// Merge shares only when they have the same destination.
     func storeBuffer(_ share: PendingShare, targetSessionId: String? = nil) {
-        if let existing = pendingShareBuffer {
-            var merged = existing.share.items
-            for item in share.items where !merged.contains(where: { $0.kind == item.kind && $0.value == item.value }) {
-                merged.append(item)
+        if let index = pendingShareBuffers.firstIndex(where: { $0.targetSessionId == targetSessionId }) {
+            let existing = pendingShareBuffers[index]
+            var items = existing.share.items
+            for item in share.items where !items.contains(where: { $0.kind == item.kind && $0.value == item.value }) {
+                items.append(item)
             }
-            let mergedShare = PendingShare(items: merged, timestamp: share.timestamp)
-            // Keep the existing target: a merge means the first share's
-            // destination has already been decided (and possibly navigated to).
-            pendingShareBuffer = PendingShareBuffer(share: mergedShare, bufferedAt: Date(),
-                                                    targetSessionId: existing.targetSessionId ?? targetSessionId)
-            bufferVersion += 1
-            shareLog.info("[Share] storeBuffer: MERGED \(existing.share.items.count) existing + \(share.items.count) new → \(merged.count) items (v\(bufferVersion)) target=\(existing.targetSessionId ?? "nil")")
-            return
+            pendingShareBuffers[index] = PendingShareBuffer(
+                share: PendingShare(items: items, timestamp: share.timestamp),
+                bufferedAt: Date(), targetSessionId: targetSessionId)
+        } else {
+            pendingShareBuffers.append(PendingShareBuffer(share: share, bufferedAt: Date(), targetSessionId: targetSessionId))
         }
-        pendingShareBuffer = PendingShareBuffer(share: share, bufferedAt: Date(), targetSessionId: targetSessionId)
         bufferVersion += 1
-        shareLog.info("[Share] storeBuffer: \(share.items.count) items buffered (v\(bufferVersion)) at \(Date())")
     }
 
-    /// [T-share-routes-to-background-session] Name the session this buffered
-    /// share belongs to. Called by ContentView immediately after it decides
-    /// (and requests navigation to) the destination, so the injector can tell
-    /// "this share is mine" from "this share is for a chat I am not".
+    /// Stamp an unaddressed cold-launch buffer once its destination is known.
     func setBufferTarget(_ sessionId: String) {
-        guard pendingShareBuffer != nil else { return }
-        pendingShareBuffer?.targetSessionId = sessionId
-        shareLog.info("[Share] setBufferTarget: \(sessionId)")
+        guard let index = pendingShareBuffers.firstIndex(where: { $0.targetSessionId == nil }) else { return }
+        let old = pendingShareBuffers[index]
+        pendingShareBuffers[index] = PendingShareBuffer(share: old.share, bufferedAt: old.bufferedAt, targetSessionId: sessionId)
     }
 
-    /// Whether the buffered share is addressed to `sessionId` (or to nobody in
-    /// particular, which is the cold-launch case the launch flow owns).
     func bufferTargets(_ sessionId: String?, draftId: String?) -> Bool {
-        guard let target = pendingShareBuffer?.targetSessionId else { return true }
-        // A draft chat is addressed BOTH ways: the navigation stack (and hence
-        // the recorded target) holds its `__new__…` id, while the view itself
-        // reports `sessionId = nil, draftId = __new__…` before the first send
-        // and `sessionId = <real id>, draftId = __new__…` after it. Matching
-        // either identity keeps a share aimed at the draft the user is looking
-        // at from being refused by that very draft once it acquires a real id
-        // mid-flight — the A231F9 shape in the 2026-08-18 log.
-        return target == sessionId || target == draftId
+        pendingShareBuffers.contains { buffer in
+            guard let target = buffer.targetSessionId else { return true }
+            return target == sessionId || target == draftId
+        }
     }
 
-    /// Consume the buffer. Returns nil (and cleans up) if expired or empty.
+    /// Consume only content addressed to this session or draft.
+    func consumeBuffer(forSessionId sessionId: String?, draftId: String?) -> PendingShare? {
+        let index = pendingShareBuffers.firstIndex { buffer in
+            guard let target = buffer.targetSessionId else { return true }
+            return target == sessionId || target == draftId
+        }
+        guard let index else { return nil }
+        let buffer = pendingShareBuffers.remove(at: index)
+        guard Date().timeIntervalSince(buffer.bufferedAt) < Self.bufferTTL else {
+            SharedContainerStore.cleanSharedFiles(for: buffer.share)
+            Task { @MainActor in ShareFeedbackToast.show(AppLocalized("Shared content expired. Please share again.")) }
+            return nil
+        }
+        return buffer.share
+    }
+
+    /// Compatibility helper for tests and unscoped callers.
     func consumeBuffer() -> PendingShare? {
-        guard let buf = pendingShareBuffer else {
-            shareLog.info("[Share] consumeBuffer: buffer is nil — nothing to consume")
-            return nil
-        }
-        pendingShareBuffer = nil
-        let age = Date().timeIntervalSince(buf.bufferedAt)
-        guard age < Self.bufferTTL else {
-            shareLog.info("[Share] consumeBuffer: expired (age=\(String(format: "%.1f", age))s > \(Self.bufferTTL)s), discarding")
-            SharedContainerStore.cleanSharedFiles()
-            // [T-share-buffer-merge] Never drop a share silently: the user
-            // explicitly shared content into Minis — tell them it didn't make
-            // it instead of letting the screenshot vanish into thin air.
-            Task { @MainActor in
-                ShareFeedbackToast.show(AppLocalized("Shared content expired. Please share again."))
-            }
-            return nil
-        }
-        shareLog.info("[Share] consumeBuffer: consumed \(buf.share.items.count) items (age=\(String(format: "%.1f", age))s)")
-        return buf.share
+        guard let first = pendingShareBuffers.first else { return nil }
+        return consumeBuffer(forSessionId: first.targetSessionId, draftId: first.targetSessionId)
     }
 
-    /// Discard buffer if it has exceeded the TTL. Call on scene background.
+    /// Discard expired queue entries without deleting another share's files.
     func clearBufferIfStale() {
-        guard let buf = pendingShareBuffer else { return }
-        let age = Date().timeIntervalSince(buf.bufferedAt)
-        if age >= Self.bufferTTL {
-            shareLog.info("[Share] clearBufferIfStale: expired (age=\(String(format: "%.1f", age))s > \(Self.bufferTTL)s), discarding")
-            pendingShareBuffer = nil
-            SharedContainerStore.cleanSharedFiles()
-        }
+        let now = Date()
+        let stale = pendingShareBuffers.filter { now.timeIntervalSince($0.bufferedAt) >= Self.bufferTTL }
+        guard !stale.isEmpty else { return }
+        pendingShareBuffers.removeAll { now.timeIntervalSince($0.bufferedAt) >= Self.bufferTTL }
+        stale.forEach { SharedContainerStore.cleanSharedFiles(for: $0.share) }
     }
 
     // MARK: - Launch check

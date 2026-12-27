@@ -59,73 +59,73 @@ final class ShareCoordinator {
     var raises = 0
     var toasts: [String] = []
     struct PendingShareBuffer { let share: PendingShare; let bufferedAt: Date; var targetSessionId: String? }
-    private(set) var pendingShareBuffer: PendingShareBuffer?
+    private var pendingShareBuffers: [PendingShareBuffer] = []
+    var pendingShareBuffer: PendingShareBuffer? { pendingShareBuffers.first }
     private(set) var bufferVersion = 0
 
     init(disk: SharedContainerStore) { self.disk = disk }
 
-    /// raisePendingShare — coalesces while a raise is in flight or pending.
     func raisePendingShare() {
         guard !hasPendingShare, !raiseInFlight else { return }
         raiseInFlight = true
         raises += 1
-        // (dismiss immersive covers, 350 ms later:)
         raiseInFlight = false
         hasPendingShare = true
     }
 
-    /// checkForPendingShare — reads the DISK RECORD, nothing else.
     func checkForPendingShare() {
         if let pending = disk.loadPendingShare() {
             let age = now.timeIntervalSince(pending.timestamp)
-            if age < 300 {
-                raisePendingShare()
-            } else {
-                disk.clearPendingShare()
-                disk.cleanSharedFiles()
-            }
+            if age < 300 { raisePendingShare() }
+            else { disk.clearPendingShare(); disk.cleanSharedFiles() }
         }
     }
 
-    func storeBuffer(_ share: PendingShare) {
-        if let existing = pendingShareBuffer {
-            var merged = existing.share.items
-            for item in share.items where !merged.contains(where: { $0.kind == item.kind && $0.value == item.value }) {
-                merged.append(item)
+    func storeBuffer(_ share: PendingShare, targetSessionId: String? = nil) {
+        if let index = pendingShareBuffers.firstIndex(where: { $0.targetSessionId == targetSessionId }) {
+            let existing = pendingShareBuffers[index]
+            var items = existing.share.items
+            for item in share.items where !items.contains(where: { $0.kind == item.kind && $0.value == item.value }) {
+                items.append(item)
             }
-            pendingShareBuffer = PendingShareBuffer(share: PendingShare(items: merged, timestamp: share.timestamp),
-                                                    bufferedAt: now, targetSessionId: existing.targetSessionId)
-            bufferVersion += 1
-            return
+            pendingShareBuffers[index] = PendingShareBuffer(
+                share: PendingShare(items: items, timestamp: share.timestamp), bufferedAt: now,
+                targetSessionId: targetSessionId)
+        } else {
+            pendingShareBuffers.append(PendingShareBuffer(share: share, bufferedAt: now, targetSessionId: targetSessionId))
         }
-        pendingShareBuffer = PendingShareBuffer(share: share, bufferedAt: now, targetSessionId: nil)
         bufferVersion += 1
     }
     func setBufferTarget(_ sessionId: String) {
-        guard pendingShareBuffer != nil else { return }
-        pendingShareBuffer?.targetSessionId = sessionId
+        guard let index = pendingShareBuffers.firstIndex(where: { $0.targetSessionId == nil }) else { return }
+        let old = pendingShareBuffers[index]
+        pendingShareBuffers[index] = PendingShareBuffer(share: old.share, bufferedAt: old.bufferedAt, targetSessionId: sessionId)
     }
     func bufferTargets(_ sessionId: String?, draftId: String?) -> Bool {
-        guard let target = pendingShareBuffer?.targetSessionId else { return true }
-        return target == sessionId || target == draftId
+        pendingShareBuffers.contains { buffer in
+            guard let target = buffer.targetSessionId else { return true }
+            return target == sessionId || target == draftId
+        }
+    }
+    func consumeBuffer(forSessionId sessionId: String?, draftId: String?) -> PendingShare? {
+        guard let index = pendingShareBuffers.firstIndex(where: { buffer in
+            guard let target = buffer.targetSessionId else { return true }
+            return target == sessionId || target == draftId
+        }) else { return nil }
+        let buffer = pendingShareBuffers.remove(at: index)
+        guard now.timeIntervalSince(buffer.bufferedAt) < Self.bufferTTL else {
+            disk.cleanSharedFiles(); toasts.append("Shared content expired. Please share again."); return nil
+        }
+        return buffer.share
     }
     func consumeBuffer() -> PendingShare? {
-        guard let buf = pendingShareBuffer else { return nil }
-        pendingShareBuffer = nil
-        let age = now.timeIntervalSince(buf.bufferedAt)
-        guard age < Self.bufferTTL else {
-            disk.cleanSharedFiles()
-            toasts.append("Shared content expired. Please share again.")
-            return nil
-        }
-        return buf.share
+        guard let first = pendingShareBuffers.first else { return nil }
+        return consumeBuffer(forSessionId: first.targetSessionId, draftId: first.targetSessionId)
     }
     func clearBufferIfStale() {
-        guard let buf = pendingShareBuffer else { return }
-        if now.timeIntervalSince(buf.bufferedAt) >= Self.bufferTTL {
-            pendingShareBuffer = nil
-            disk.cleanSharedFiles()
-        }
+        let stale = pendingShareBuffers.filter { now.timeIntervalSince($0.bufferedAt) >= Self.bufferTTL }
+        pendingShareBuffers.removeAll { now.timeIntervalSince($0.bufferedAt) >= Self.bufferTTL }
+        if !stale.isEmpty { disk.cleanSharedFiles() }
     }
 }
 
@@ -375,15 +375,13 @@ do {
 print("\n[3] A stamped share buffer is consumed only by its destination")
 do {
     let c = ShareCoordinator(disk: SharedContainerStore())
-    c.storeBuffer(PendingShare(items: [ShareItem(kind: "attachment", value: "f.zip")], timestamp: Date()))
-    c.setBufferTarget("87B79110-target")
-    check("another session is refused", c.bufferTargets("some-other-session", draftId: nil), false)
-    check("the destination is accepted", c.bufferTargets("87B79110-target", draftId: nil))
-    c.storeBuffer(PendingShare(items: [ShareItem(kind: "attachment", value: "b.zip")], timestamp: Date()))
-    check("a merge keeps the destination", c.bufferTargets("87B79110-target", draftId: nil) && !c.bufferTargets("x", draftId: nil))
-    checkEq("both shares survive the merge", c.consumeBuffer()?.items.count, 2)
+    c.storeBuffer(PendingShare(items: [ShareItem(kind: "attachment", value: "f.zip")], timestamp: Date()), targetSessionId: "session-A")
+    c.storeBuffer(PendingShare(items: [ShareItem(kind: "attachment", value: "b.zip")], timestamp: Date()), targetSessionId: "session-B")
+    check("session A gets only its own share", c.consumeBuffer(forSessionId: "session-A", draftId: nil)?.items.map(\.value) == ["f.zip"])
+    check("session B's share remains queued", c.bufferTargets("session-B", draftId: nil))
+    check("session B then receives its own share", c.consumeBuffer(forSessionId: "session-B", draftId: nil)?.items.map(\.value) == ["b.zip"])
     c.setBufferTarget("session-X")
-    check("stamping without a buffer invents nothing", c.consumeBuffer() == nil)
+    check("stamping without an unaddressed buffer invents nothing", c.consumeBuffer() == nil)
 }
 
 // MARK: - [4] Drift guards
@@ -409,14 +407,14 @@ if [coord, app, cv, chat, life, deep].contains(where: { $0.isEmpty }) {
     check("the root view calls it on appear with no argument", app.contains("shareCoordinator.checkForPendingShare()"))
     check("minis://share funnels through raisePendingShare", deep.contains("case \"share\":") && deep.contains("shareCoordinator.raisePendingShare()"))
     check("raisePendingShare coalesces", coord.contains("guard !hasPendingShare, !raiseInFlight else {"))
-    check("processPendingShare treats a consumed record + staged buffer as a duplicate raise",
-          cv.contains("record already consumed, buffer staged (duplicate raise) — no-op"))
-    check("…and clears the record before buffering",
-          cv.contains("SharedContainerStore.clearPendingShare()\n        shareCoordinator.hasPendingShare = false\n        shareCoordinator.storeBuffer(pending)"))
-    check("bufferTargets accepts unstamped, else session or draft id",
-          coord.contains("guard let target = pendingShareBuffer?.targetSessionId else { return true }")
-          && coord.contains("return target == sessionId || target == draftId"))
-    check("a merge keeps the existing target", coord.contains("targetSessionId: existing.targetSessionId)"))
+    check("the incoming share picker stages a chosen destination",
+          cv.contains("storeBuffer(pending, targetSessionId: destination.sessionID)")
+          && cv.contains("presentIncomingShareSessionPicker()"))
+    check("a chat consumes only its own session or draft buffer",
+          chat.contains("consumeBuffer(forSessionId: sessionId ?? vm.sessionId, draftId: draftId)"))
+    check("share buffers are partitioned by destination",
+          coord.contains("pendingShareBuffers.firstIndex(where: { $0.targetSessionId == targetSessionId })")
+          && coord.contains("consumeBuffer(forSessionId sessionId: String?, draftId: String?)"))
     check("PendingTransfer carries its target and a 30 s staleness",
           life.contains("let targetId: String") && life.contains("static let staleAfter: TimeInterval = 30"))
     check("only the target consumes the transfer",
@@ -425,8 +423,8 @@ if [coord, app, cv, chat, life, deep].contains(where: { $0.isEmpty }) {
           && chat.contains("ViewModelCache.discardPendingTransfer(reason: \"target \\(transfer.targetId) appeared too late\")"))
     check("the Move-to sheet stamps the target on the stash", chat.contains("targetId: targetId,\n                    inputText: movedText,"))
     check("the stranded-restore checks target AND createdAt", chat.contains("stranded.targetId == targetId,\n                          stranded.createdAt == stash.createdAt"))
-    check("the .active handler does not re-check the disk record (documents the KNOWN GAP above)",
-          !app.components(separatedBy: "case .active:").dropFirst().joined().prefix(4000).contains("checkForPendingShare"))
+    check("the .active handler re-checks queued picker state", cv.contains("presentIncomingShareSessionPicker()") && cv.contains("pendingIncomingShare != nil"))
+    check("iOS 15 foreground restoration re-shows a queued picker", source("Views/LegacyContentView.swift").contains("if pendingShareSelection != nil"))
 }
 
 print("\n\(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")")

@@ -262,7 +262,7 @@ for action in ('onShareSession', 'onSearchSession', 'onToggleSessionAwake', 'onN
 assert 'attributes: messagesEmpty ? [.destructive, .disabled] : [.destructive]' in menu
 assert 'attributes: sessionAccessAvailable ? [] : [.disabled]' in menu
 assert 'if #available(iOS 17.0, *), iCloudSyncEnabled' in menu
-assert 'onClearChat: { showClearChatConfirm = true }' in chat
+assert 'onClearChat: { activeRootAlert = .clearChat }' in chat
 assert 'guard !isReadOnly, let sid = vm.sessionId, OpenMinisPrivilegedHelperPackaged() else { return }' in chat
 
 nav = span(chrome, 'struct MinisLegacyBarBackdrop:', '// Only the home Tools')
