@@ -21,6 +21,56 @@ private enum NetworkMountEditorAlert: String, Identifiable {
     var id: String { rawValue }
 }
 
+private struct NetworkMountEditorConfirmationSheet: View {
+    let alert: NetworkMountEditorAlert
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    private var isDestructive: Bool {
+        if case .removeNetworkDisk = alert { return true }
+        return false
+    }
+
+    private var title: String {
+        switch alert {
+        case .saveUntested: return AppLocalized("Couldn't Connect")
+        case .removeNetworkDisk: return AppLocalized("Remove Network Disk")
+        }
+    }
+
+    private var message: String {
+        switch alert {
+        case .saveUntested:
+            return AppLocalized("The server didn't answer the test. You can save the disk anyway; it shows as offline until the server can be reached.")
+        case .removeNetworkDisk:
+            return AppLocalized("The disk is unmounted and its saved login and cache are deleted. Files on the server are not touched.")
+        }
+    }
+
+    private var confirmTitle: String {
+        switch alert {
+        case .saveUntested: return AppLocalized("Save Anyway")
+        case .removeNetworkDisk: return AppLocalized("Remove")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title2.weight(.semibold))
+            Text(message).font(.body).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(role: isDestructive ? .destructive : nil, action: onConfirm) {
+                Text(confirmTitle).font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            Button(AppLocalized("Cancel"), action: onCancel)
+                .frame(maxWidth: .infinity).padding(.vertical, 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct NetworkMountEditorView: View {
     /// nil = add a new network disk.
     let existing: NetworkMountEntry?
@@ -88,31 +138,13 @@ struct NetworkMountEditorView: View {
                     .disabled(!canSave || isTesting)
             }
         }
-        .alert(item: $activeAlert) { alert in
-            switch alert {
-            case .saveUntested:
-                return Alert(
-                    title: Text(AppLocalized("Couldn't Connect")),
-                    message: Text(AppLocalized("The server didn't answer the test. You can save the disk anyway; it shows as offline until the server can be reached.")),
-                    primaryButton: .default(Text(AppLocalized("Save Anyway"))) { save() },
-                    secondaryButton: .cancel(Text(AppLocalized("Cancel")))
-                )
-            case .removeNetworkDisk:
-                return Alert(
-                    title: Text(AppLocalized("Remove Network Disk")),
-                    message: Text(AppLocalized("The disk is unmounted and its saved login and cache are deleted. Files on the server are not touched.")),
-                    primaryButton: .destructive(Text(AppLocalized("Remove"))) {
-                        do {
-                            if let e = existing { try NetworkMountStore.shared.remove(id: e.id) }
-                            onDone()
-                            dismiss()
-                        } catch {
-                            errorText = error.localizedDescription
-                        }
-                    },
-                    secondaryButton: .cancel(Text(AppLocalized("Cancel")))
-                )
-            }
+        .sheet(item: $activeAlert) { alert in
+            NetworkMountEditorConfirmationSheet(
+                alert: alert,
+                onConfirm: { confirm(alert) },
+                onCancel: { activeAlert = nil }
+            )
+            .interactiveDismissDisabled()
         }
         .onAppear {
             editorIsActive = true
@@ -476,6 +508,22 @@ struct NetworkMountEditorView: View {
         testedConfig = signature
         isTesting = false
         logger.info("[NetworkMountUI] test \(backend?.type ?? "?") ok=\(result.ok) cause=\(result.cause ?? "-") cert=\(result.cert != nil)")
+    }
+
+    private func confirm(_ alert: NetworkMountEditorAlert) {
+        activeAlert = nil
+        switch alert {
+        case .saveUntested:
+            save()
+        case .removeNetworkDisk:
+            do {
+                if let entry = existing { try NetworkMountStore.shared.remove(id: entry.id) }
+                onDone()
+                dismiss()
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 
     private func attemptSave() {

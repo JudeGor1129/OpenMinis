@@ -12,6 +12,12 @@ def main():
     split = between(content, "private var splitLayout: some View", "// MARK: - Stack Layout")
     assert "detailView\n                .environmentObject(shareCoordinator)\n                .appFontScale()" in split
     chat = (IOS / "Views/Chat/AIChatView.swift").read_text()
+    context = between(chat, "private struct ChatContextCapacityPresenter", "private struct ChatContextCapacitySheet")
+    assert ".sheet(item: $prompt, onDismiss: handleDismiss)" in context
+    assert ".interactiveDismissDisabled()" in context
+    assert "vm.cancelCompactBeforeSend()" in context and "vm.showContextExhaustedPrompt = false" in context
+    assert "vm.compactAndSend()" in context and "vm.autoCompactEnabled = true" in context
+    assert ".confirmationDialog(\n            AppLocalized(vm.showContextExhaustedPrompt" not in chat
     monitor = between(chat, "class SystemResourceMonitor", "// MARK: - Main View")
     assert "guard timer == nil else { return }" in monitor
     assert "DispatchQueue.main.async" not in monitor
@@ -30,7 +36,9 @@ def main():
         assert ".onReceive(timer" not in code
     editor = (IOS / "Views/Settings/NetworkMountEditorView.swift").read_text()
     assert "private enum NetworkMountEditorAlert: String, Identifiable" in editor
-    assert editor.count(".alert(item: $activeAlert)") == 1
+    assert editor.count(".sheet(item: $activeAlert)") == 1
+    assert ".alert(item: $activeAlert)" not in editor
+    assert ".interactiveDismissDisabled()" in editor and "private func confirm(_ alert:" in editor
     assert "confirmSaveUntested" not in editor and "confirmDelete" not in editor
     assert "@State private var testGeneration: UInt64 = 0" in editor
     assert "editorIsActive = false\n            testGeneration &+= 1\n            isTesting = false\n            activeAlert = nil" in editor

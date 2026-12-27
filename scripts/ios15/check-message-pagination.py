@@ -88,7 +88,8 @@ assert 'private func requestDisplayWindowExpansionIfNeeded()' in view
 
 # iOS15 uses a different inverted LazyVStack route and must also stay windowed.
 assert "ForEach(rows.reversed())" in chat
-assert "private let displayPageSize = 64" in chat
+assert "private let displayPageSize = 32" in chat
+assert "private let displayPageStep = 32" in chat
 assert "private func loadOlderDisplayPageIfNeeded(isAtOldestEdge: Bool)" in chat
 assert "onOlderEdge: { atOlderEdge in loadOlderDisplayPageIfNeeded(isAtOldestEdge: atOlderEdge) }" in chat
 assert "resetDisplayWindowToLatest()" in chat

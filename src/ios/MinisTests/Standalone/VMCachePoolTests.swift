@@ -227,12 +227,14 @@ if life.isEmpty {
           life.contains("if AgentJobRegistry.shared.hasActiveChildren(parent: sessionId) { return false }"))
     check("pools swept separately", life.contains("evictPool(.normal, cap: Self.softCap)")
                                   && life.contains("evictPool(.child, cap: Self.childSoftCap)"))
-    check("memory warning also drains renderers", life.contains("SelectableMarkdownView.dropAllRenderers()"))
+    check("memory warning releases resident render state and renderers",
+          life.contains("for vm in cache.values {") && life.contains("vm.releaseRenderState()")
+              && life.contains("SelectableMarkdownView.dropAllRenderers()"))
     check("releaseForEviction exists and frees render state",
           vm.contains("func releaseForEviction()") && vm.contains("releaseRenderState()"))
     check("release does NOT touch the job registry",
           vm.contains("func releaseForEviction() {\n        releaseRenderState()"))
-    check("renderer cache has a cap", md.contains("rendererCacheCap = 80"))
+    check("renderer cache is tightly capped", md.contains("rendererCacheCap = 24"))
     check("renderer drop-one exists", md.contains("static func dropRenderer(for messageId: UUID)"))
     check("renderer drop-all exists", md.contains("static func dropAllRenderers() -> Int"))
     check("child VMs created in the child pool",

@@ -8036,7 +8036,10 @@ struct SelectableMarkdownView: UIViewRepresentable {
     /// Renderers kept resident. Sized for "a long conversation the user is
     /// actively scrolling" — well past a screenful so scrolling back never
     /// re-parses, but far below the unbounded growth this replaces.
-    @MainActor private static let rendererCacheCap = 80
+    // Keep only a few screenfuls resident. Each renderer owns TextKit state
+    // and attachment caches; retaining 80 across a long iOS 15 transcript can
+    // push CoreGraphics into glyph-cache pressure before a warning arrives.
+    @MainActor private static let rendererCacheCap = 24
 
     /// Record a renderer as most-recently-used and trim the tail.
     @MainActor

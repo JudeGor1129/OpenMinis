@@ -618,12 +618,18 @@ final class ViewModelCache {
         for (sessionId, vm) in victims {
             evict(sessionId, vm: vm, reason: "memory warning")
         }
-        // [T-renderer-cache-bounded] The renderers survive VM eviction (they
-        // are keyed by message, on a static), so under real pressure they have
-        // to be dropped explicitly or the warning frees far less than it looks.
-        // Every VM that stays resident rebuilds its renderers lazily.
+        // Memory warnings must also release render-only state from VMs that
+        // cannot be evicted (the visible session and processing sessions).
+        // Their messages, drafts, and agent jobs stay resident; cached
+        // Markdown/NSAttributedString values are rebuilt lazily from content.
+        for vm in cache.values {
+            vm.releaseRenderState()
+        }
+        // The per-message renderers live in a separate static cache, so drain
+        // that too. This keeps the memory response effective without cancelling
+        // active work or discarding any conversation content.
         let renderers = SelectableMarkdownView.dropAllRenderers()
-        logger.info("🔄SESSION ViewModelCache memory-warning evicted \(victims.count) VM(s), \(self.cache.count) remain, dropped \(renderers) renderer(s)")
+        logger.info("🔄SESSION ViewModelCache memory-warning evicted \(victims.count) VM(s), \(self.cache.count) remain, released render state, dropped \(renderers) renderer(s)")
     }
 
     /// [T-vmcache-release] Evicting is a RELEASE, never a cancel.

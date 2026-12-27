@@ -623,6 +623,140 @@ private struct ChatVoiceIntentSignals: ViewModifier {
     }
 }
 
+private enum ChatContextCapacityPrompt: String, Identifiable {
+    case nearCapacity, full
+    var id: String { rawValue }
+}
+
+/// Keeps context-capacity choices out of the root alert/action-sheet storage.
+/// The sheet owns only its small prompt enum; the ViewModel remains the source
+/// of truth for the pending message and cancellation restores composer state.
+private struct ChatContextCapacityPresenter: ViewModifier {
+    @ObservedObject var vm: AIChatViewModel
+    @State private var prompt: ChatContextCapacityPrompt?
+    @State private var cancelWhenDismissed = true
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { synchronizePrompt() }
+            .onChange(of: vm.showCompactBeforeSendPrompt) { _ in synchronizePrompt() }
+            .onChange(of: vm.showContextExhaustedPrompt) { _ in synchronizePrompt() }
+            .sheet(item: $prompt, onDismiss: handleDismiss) { current in
+                ChatContextCapacitySheet(
+                    prompt: current,
+                    onCompactAndSend: {
+                        finishPrompt {
+                            vm.showCompactBeforeSendPrompt = false
+                            vm.compactAndSend()
+                        }
+                    },
+                    onAutoCompactAndSend: {
+                        finishPrompt {
+                            vm.autoCompactEnabled = true
+                            vm.showCompactBeforeSendPrompt = false
+                            vm.compactAndSend()
+                        }
+                    },
+                    onNewSession: {
+                        finishPrompt {
+                            cancelPendingSend()
+                            NotificationCenter.default.post(name: .newChatRequested, object: nil)
+                        }
+                    },
+                    onClearChat: {
+                        finishPrompt {
+                            cancelPendingSend()
+                            vm.clearChat()
+                        }
+                    },
+                    onCancel: {
+                        finishPrompt { cancelPendingSend() }
+                    }
+                )
+                .interactiveDismissDisabled()
+            }
+    }
+
+    private func synchronizePrompt() {
+        if vm.showContextExhaustedPrompt {
+            prompt = .full
+        } else if vm.showCompactBeforeSendPrompt {
+            prompt = .nearCapacity
+        } else {
+            prompt = nil
+        }
+    }
+
+    private func finishPrompt(_ action: () -> Void) {
+        cancelWhenDismissed = false
+        action()
+        prompt = nil
+    }
+
+    private func cancelPendingSend() {
+        vm.showCompactBeforeSendPrompt = false
+        vm.showContextExhaustedPrompt = false
+        vm.cancelCompactBeforeSend()
+    }
+
+    private func handleDismiss() {
+        if cancelWhenDismissed && (vm.showCompactBeforeSendPrompt || vm.showContextExhaustedPrompt) {
+            cancelPendingSend()
+        }
+        cancelWhenDismissed = true
+    }
+}
+
+private struct ChatContextCapacitySheet: View {
+    let prompt: ChatContextCapacityPrompt
+    let onCompactAndSend: () -> Void
+    let onAutoCompactAndSend: () -> Void
+    let onNewSession: () -> Void
+    let onClearChat: () -> Void
+    let onCancel: () -> Void
+
+    private var isFull: Bool { prompt == .full }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(AppLocalized(isFull ? "Context Full" : "Context Near Capacity"))
+                .font(.title2.weight(.semibold))
+            Text(AppLocalized(isFull
+                ? "The conversation context has reached its limit. Start a new session or clear the chat to continue."
+                : "Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on."))
+                .font(.body)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isFull {
+                actionButton("New Session", action: onNewSession)
+                actionButton("Clear Chat", destructive: true, action: onClearChat)
+            } else {
+                actionButton("Compact & Send", action: onCompactAndSend)
+                actionButton("Compact & Enable Auto-Compact", action: onAutoCompactAndSend)
+            }
+            Button(AppLocalized("Cancel"), action: onCancel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func actionButton(_ title: String, destructive: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(AppLocalized(title))
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .foregroundColor(destructive ? .red : .accentColor)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+}
+
 private enum ChatRootAlert: Identifiable {
     case forcePull, enhancedCache, taskRunning, clearChat
     case compactAbove(UUID), missingFile(String)
@@ -1411,47 +1545,7 @@ struct AIChatView: View {
                     dismissButton: .cancel(Text(AppLocalized("OK"))))
             }
         }
-        .confirmationDialog(
-            AppLocalized(vm.showContextExhaustedPrompt ? "Context Full" : "Context Near Capacity"),
-            isPresented: Binding(
-                get: { vm.showCompactBeforeSendPrompt || vm.showContextExhaustedPrompt },
-                set: { isPresented in
-                    if !isPresented {
-                        vm.showCompactBeforeSendPrompt = false
-                        vm.showContextExhaustedPrompt = false
-                        vm.cancelCompactBeforeSend()
-                    }
-                }
-            ),
-            titleVisibility: .visible
-        ) {
-            if vm.showContextExhaustedPrompt {
-                Button(AppLocalized("New Session")) {
-                    vm.showContextExhaustedPrompt = false
-                    vm.cancelCompactBeforeSend()
-                    NotificationCenter.default.post(name: .newChatRequested, object: nil)
-                }
-                Button(AppLocalized("Clear Chat"), role: .destructive) {
-                    vm.showContextExhaustedPrompt = false
-                    vm.cancelCompactBeforeSend()
-                    vm.clearChat()
-                }
-                Button(AppLocalized("Cancel"), role: .cancel) { vm.cancelCompactBeforeSend() }
-            } else {
-                Button(AppLocalized("Compact & Send")) { vm.compactAndSend() }
-                Button(AppLocalized("Compact & Enable Auto-Compact")) {
-                    vm.autoCompactEnabled = true
-                    vm.compactAndSend()
-                }
-                Button(AppLocalized("Cancel"), role: .cancel) { vm.cancelCompactBeforeSend() }
-            }
-        } message: {
-            if vm.showContextExhaustedPrompt {
-                Text(AppLocalized("The conversation context has reached its limit. Start a new session or clear the chat to continue."))
-            } else {
-                Text(AppLocalized("Conversation context is nearly full. Compact the history to free up space before sending. Enabling auto-compact will do this automatically from now on."))
-            }
-        }
+        .modifier(ChatContextCapacityPresenter(vm: vm))
         .offloadPermissionDialog()
         .environment(\.openMinisURL, OpenMinisURLAction { url in
             handleMinisURLTap(url)
@@ -7707,8 +7801,11 @@ struct MinisLegacyTranscript: View, Equatable {
     @State private var pageAnchors = MinisLegacyPageAnchors()
     @State private var pageRevision: UInt = 0
     @State private var loadingDatabasePage = false
-    private let displayPageSize = 64
-    private let displayPageStep = 64
+    // Keep the iOS 15 transcript window to 32 messages. This path uses
+    // a SwiftUI LazyVStack of UIKit text views; smaller windows bound live
+    // TextKit/CoreGraphics glyph state without truncating persisted history.
+    private let displayPageSize = 32
+    private let displayPageStep = 32
 
     /// The SwiftUI iOS 15 renderer uses the same complete VM history as the
     /// model, but only builds row views for the selected display window.

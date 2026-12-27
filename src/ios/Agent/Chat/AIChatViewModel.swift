@@ -8096,6 +8096,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     @MainActor
     func cacheAttributedString(for block: AssistantBlock) {
         guard !block.content.isEmpty else { return }
+        // iOS 15 uses LegacyContentView, which renders raw Markdown through
+        // SelectableMarkdownView and never consumes these prebuilt TextKit
+        // objects. Avoid retaining one parsed tree and attributed string per
+        // completed block on that memory-constrained path; the renderer can
+        // rebuild lazily from block.content when a row becomes visible.
+        guard #available(iOS 16.0, *) else { return }
         // [T-ios-markdown-rerender-burst] Persist the parsed MarkdownContent back
         // onto the block, not just the rendered attributed string. Previously
         // this parsed `MarkdownContent(prepared)` to render the attributed

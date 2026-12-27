@@ -21,7 +21,7 @@ probe = legacy.split('private struct MinisLegacyScrollFollow:', 1)[1]
 row = chat.split('private struct MinisLegacyTranscriptRow:', 1)[1]
 require('ForEach(rows.reversed())' in container and '.rotationEffect(.degrees(180))' in container,
         'latest paged messages must remain at native offset zero')
-require('private let displayPageSize = 64' in container and 'loadOlderDisplayPageIfNeeded' in container,
+require('private let displayPageSize = 32' in container and 'private let displayPageStep = 32' in container and 'loadOlderDisplayPageIfNeeded' in container,
         'iOS15 paginates rows without trimming the ViewModel history')
 require('Timer(' not in legacy and 'setContentOffset(' not in container and 'setContentOffset(' not in probe and 'scrollTo(' not in probe,
         'legacy viewport must never chase lazy numeric offsets or content growth')

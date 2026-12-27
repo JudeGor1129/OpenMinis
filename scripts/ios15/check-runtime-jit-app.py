@@ -93,6 +93,17 @@ def source_checks():
             # Preserve the previously reviewed context-cap/window coverage byte-for-byte.
             assert hashlib.sha256(current).hexdigest()=='4db0b6ecc9263756dc4f62088f8c709ce5bb32429cf46a9fbcd226e839181e0d', 'unreviewed ContextPolicyTests change'
             original=current
+        if p=='src/ios/MinisTests/Standalone/VMCachePoolTests.swift':
+            old_memory=b'    check("memory warning also drains renderers", life.contains("SelectableMarkdownView.dropAllRenderers()"))'
+            new_memory=(b'    check("memory warning releases resident render state and renderers",\n'
+                        b'          life.contains("for vm in cache.values {") && life.contains("vm.releaseRenderState()")\n'
+                        b'              && life.contains("SelectableMarkdownView.dropAllRenderers()"))')
+            old_cap=b'    check("renderer cache has a cap", md.contains("rendererCacheCap = 80"))'
+            new_cap=b'    check("renderer cache is tightly capped", md.contains("rendererCacheCap = 24"))'
+            assert original.count(old_memory)==1 and original.count(old_cap)==1, 'VM cache baseline drift'
+            expected=original.replace(old_memory,new_memory,1).replace(old_cap,new_cap,1)
+            assert current==expected, 'unreviewed VM cache test change'
+            current=current.replace(new_memory,old_memory,1).replace(new_cap,old_cap,1)
         if p=='src/ios/MinisTests/Standalone/ContextMeasureOutboundTests.swift':
             # Only the outbound prompt variable and removal of retired Skill hooks change.
             old=(b'          vm.contains("contextFixedTokens = fixedContextCache.measure(systemPrompt: userSystemPrompt, tools: tools)")\n'
