@@ -746,7 +746,7 @@ private struct ChatContextCapacitySheet: View {
     private func actionButton(_ title: String, destructive: Bool = false,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(AppLocalized(title))
+            Text(AppLocalized(String.LocalizationValue(title)))
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
