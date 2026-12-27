@@ -947,6 +947,7 @@ struct AIChatView: View {
     /// In-app compiler console, opened from the "…" menu (编译器). Terminal-free.
     @State private var showBuildConsole = false
     @State private var showAttachmentMenu = false
+    @State private var pendingAttachmentDestination: ChatAttachmentDestination?
     @State private var isDropTargeted = false
     @State private var showCamera = false
     @State private var showPhotoPicker = false
@@ -3810,7 +3811,17 @@ struct AIChatView: View {
     /// Attachment "+" button.
     /// iOS 16's Menu has a vertical alignment bug inside HStack that causes it
     /// to sit higher than sibling buttons when the keyboard is up.
-    /// Use confirmationDialog on iOS 16, Menu on iOS 17+.
+    /// Use a bottom sheet on iOS 16, Menu on iOS 17+.
+    private func presentPendingAttachmentDestination() {
+        guard let destination = pendingAttachmentDestination else { return }
+        pendingAttachmentDestination = nil
+        switch destination {
+        case .camera: showCamera = true
+        case .photos: showPhotoPicker = true
+        case .file: showDocumentPicker = true
+        }
+    }
+
     @ViewBuilder
     private var attachmentMenuButton: some View {
         // [T-ios-voiceover-labels] Labelled on the shared `icon` so both the
@@ -3837,19 +3848,19 @@ struct AIChatView: View {
             Button { showAttachmentMenu = true } label: {
                 icon
             }
-            .sheet(isPresented: $showAttachmentMenu) {
+            .sheet(isPresented: $showAttachmentMenu, onDismiss: presentPendingAttachmentDestination) {
                 AttachmentChoiceSheet(
                     onCamera: {
+                        pendingAttachmentDestination = .camera
                         showAttachmentMenu = false
-                        showCamera = true
                     },
                     onPhotos: {
+                        pendingAttachmentDestination = .photos
                         showAttachmentMenu = false
-                        showPhotoPicker = true
                     },
                     onFile: {
+                        pendingAttachmentDestination = .file
                         showAttachmentMenu = false
-                        showDocumentPicker = true
                     },
                     onCancel: { showAttachmentMenu = false }
                 )
@@ -5894,6 +5905,15 @@ private struct ProviderImportPromptModifier: ViewModifier {
     }
 }
 
+private enum ChatAttachmentDestination {
+    case camera, photos, file
+}
+
+private enum ChatStopConfirmation: String, Identifiable {
+    case delegated, scheduled
+    var id: String { rawValue }
+}
+
 // MARK: - Attachment Choice Bottom Sheet
 
 private struct AttachmentChoiceSheet: View {
@@ -7644,10 +7664,7 @@ private struct ChatSendButton: View {
 
     @ObservedObject private var jobs = AgentJobRegistry.shared
 
-    /// [T-scheduled-stop-confirm] Confirmation before Stop takes this
-    /// conversation's timers down with the reply.
-    @State private var showScheduledStopConfirm = false
-    @State private var showStopChoice = false
+    @State private var activeStopConfirmation: ChatStopConfirmation?
 
     /// True when this conversation owns a timer that will still fire.
     private var hasLiveScheduled: Bool {
@@ -7689,9 +7706,9 @@ private struct ChatSendButton: View {
                 // ONLY when there is actually one to lose; a plain "stop the
                 // reply" keeps its immediate, un-prompted behaviour.
                 if hasLiveScheduled {
-                    showScheduledStopConfirm = true
+                    activeStopConfirmation = .scheduled
                 } else if hasRunningSubAgent {
-                    showStopChoice = true
+                    activeStopConfirmation = .delegated
                 } else {
                     vm.cancel()
                 }
@@ -7705,30 +7722,32 @@ private struct ChatSendButton: View {
             // to a different action (New Chat from the "…" menu), so the two
             // can never contend — they are driven by separate flags and
             // separate user gestures.
-            .sheet(isPresented: $showStopChoice) {
-                ChatStopChoiceSheet(
-                    onStopAll: {
-                        showStopChoice = false
-                        if let sid = vm.sessionId {
-                            _ = AgentJobRegistry.shared.cancelAll(parent: sid, reason: "user_stop_all", silent: true)
-                        }
-                        vm.cancel()
-                    },
-                    onStopCurrent: {
-                        showStopChoice = false
-                        vm.cancel()
-                    },
-                    onCancel: { showStopChoice = false }
-                )
-            }
-            .sheet(isPresented: $showScheduledStopConfirm) {
-                ScheduledStopConfirmationSheet(
-                    onStop: {
-                        showScheduledStopConfirm = false
-                        vm.cancel()
-                    },
-                    onCancel: { showScheduledStopConfirm = false }
-                )
+            .sheet(item: $activeStopConfirmation) { confirmation in
+                switch confirmation {
+                case .delegated:
+                    ChatStopChoiceSheet(
+                        onStopAll: {
+                            activeStopConfirmation = nil
+                            if let sid = vm.sessionId {
+                                _ = AgentJobRegistry.shared.cancelAll(parent: sid, reason: "user_stop_all", silent: true)
+                            }
+                            vm.cancel()
+                        },
+                        onStopCurrent: {
+                            activeStopConfirmation = nil
+                            vm.cancel()
+                        },
+                        onCancel: { activeStopConfirmation = nil }
+                    )
+                case .scheduled:
+                    ScheduledStopConfirmationSheet(
+                        onStop: {
+                            activeStopConfirmation = nil
+                            vm.cancel()
+                        },
+                        onCancel: { activeStopConfirmation = nil }
+                    )
+                }
             }
             .accessibilityLabel(vm.isProcessing
                 ? Text("Stop generating", comment: "VoiceOver label for the stop button")

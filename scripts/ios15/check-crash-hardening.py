@@ -18,6 +18,12 @@ def main():
     assert "vm.cancelCompactBeforeSend()" in context and "vm.showContextExhaustedPrompt = false" in context
     assert "vm.compactAndSend()" in context and "vm.autoCompactEnabled = true" in context
     assert ".confirmationDialog(\n            AppLocalized(vm.showContextExhaustedPrompt" not in chat
+    assert ".sheet(isPresented: $showAttachmentMenu, onDismiss: presentPendingAttachmentDestination)" in chat
+    assert "private struct AttachmentChoiceSheet: View" in chat
+    assert "private enum ChatStopConfirmation: String, Identifiable" in chat
+    assert ".sheet(item: $activeStopConfirmation) { confirmation in" in chat
+    assert ".confirmationDialog(" not in chat
+    assert "showScheduledStopConfirm" not in chat and "showStopChoice" not in chat
     monitor = between(chat, "class SystemResourceMonitor", "// MARK: - Main View")
     assert "guard timer == nil else { return }" in monitor
     assert "DispatchQueue.main.async" not in monitor
