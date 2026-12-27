@@ -117,6 +117,14 @@ def source_checks():
             new_window = b'.map { String(compaction[$0.upperBound...].prefix(8_000)) } ?? ""'
             assert expected.count(old_window) == 1 and current == expected.replace(old_window, new_window, 1), 'unreviewed context measurement fixture drift'
             original=current
+        elif p=='src/ios/MinisTests/ShareBufferTargetingTests.swift':
+            # Pin the reviewed per-destination queue regression tests byte-for-byte.
+            assert hashlib.sha256(current).hexdigest()=='5ba6dc4aa1df59a096bea6e090d906487ee1a4bcd720d01d8150ed28e1c0da59', 'unreviewed share-targeting test change'
+            original=current
+        elif p=='src/ios/MinisTests/Standalone/PendingShareRecoveryTests.swift':
+            # Pin the reviewed standalone queue model and explicit picker routing checks.
+            assert hashlib.sha256(current).hexdigest()=='b210069bb0600701fbe7fb549b3d36dde99b9b16cce5377734d39ff171f604c2', 'unreviewed pending-share recovery test change'
+            original=current
         elif p=='src/ios/MinisTests/Standalone/ClaudeOAuthTokenRequestTests.swift':
             old=b'"claude-cli/2.1.280 (external, cli)"'
             new=b'"claude-cli/2.1.321 (external, cli)"'
