@@ -15,7 +15,8 @@ grep -q 'setWorkspaceDirectory' "$router"
 grep -q 'workspaceDirectory(for sid:' "$router"
 grep -q 'sessionWorkspaceDirectory' src/ios/Agent/Chat/AIChatViewModel.swift
 grep -q '(sessionWorkspaceDirectory, Self.minisWorkspaceLinuxDir)' src/ios/Agent/Chat/AIChatViewModel+Offloading.swift
-grep -q 'rootPath: vm.sessionWorkspaceDirectory' src/ios/Views/Chat/AIChatView.swift
+grep -q 'let workspace = (vm.sessionId != nil || vm.initialGroupId != nil)' src/ios/Views/Chat/AIChatView.swift
+grep -q 'FileBrowserView(rootPath: workspace ?? base,' src/ios/Views/Chat/AIChatView.swift
 grep -q '删除分组时如何处理工作区' "$view"
 grep -q '保留工作区' "$view"
 grep -q '删除工作区' "$view"
