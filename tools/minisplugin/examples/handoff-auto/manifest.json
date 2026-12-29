@@ -1,0 +1,21 @@
+{
+  "api": 4,
+  "id": "handoff95.turns",
+  "name": "95轮自动交接",
+  "author": "Minis 用户插件",
+  "version": "2.0.0",
+  "permissions": ["command", "handoff", "draft"],
+  "handoff": {"thresholdKey":"target", "unitKey":"unit"},
+  "settings": [
+    {"key":"target", "kind":"integer", "label":"每个会话达到多少轮后交接", "min":1, "max":1000, "value":"95"},
+    {"key":"unit", "kind":"choice", "label":"step 模型轮次 / turn 完整问答", "options":["step","turn"], "value":"step"}
+  ],
+  "commands": [
+    {"name":"handoffstatus", "description":"查看当前会话进度", "input":false, "action":{"kind":"handoffStatus", "text":"-"}},
+    {"name":"handoffopen", "description":"查看本会话最近一次成功的自动交接", "input":false, "action":{"kind":"handoffOpen", "text":"-"}},
+    {"name":"handoffreset", "description":"清零当前会话计数，保留已保存的摘要", "input":false, "action":{"kind":"handoffReset", "text":"-"}},
+    {"name":"handoff95", "description":"提前手动交接：仅填入提示词草稿", "input":false, "action":{"kind":"draft", "text":"请只整理当前会话的进度交接摘要，分为目标、已确认约束、完成事项与文件、实测结果、阻塞和下一步。区分事实与待核实事项，不输出凭据。"}}
+  ],
+  "tools": [],
+  "events": []
+}

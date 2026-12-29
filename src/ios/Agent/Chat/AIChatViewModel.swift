@@ -1366,6 +1366,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Task-scoped group defaults. Refreshed before each task, not from the
     /// foreground session, so concurrent conversations never share this state.
     let pluginDraftID = UUID().uuidString
+    // A completed handoff holds queued prompts until the next explicit send/resume.
+    var pluginQueueHeld = false
     @Published var pluginNotice: PluginNotice?
     @Published var pluginFileRequest: PluginFileRequest?
     @Published var pluginFolder: String?
@@ -5261,7 +5263,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// arrivals (below) doesn't trip the reentrancy guard — that guard only
     /// gates cross-Task duplicate entry, which all goes through the wrapper.
     private func drainQueuedPromptsInner() async {
-        while !self.userDidCancel && !self.promptQueue.isEmpty {
+        while !pluginQueueHeld && !self.userDidCancel && !self.promptQueue.isEmpty {
             // If the Task itself is cancelled (e.g. user tapped stop), don't
             // consume queue items — resumeQueueAfterCancel() handles them
             // in a fresh Task.
@@ -5396,7 +5398,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         // Yield once to let any last-moment enqueuePrompt() calls execute
         await Task.yield()
-        if !Task.isCancelled && !self.userDidCancel && !self.promptQueue.isEmpty {
+        if !pluginQueueHeld && !Task.isCancelled && !self.userDidCancel && !self.promptQueue.isEmpty {
             logger.info("📨[DRAIN] Late arrivals after yield: \(self.promptQueue.count)")
             // Recurse on the INNER worker (we already hold the reentrancy guard)
             // so late-arrival handling isn't skipped by our own guard.
@@ -6100,6 +6102,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         let loopSetupStart = CFAbsoluteTimeGetCurrent()
         await refreshGroupContext()
+        pluginQueueHeld = false
+        if pluginNotice?.handoff == true { pluginNotice = nil }
         let pluginTurn = UUID()
         let pluginStart = pluginContext
         let pluginRevision = PluginCenter.shared.revision
@@ -7651,6 +7655,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // made it read as in-loop context for this turn. Errors above
                 // (canResume true) still inject: the user's new message takes
                 // precedence over a stale interrupted-banner from this finished turn.
+                if !canResume, msgIdx < messages.count, messages[msgIdx].error == nil,
+                   assistantAgentIdx < agentHistory.count,
+                   await pluginHandoffBoundary(pluginStart, revision: pluginRevision,
+                       boundary: agentHistory[assistantAgentIdx].dbMessageId, finalAnswer: true, modelID: activeEntryId) {
+                    break loopLabel
+                }
                 if await injectQueuedPromptsAsNewTurn(
                     msgIdx: &msgIdx,
                     committedBlockCount: &committedBlockCount,
@@ -7994,6 +8004,20 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // interrupt. Job results (`deferUntilIdle`) stay queued and ride
             // the finish-branch injection once this turn's plan has converged
             // — the parent's own long tool chain runs to completion first.
+            // Never interrupt a tool batch. Persist its paired results before pausing,
+            // and do not inject or drain queued user prompts into the handoff request.
+            if stopReason == .toolUse, toolResultAgentIdx < agentHistory.count,
+               await pluginHandoffBoundary(pluginStart, revision: pluginRevision,
+                   boundary: agentHistory[toolResultAgentIdx].dbMessageId, finalAnswer: false, modelID: activeEntryId) {
+                guard msgIdx < messages.count else { return }
+                self.prevCommittedBlockCount = self.committedBlockCount
+                committedBlockCount = messages[msgIdx].blocks.count
+                self.committedBlockCount = committedBlockCount
+                canResume = true
+                hitTurnLimit = false
+                break loopLabel
+            }
+
             if promptQueue.contains(where: { !$0.deferUntilIdle }) {
                 logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn")
                 self.prevCommittedBlockCount = self.committedBlockCount

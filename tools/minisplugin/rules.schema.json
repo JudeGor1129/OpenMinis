@@ -42,7 +42,10 @@
                 "enum": [
                   "card",
                   "draft",
-                  "store"
+                  "store",
+                  "handoffStatus",
+                  "handoffReset",
+                  "handoffOpen"
                 ]
               },
               "text": {
@@ -162,6 +165,55 @@
                       ]
                     }
                   }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "handoffStatus",
+                        "handoffReset",
+                        "handoffOpen"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "file": false,
+                "input": {
+                  "enum": [
+                    false
+                  ]
+                },
+                "action": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "text"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "handoffStatus",
+                        "handoffReset",
+                        "handoffOpen"
+                      ]
+                    },
+                    "text": {
+                      "enum": [
+                        "-"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }

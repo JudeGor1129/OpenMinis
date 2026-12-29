@@ -31,6 +31,7 @@ enum ContainerLocator { static let applicationSupportDirectory = URL(fileURLWith
             fatalError("stale binding accepted")
         } catch let failure as PluginFailure { precondition(failure.code == "E_STALE") }
         try await SDK3Tests.run(dir)
+        try await SDK4Tests.run(dir)
         try await PluginStressTests.run(dir)
         try host.suspend(true)
         precondition(!host.active)

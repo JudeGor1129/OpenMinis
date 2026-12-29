@@ -702,7 +702,7 @@ private struct LegacyContentView: View {
                     guard petNavigationIdentity == next, scenePhase == .active else { return }
                     if target.hasPrefix("__new__") {
                         draftID = target
-                        draftGroupId = nil
+                        draftGroupId = target.range(of: "__grp__").map { String(target[$0.upperBound...]) }
                         showingDraft = true
                     } else {
                         openedSessionID = target

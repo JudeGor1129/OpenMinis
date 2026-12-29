@@ -68,11 +68,14 @@ struct PluginManifest: Codable, Identifiable {
     let commands: [Command]
     let tools: [Tool]
     let events: [Event]
+    struct Handoff: Codable { let thresholdKey, unitKey: String }
+    var handoff: Handoff? = nil
+    static let handoffCommands: Set<String> = ["handoffStatus", "handoffReset", "handoffOpen"]
 
     static func parse(_ data: Data) throws -> Self {
         guard data.count <= 65536,
               let value = try? JSONDecoder().decode(Self.self, from: data) else { throw PluginFailure.invalid }
-        guard (1...3).contains(value.api) else { throw PluginFailure("E_API", "此版本支持 API 1、2 和 3。") }
+        guard (1...4).contains(value.api) else { throw PluginFailure("E_API", "此版本支持 API 1 至 4。") }
         // The archive reader has already checked duplicate keys and nesting.
         // Reject unknown members everywhere, including inside a nested action.
         let original = try JSONSerialization.jsonObject(with: data) as? NSDictionary
@@ -98,28 +101,36 @@ struct PluginManifest: Codable, Identifiable {
         let digit = "(0|[1-9][0-9]{0,3})"
         guard matches(id, "[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}"),
               matches(version, "\(digit)[.]\(digit)[.]\(digit)"), label(name), label(author),
-              !commands.isEmpty || !tools.isEmpty || !events.isEmpty,
-              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= (api == 3 ? 6 : 1),
+              handoff != nil || !commands.isEmpty || !tools.isEmpty || !events.isEmpty,
+              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= (api >= 3 ? 6 : 1),
               Set(events.map(\.name)).count == events.count,
-              settings.allSatisfy({ label($0.label) && $0.accepts($0.value) && (api == 3 || $0.kind == nil) }) else { throw PluginFailure.invalid }
+              settings.allSatisfy({ label($0.label) && $0.accepts($0.value) && (api >= 3 || $0.kind == nil) }) else { throw PluginFailure.invalid }
         let reserved = Set(["clear", "compact", "memory", "thinking", "remember", "forget"])
         guard reserved.isDisjoint(with: commands.map(\.name)) else {
             throw PluginFailure("E_CONFLICT", "命令与内置功能重名，请改名。")
         }
         var needed = Set<String>()
+        if let spec = handoff {
+            guard api == 4,
+                  let n = settings.first(where: { $0.key == spec.thresholdKey }), n.kind == "integer",
+                  let low = n.min, let high = n.max, low >= 1, high <= 1000,
+                  let unit = settings.first(where: { $0.key == spec.unitKey }), unit.kind == "choice",
+                  unit.options?.sorted() == ["step", "turn"] else { throw PluginFailure.invalid }
+            needed.insert("handoff")
+        }
         func validateFields(_ fields: [Field]?) throws {
             guard let fields else { return }
-            guard api == 3, aliases(fields.map(\.name)), fields.contains(where: { $0.required }),
+            guard api >= 3, aliases(fields.map(\.name)), fields.contains(where: { $0.required }),
                   fields.allSatisfy({ label($0.description, 200) && ["string","integer","number","boolean"].contains($0.type) }) else {
                 throw PluginFailure("E_SCHEMA", "工具字段必须唯一并指定类型，每组至少有一个必填字段。")
             }
         }
         func check(_ rule: Action, _ kinds: [String], _ origin: String, input: Bool, args: [Field]? = nil) throws {
             if let c = rule.condition {
-                guard api == 3, settings.first(where: { $0.key == c.key })?.accepts(c.equals) == true else { throw PluginFailure.invalid }
+                guard api >= 3, settings.first(where: { $0.key == c.key })?.accepts(c.equals) == true else { throw PluginFailure.invalid }
             }
             if rule.style != nil || rule.title != nil {
-                guard api == 3, rule.kind == "card", ["info","success","warning"].contains(rule.style ?? "info"),
+                guard api >= 3, rule.kind == "card", ["info","success","warning"].contains(rule.style ?? "info"),
                       label(rule.title ?? name) else { throw PluginFailure.invalid }
             }
             guard kinds.contains(rule.kind), !rule.text.isEmpty, Self.validText(rule.text, 2048, multiline: true) else {
@@ -133,7 +144,7 @@ struct PluginManifest: Codable, Identifiable {
             if rule.kind == "draft" { needed.insert("draft") }
             if rule.kind == "store" { needed.insert("storage") }
             _ = try rule.render { key in
-                if key == "event" && origin == "event" && api == 3 { return "" }
+                if key == "event" && origin == "event" && api >= 3 { return "" }
                 if args?.contains(where: { key == "arg." + $0.name }) == true { return "" }
                 if key == "state" && origin != "model" { needed.insert("storage"); return "" }
                 if key == "status" && origin == "event" || key == "input" && input { return "" }
@@ -143,8 +154,16 @@ struct PluginManifest: Codable, Identifiable {
         }
         for command in commands {
             guard label(command.description, 200) else { throw PluginFailure.invalid }
+            let action = command.action
+            if Self.handoffCommands.contains(action.kind) {
+                guard handoff != nil, !command.input, command.file == nil,
+                      action.text == "-", action.script == nil, action.title == nil,
+                      action.style == nil, action.condition == nil else { throw PluginFailure.invalid }
+                needed.insert("command")
+                continue
+            }
             if let file = command.file {
-                guard api == 3, file, command.input, command.action.kind == "card" else { throw PluginFailure.invalid }
+                guard api >= 3, file, command.input, command.action.kind == "card" else { throw PluginFailure.invalid }
                 needed.insert("file")
             }
             try check(command.action, ["card", "draft", "store"], "command", input: command.input)
@@ -155,7 +174,7 @@ struct PluginManifest: Codable, Identifiable {
             try check(tool.action, ["return"], "model", input: true, args: tool.parameters)
         }
         for event in events {
-            guard api == 3 || event.name == "turn.ended", let states = Self.eventStates[event.name],
+            guard api >= 3 || event.name == "turn.ended", let states = Self.eventStates[event.name],
                   event.when == "always" || states.contains(event.when) else { throw PluginFailure.invalid }
             try check(event.action, ["store", "card"], "event", input: false)
         }

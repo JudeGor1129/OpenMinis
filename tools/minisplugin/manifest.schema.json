@@ -17,7 +17,8 @@
       "enum": [
         1,
         2,
-        3
+        3,
+        4
       ]
     },
     "id": {
@@ -52,10 +53,11 @@
           "draft",
           "event",
           "storage",
-          "file"
+          "file",
+          "handoff"
         ]
       },
-      "maxItems": 7,
+      "maxItems": 8,
       "minItems": 1,
       "uniqueItems": true
     },
@@ -248,7 +250,10 @@
                 "enum": [
                   "card",
                   "draft",
-                  "store"
+                  "store",
+                  "handoffStatus",
+                  "handoffReset",
+                  "handoffOpen"
                 ]
               },
               "text": {
@@ -368,6 +373,55 @@
                       ]
                     }
                   }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "handoffStatus",
+                        "handoffReset",
+                        "handoffOpen"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "file": false,
+                "input": {
+                  "enum": [
+                    false
+                  ]
+                },
+                "action": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "text"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "handoffStatus",
+                        "handoffReset",
+                        "handoffOpen"
+                      ]
+                    },
+                    "text": {
+                      "enum": [
+                        "-"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }
@@ -846,6 +900,28 @@
       },
       "maxItems": 6
     },
+    "handoff": {
+      "type": "object",
+      "required": [
+        "thresholdKey",
+        "unitKey"
+      ],
+      "properties": {
+        "thresholdKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[a-z][a-z0-9_]{0,15}$"
+        },
+        "unitKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[a-z][a-z0-9_]{0,15}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "rulesFile": {
       "enum": [
         "rules.json"
@@ -1039,29 +1115,81 @@
         }
       },
       "else": {
-        "anyOf": [
-          {
-            "properties": {
-              "commands": {
-                "minItems": 1
+        "if": {
+          "required": [
+            "handoff"
+          ]
+        },
+        "then": {},
+        "else": {
+          "anyOf": [
+            {
+              "properties": {
+                "commands": {
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "properties": {
+                "tools": {
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "properties": {
+                "events": {
+                  "minItems": 1
+                }
               }
             }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "handoff"
+        ]
+      },
+      "then": {
+        "properties": {
+          "api": {
+            "enum": [
+              4
+            ]
           },
-          {
-            "properties": {
-              "tools": {
-                "minItems": 1
-              }
+          "permissions": {
+            "contains": {
+              "enum": [
+                "handoff"
+              ]
             }
-          },
-          {
-            "properties": {
-              "events": {
-                "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "commands": {
+            "items": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "draft",
+                        "card",
+                        "store"
+                      ]
+                    }
+                  }
+                }
               }
             }
           }
-        ]
+        }
       }
     }
   ]

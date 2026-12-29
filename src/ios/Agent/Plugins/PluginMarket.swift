@@ -105,6 +105,7 @@ extension PluginCenter {
             if a.grants.contains("model") { count += m.tools.count }
             for b in items where b.id < a.id && (a.global || b.global || !a.groups.isDisjoint(with: b.groups)) {
                 let other = try disk.manifest(b)
+                guard m.handoff == nil || other.handoff == nil else { throw PluginFailure.handoffConflict }
                 guard Set(m.commands.map(\.name)).isDisjoint(with: other.commands.map(\.name)),
                       Set(m.tools.map(\.name)).isDisjoint(with: other.tools.map(\.name)) else {
                     throw PluginFailure("E_CONFLICT", "预设内有重名命令或工具。")

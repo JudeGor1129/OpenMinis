@@ -192,7 +192,11 @@ final class PluginCenter: ObservableObject {
         if e.enabledSomewhere && !index.suspended { loaded[e.digest] = item }
         return item
     }
-    private func invalidate() { cancelEvents(); loaded.removeAll(); revision = UUID() }
+    private var handoffJobs = [String: Task<String, Error>]()
+    private func invalidate() {
+        for job in handoffJobs.values { job.cancel() }
+        cancelEvents(); loaded.removeAll(); revision = UUID()
+    }
     func trim() { loaded.removeAll(); records = Array(records.prefix(10)) }
     func commit(_ next: PluginIndex) throws {
         guard !readOnly else { throw PluginFailure.io }
@@ -251,7 +255,7 @@ final class PluginCenter: ObservableObject {
             let m = try disk.manifest(e)
             guard e.enabledSomewhere, Set(m.permissions).isSuperset(of: e.grants),
                   Set(m.permissions).subtracting(["model"]).isSubset(of: e.grants),
-                  !m.commands.isEmpty || !m.events.isEmpty || e.grants.contains("model") else {
+                  m.handoff != nil || !m.commands.isEmpty || !m.events.isEmpty || e.grants.contains("model") else {
                 throw PluginFailure("E_PERMISSION", "请选择范围并确认所需权限。仅工具插件需要模型授权。")
             }
             var n = 0, tools = 0
@@ -260,6 +264,7 @@ final class PluginCenter: ObservableObject {
                 let om = try manifest(other)
                 if other.grants.contains("model") { tools += om.tools.count }
                 guard e.global || other.global || !e.groups.isDisjoint(with: other.groups) else { continue }
+                guard m.handoff == nil || om.handoff == nil else { throw PluginFailure.handoffConflict }
                 if !Set(om.commands.map(\.name)).isDisjoint(with: m.commands.map(\.name)) || !Set(om.tools.map(\.name)).isDisjoint(with: m.tools.map(\.name)) {
                     throw PluginFailure("E_CONFLICT", "与 \(other.id) 的命令或工具重名，请更换名称或范围。")
                 }
@@ -279,8 +284,9 @@ final class PluginCenter: ObservableObject {
         if erase { try clear(e.id) }
     }
     func clear(_ id: String) throws {
-        let url = disk.dataRoot(id)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        for url in [disk.dataRoot(id), disk.handoffRoot(id)] where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
         invalidate()
     }
     func settings(_ id: String, scope: String, fields: [String:String]) throws {
@@ -318,6 +324,8 @@ final class PluginCenter: ObservableObject {
         switch trigger {
         case .command(let name):
             guard let c = b.m.commands.first(where: { $0.name == name }), entry.grants.contains("command") else { throw PluginFailure.stale }
+            // Only the host's local chat command router can perform these actions.
+            guard !PluginManifest.handoffCommands.contains(c.action.kind) else { throw PluginFailure.stale }
             if c.file == true {
                 guard lease != nil, entry.grants.contains("file"), input.isEmpty else { throw PluginFailure.stale }
                 fileCommand = c.name
@@ -417,5 +425,149 @@ final class PluginCenter: ObservableObject {
             guard now - (last[slot] ?? -10) >= 1 else { return false }
             last[slot] = now; return true
         }
+    }
+}
+
+// MARK: - SDK 4: declarative handoff. Never serialize chat data into PluginSDK.
+extension PluginFailure {
+    static let handoffConflict = PluginFailure("E_CONFLICT", "同一范围只能启用一个自动交接插件。")
+}
+
+struct PluginHandoffProgress: Codable {
+    var unit: String
+    var count = 0
+    var lastBoundary: String?
+}
+
+struct PluginHandoffPlan {
+    let binding: PluginBinding
+    let threshold: Int
+    let unit: String
+    let directory: URL
+    var counter: URL { directory.appendingPathComponent("count.json") }
+    var document: URL { directory.appendingPathComponent("PROJECT_STATE.md") }
+    var label: String { unit == "step" ? "模型轮次" : "对话回合" }
+}
+
+extension PluginDisk {
+    func handoffRoot(_ id: String) -> URL {
+        root.appendingPathComponent("handoffs").appendingPathComponent(Self.hash(Data(id.utf8)))
+    }
+    func progress(_ plan: PluginHandoffPlan) throws -> PluginHandoffProgress {
+        if FileManager.default.fileExists(atPath: plan.counter.path) {
+            let p = try JSONDecoder().decode(PluginHandoffProgress.self, from: Self.read(plan.counter, limit: 1024))
+            guard (0...1000).contains(p.count) else { throw PluginFailure.io }
+            if p.unit == plan.unit { return p }
+        }
+        return PluginHandoffProgress(unit: plan.unit)
+    }
+    func latest(_ plan: PluginHandoffPlan) throws -> String? {
+        guard FileManager.default.fileExists(atPath: plan.document.path) else { return nil }
+        let data = try Self.read(plan.document, limit: 65536)
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { throw PluginFailure.io }
+        return text
+    }
+}
+
+extension PluginCenter {
+    func handoffPlan(_ context: PluginContext) throws -> PluginHandoffPlan? {
+        guard active, !context.session.isEmpty, !paused.contains(context.session),
+              index.entries.values.contains(where: { $0.includes(context) && $0.grants.contains("handoff") }) else { return nil }
+        let choices = registrations(context).filter { $0.m.handoff != nil }
+        guard choices.count <= 1 else { throw PluginFailure.handoffConflict }
+        guard let b = choices.first, let rule = b.m.handoff else { return nil }
+        let fields = try disk.values(b.m.id, context.scope).fields
+        func value(_ key: String) -> String { b.m.settings.first { $0.key == key }?.resolved(fields) ?? "" }
+        let unit = value(rule.unitKey)
+        guard let threshold = Int(value(rule.thresholdKey)), (1...1000).contains(threshold),
+              ["turn", "step"].contains(unit) else { throw PluginFailure.invalid }
+        let key = PluginDisk.hash(Data((context.scope + "\u{0}" + context.session).utf8))
+        return PluginHandoffPlan(binding: b, threshold: threshold, unit: unit,
+                                 directory: disk.handoffRoot(b.m.id).appendingPathComponent(key))
+    }
+
+    private func checkHandoff(_ plan: PluginHandoffPlan) throws {
+        let b = plan.binding
+        guard !Task.isCancelled, active, !paused.contains(b.context.session),
+              registrations(b.context).contains(where: { $0.m.id == b.m.id && $0.token == b.token && $0.m.handoff != nil })
+        else { throw PluginFailure.stale }
+    }
+
+    func handoffCommand(_ b: PluginBinding, command: String) throws -> (String, String?) {
+        guard let spec = b.m.commands.first(where: { $0.name == command }),
+              let plan = try handoffPlan(b.context), plan.binding.m.id == b.m.id,
+              plan.binding.token == b.token else { throw PluginFailure.stale }
+        try checkHandoff(plan)
+        switch spec.action.kind {
+        case "handoffStatus":
+            let progress = try disk.progress(plan)
+            return ("本会话 · \(plan.label) \(progress.count)/\(plan.threshold)", nil)
+        case "handoffReset":
+            guard handoffJobs[b.context.session] == nil else { throw PluginFailure.stale }
+            try disk.put(JSONEncoder().encode(PluginHandoffProgress(unit: plan.unit)), at: plan.counter)
+            return ("本会话计数已清零，已有摘要保留。", nil)
+        case "handoffOpen":
+            guard let text = try disk.latest(plan) else { return ("本会话尚无交接文档。", nil) }
+            return ("PROJECT_STATE.md · 最近一次成功的交接", text)
+        default: throw PluginFailure.invalid
+        }
+    }
+
+    // One durable tick per completed assistant response, not per tool or network retry.
+    // Returns true only when this loop must stop before sending another request.
+    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool) throws -> Bool {
+        try checkHandoff(plan)
+        guard plan.unit == "step" || finalAnswer else { return false }
+        if handoffJobs[plan.binding.context.session] != nil { throw PluginFailure.stale }
+        var p = try disk.progress(plan)
+        let stamp = PluginDisk.hash(Data(boundary.utf8))
+        guard p.lastBoundary != stamp else { return false }
+        p.lastBoundary = stamp
+        p.count = min(plan.threshold, p.count + 1)
+        try disk.put(JSONEncoder().encode(p), at: plan.counter)
+        return p.count >= plan.threshold
+    }
+
+    // Reserve the session until the provider completes. Never grant a script access
+    // to the summary, a path, custom instructions or a model-routing primitive.
+    func finishHandoff(_ plan: PluginHandoffPlan,
+                       current: @escaping @MainActor () async -> Bool,
+                       summarize: @escaping @MainActor () async throws -> String) async throws -> String {
+        let b = plan.binding, session = plan.binding.context.session
+        try checkHandoff(plan)
+        var progress = try disk.progress(plan)
+        guard progress.count >= plan.threshold, handoffJobs[session] == nil,
+              ProcessInfo.processInfo.systemUptime >= coolingUntil else { throw PluginFailure.stale }
+        let job = Task<String, Error> { @MainActor in
+            guard await current() else { throw PluginFailure.stale }
+            try self.checkHandoff(plan)
+            return try await summarize()
+        }
+        handoffJobs[session] = job
+        let started = ProcessInfo.processInfo.systemUptime
+        var result = "未完成"
+        let deadline = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 180_000_000_000) } catch { return }
+            job.cancel()
+        }
+        defer {
+            deadline.cancel()
+            handoffJobs[session] = nil
+            records.insert(PluginRecord(plugin: b.m.id, version: b.m.version, reason: "自动交接", result: result,
+                ms: Int((ProcessInfo.processInfo.systemUptime - started) * 1000)), at: 0)
+            if records.count > 100 { records.removeLast() }
+        }
+        let output = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
+        guard !job.isCancelled, await current(), !job.isCancelled else { throw PluginFailure.stale }
+        try checkHandoff(plan)
+        let body = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty, !body.utf8.contains(0), body.utf8.count <= 48000 else { throw PluginFailure.invalid }
+        let text = "# 进度交接 · \(plan.threshold) \(plan.label)\n\n\(ISO8601DateFormatter().string(from: Date()))\n\n" + body + "\n"
+        try disk.put(Data(text.utf8), at: plan.document)
+        guard try disk.latest(plan) == text else { throw PluginFailure.io }
+        progress.count = 0
+        try disk.put(JSONEncoder().encode(progress), at: plan.counter)
+        result = "已保存"
+        return text
     }
 }

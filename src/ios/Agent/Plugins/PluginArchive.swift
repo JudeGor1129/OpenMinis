@@ -65,7 +65,7 @@ enum PluginArchive {
             return obj
         }
         var m = try object(manifest)
-        guard m["api"] as? Int == 3 else { throw invalid }
+        guard let api = m["api"] as? Int, (3...4).contains(api) else { throw invalid }
         let groups = ["commands", "tools", "events"]
         if let rules {
             guard m.removeValue(forKey: "rulesFile") as? String == "rules.json" else { throw invalid }

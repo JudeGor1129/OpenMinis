@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Minis plugin SDK 1/2/3. No network, JS execution or ZIP extraction.
+"""Offline Minis plugin SDK 1/2/3/4. No network, JS execution or ZIP extraction.
 
 plugin.py check PATH | pack PATH OUT | test [OUT] | schema [rules]
 plugin.py event PATH [NAME] STATUS [--settings JSON]
@@ -100,10 +100,14 @@ field = obj(name=alias, description=_line(200), type={'enum': ['string', 'intege
             required={'type': 'boolean'})
 fields = dict(arr(field, 8), minItems=1, uniqueItems=True,
               contains={'properties': {'required': {'enum': [True]}}})
+HANDOFF = ['handoffStatus', 'handoffReset', 'handoffOpen']
 command = obj(name=alias, description=string(200), input={'type': 'boolean'},
-              action=action('card', 'draft', 'store'))
+              action=action('card', 'draft', 'store', *HANDOFF))
 command['properties']['file'] = {'enum': [True]}
 command['allOf'] = [_when('file', None, {'properties': {'input': {'enum':[True]}, 'action': {'properties': {'kind': {'enum':['card']}}}}})]
+command['allOf'].append({'if': {'properties': {'action': {'properties': {'kind': {'enum': HANDOFF}}}}},
+                         'then': {'properties': {'file': False, 'input': {'enum': [False]},
+                                  'action': obj(kind={'enum': HANDOFF}, text={'enum': ['-']})}}})
 tool = obj(name=alias, description=string(200), action=action('return'))
 tool['properties'].update(parameters=fields, output=fields)
 event = obj(name={'enum': list(EVENTS)}, when={'type': 'string'}, action=action('card', 'store'))
@@ -111,12 +115,13 @@ event['allOf'] = [_when('name', [key], {'properties': {'when': {'enum': ['always
                   for key, states in EVENTS.items()]
 rules_schema = obj(commands=arr(command, 8), tools=arr(tool, 8), events=arr(event, 6))
 rules_schema['$schema'] = DRAFT
-schema = obj(api={'enum': [1, 2, 3]}, id=string(25, '[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}'),
+schema = obj(api={'enum': [1, 2, 3, 4]}, id=string(25, '[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}'),
              name=string(64), author=string(64),
              version=string(14, r'(?:0|[1-9][0-9]{0,3})(?:[.](?:0|[1-9][0-9]{0,3})){2}'),
-             permissions=dict(arr({'enum': ['command', 'model', 'script', 'draft', 'event', 'storage', 'file']}, 7),
+             permissions=dict(arr({'enum': ['command', 'model', 'script', 'draft', 'event', 'storage', 'file', 'handoff']}, 8),
                               minItems=1, uniqueItems=True),
              settings=arr(_setting_schema(), 8), **rules_schema['properties'])
+schema['properties']['handoff'] = obj(thresholdKey=alias, unitKey=alias)
 schema['properties']['rulesFile'] = {'enum': ['rules.json']}
 schema['$schema'] = DRAFT
 schema['$comment'] = ('Use plugin.py check for UTF-8 byte limits, references, template bindings, '
@@ -144,7 +149,11 @@ def _legacy(api):
 _has_rules = {'anyOf': [{'properties': {g: {'minItems': 1}}} for g in GROUPS]}
 rules_schema.update(_has_rules)
 schema['allOf'] = [_legacy(1), _legacy(2), _when('rulesFile', None,
-    {'properties': {g: {'maxItems': 0} for g in GROUPS}}, _has_rules)]
+    {'properties': {g: {'maxItems': 0} for g in GROUPS}}, _when('handoff', None, {}, _has_rules)),
+    _when('handoff', None, {'properties': {'api': {'enum': [4]},
+          'permissions': {'contains': {'enum': ['handoff']}}}},
+          {'properties': {'commands': {'items': {'properties': {'action': {'properties': {
+              'kind': {'enum': ['draft', 'card', 'store']}}}}}}}})]
 
 
 def _matches(x, s, k):
@@ -256,6 +265,15 @@ def validate(m):
     for s in settings.values():
         _setting(s, s['value'])
     need = set()
+    if 'handoff' in m:
+        cfg = m['handoff']
+        limit = settings.get(cfg['thresholdKey'], {})
+        unit = settings.get(cfg['unitKey'], {})
+        require(limit.get('kind') == 'integer' and 1 <= limit['min'] <= limit['max'] <= 1000,
+                'handoff thresholdKey needs a bounded positive integer')
+        require(unit.get('kind') == 'choice' and sorted(unit['options']) == ['step', 'turn'],
+                'handoff unitKey needs step/turn')
+        need.add('handoff')
     for group, cap in GROUPS.items():
         names = _names(m[group])
         if group == 'commands':
@@ -280,7 +298,7 @@ def validate(m):
                 allowed.add('state')
             if cap == 'event':
                 allowed.add('status')
-                if m['api'] == 3:
+                if m['api'] >= 3:
                     allowed.add('event')
             if cap == 'model' or row.get('input'):
                 allowed.add('input')
@@ -339,7 +357,7 @@ def matches_condition(action, settings):
 
 
 def event_action(m, name, status, settings=None):
-    require(name in EVENTS and (m['api'] == 3 or name == 'turn.ended'), 'event name')
+    require(name in EVENTS and (m['api'] >= 3 or name == 'turn.ended'), 'event name')
     require(status in EVENTS[name], 'event status')
     values = {s['key']: s['value'] for s in m['settings']}
     if settings is not None:
@@ -725,7 +743,30 @@ def _test(tmp, out):
     reject(_archive, _zip(dict(full, extra=b'')))
     reject(_archive, _zip(dict(files, **{'dir/x': b''})))
     reject(_archive, _zip(files) + b'junk')
-    print('PASS: pack, round trip and negative cases; API 1/2/3,', rejected, 'rejected')
+    auto = dict(api=4, id='qa.bridge', name='qa', author='qa', version='1.0.0',
+                handoff=dict(thresholdKey='n', unitKey='u'), permissions=['handoff'],
+                settings=[dict(key='n', label='n', kind='integer', value='95', min=1, max=1000),
+                          dict(key='u', label='u', kind='choice', value='step', options=['step','turn'])],
+                commands=[], tools=[], events=[])
+    validate(auto)
+    for x in [dict(api=3), dict(permissions=['model']), dict(handoff=dict(auto['handoff'], path='x')),
+              dict(settings=auto['settings'][1:]), dict(settings=[auto['settings'][0], dict(auto['settings'][1], options=['step','x'])])]:
+        reject(validate, dict(auto, **x))
+    for limits in [dict(min=0),dict(max=1001)]:
+        reject(validate, dict(auto,settings=[dict(auto['settings'][0],**limits),auto['settings'][1]]))
+    for k in HANDOFF:
+        cmd = {'name':'demo','description':'demo','input':False,'action':{'kind':k,'text':'-'}}
+        a = dict(auto, commands=[cmd], permissions=['command','handoff'])
+        require(_expand(_archive(_zip({'manifest.json':_encode(a)}))) == a)
+        for param in [dict(text='{{state}}'),dict(script='return sdk.input;'),dict(title='TITLE')]:
+            reject(validate,dict(a,commands=[dict(cmd,action=dict(cmd['action'], **param))]))
+        reject(validate,dict(a,commands=[dict(cmd,input=True)]))
+        for api in [1,2,3,4]:
+            old = dict(a,api=api,settings=[],permissions=['command'])
+            del old['handoff']
+            reject(validate,old)
+    print('PASS: API 4 handoff schema, reference, permission and closed-action tests')
+    print('PASS: pack, round trip and negative cases; API 1/2/3/4,', rejected, 'rejected')
 
 
 if __name__ == '__main__':

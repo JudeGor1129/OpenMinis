@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 private func grantLabel(_ grant: String) -> String {
     switch grant {
+    case "handoff": return "自动交接：暂停任务，将当前会话摘录发给当前模型总结（可能计费），保存本机文档"
     case "file": return "仅读取每次手选文本的前 1 KiB 与字节数（仅本地卡片）"
     case "script": return "执行受限 JavaScript（仅本机）"
     case "command": return "运行本地命令"
@@ -32,6 +33,15 @@ struct PluginSummary: View {
             Text(verbatim: "作者声明：" + m.author)
             if let origin { Label(origin, systemImage: "checkmark.seal").font(.footnote) }
             else { Label("本地导入 · 未验证来源", systemImage: "exclamationmark.triangle").foregroundColor(.orange) }
+        }
+        if let h = m.handoff {
+            Section("自动交接 · 单独授权") {
+                let threshold = m.settings.first { $0.key == h.thresholdKey }?.value ?? "—"
+                let unit = m.settings.first { $0.key == h.unitKey }?.value == "step" ? "模型轮次" : "完成的对话回合"
+                Text("默认每个会话累计 \(threshold) 个\(unit)后，在当前批次工具结束后暂停。可在分组设置修改；step 包含工具轮，turn 只计最终答复。")
+                Text("Minis 会把本会话的文本摘录和工具名称、成败发给当前模型，可能额外计费。摘要存为本机 PROJECT_STATE.md，下一次成功后替换。插件脚本不能读取正文或摘要。新会话只填草稿，不自动发送。")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
         }
         Section("提供的功能") {
             ForEach(m.commands, id: \.name) { c in Text(verbatim: "/\(c.name) · \(c.description) → \(c.action.kind)") }
@@ -292,6 +302,8 @@ private struct PluginDetail: View {
                             report("该范围未启用"); return
                         }
                         fileRequest = PluginFileRequest(binding: b, command: c.name)
+                    } else if PluginManifest.handoffCommands.contains(c.action.kind) {
+                        report("仅在实际会话中可用。试运行不会修改计数、调用模型或读取摘要。", .preview)
                     } else { run(.command(c.name), c.input ? input : "") }
                 }
             }
