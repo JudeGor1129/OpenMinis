@@ -58,9 +58,8 @@ concurrency:
 
 jobs:
   navigation-check:
-    # The native dependency bootstrap supports Intel and Apple Silicon; use
-    # the current macOS 15 arm64 pool because Intel hosted capacity is scarce.
-    runs-on: macos-15
+    # Intel fallback for hosted ARM capacity outages; preserve all gates.
+    runs-on: macos-15-intel
     # #454 passed WorkBuddy tests/typecheck, then hit 15m during later contracts.
     # Preserve every check; allow the complete unchanged suite to finish.
     timeout-minutes: 30
@@ -153,9 +152,8 @@ jobs:
         github.ref == 'refs/heads/twork-parity-lld-20261111' ||
         github.ref == 'refs/heads/perf-preserve-20261113') &&
        contains(github.event.head_commit.message, '[ios15-full-build]'))
-    # The native dependency bootstrap supports Intel and Apple Silicon; use
-    # the current macOS 15 arm64 pool because Intel hosted capacity is scarce.
-    runs-on: macos-15
+    # Intel fallback for hosted ARM capacity outages; preserve all gates.
+    runs-on: macos-15-intel
     # #438 reached app link/post-processing but hit the 120-minute job cap.
     # Allow the unchanged checks, dependency build and packaging to finish.
     timeout-minutes: 180
