@@ -33,6 +33,8 @@ def main():
     assert "MinisFittingScroll(" in slash and ".frame(height: Self.slashPickerFixedHeight)" not in slash
     card = (IOS / "Agent/Plugins/PluginChat.swift").read_text()
     assert "MinisFittingScroll(" in card and "vm.pluginNotice = nil" in card
+    events = between(card, "func emitPluginEvent(", "@MainActor\nstruct PluginChatAccessory")
+    assert 'kind == "card", !result.isEmpty' in events
     feedback = (IOS / "Agent/Plugins/PluginViews.swift").read_text()
     assert "MinisFittingScroll(" in feedback and "feedback?.id == item.id" in feedback
     assert "guard item.kind == .saved" in feedback and "UIAccessibility.isVoiceOverRunning" in feedback

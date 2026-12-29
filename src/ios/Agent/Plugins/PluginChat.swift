@@ -172,7 +172,8 @@ extension AIChatViewModel {
                 guard let event = binding.m.events.first(where: { $0.name == name }) else { continue }
                 if let (kind, result) = try? await center.invoke(binding, trigger: .event(status, name: name), stillCurrent: {
                     await self.pluginContextMatches(context)
-                }), kind == "card", center.revision == revision, self.pluginContext == context {
+                }), kind == "card", !result.isEmpty,
+                   center.revision == revision, self.pluginContext == context {
                     self.pluginNotice = PluginNotice(heading: binding.m.name, text: result, context: context,
                         revision: revision, title: event.action.title, style: event.action.style)
                 }

@@ -1,0 +1,54 @@
+{
+  "api": 3,
+  "id": "handoff95.turns",
+  "name": "95轮交接助手",
+  "version": "1.0.0",
+  "author": "Minis 用户插件",
+  "permissions": ["command", "event", "storage", "script", "draft"],
+  "settings": [
+    {"key": "target", "label": "交接提醒目标回合数", "kind": "integer", "min": 1, "max": 1000000, "value": "95"}
+  ],
+  "commands": [
+    {
+      "name": "handoffstatus",
+      "description": "查看本组已累计的 AI 回合与交接目标",
+      "input": false,
+      "action": {
+        "kind": "card", "title": "交接进度", "style": "info", "text": "{{state}}",
+        "script": "let s; try { s = JSON.parse(sdk.text || '{}'); } catch (_) { s = {}; } const count = Number.isSafeInteger(s.count) && s.count >= 0 ? s.count : 0; const target = Number(sdk.settings.target || 95); return '本会话组：' + count + ' / ' + target + ' 个 AI 回合。计数按回合启动累计；到目标后会提醒。';"
+      }
+    },
+    {
+      "name": "handoff95",
+      "description": "生成一段可检查后发送的会话进度交接提示，不会自动发送",
+      "input": false,
+      "action": {
+        "kind": "draft", "text": "{{state}}",
+        "script": "let s; try { s = JSON.parse(sdk.text || '{}'); } catch (_) { s = {}; } const count = Number.isSafeInteger(s.count) && s.count >= 0 ? s.count : 0; const target = Number(sdk.settings.target || 95); const phase = count >= target ? '已到交接节点（' + count + '/' + target + ' 个 AI 回合）' : '提前交接（当前 ' + count + '/' + target + ' 个 AI 回合）'; return phase + '。请基于当前会话中你实际能看到的内容，整理一份可直接交给新对话的进度交接摘要。请使用以下结构：1. 总目标与验收标准；2. 已确认的关键决定和约束；3. 已完成事项及对应文件/提交；4. 实际运行过的测试和结果；5. 未完成工作、阻塞和风险；6. 下一步具体操作。明确区分已验证、推测与未验证，不要编造文件、测试或结果；若当前上下文不完整，明确列出缺失信息。只生成摘要草稿，等待用户检查和确认。';"
+      }
+    },
+    {
+      "name": "handoffreset",
+      "description": "将本会话组的回合计数清零",
+      "input": false,
+      "action": {"kind": "store", "text": "{{state}}", "script": "return JSON.stringify({count: 0, pending: 0});"}
+    }
+  ],
+  "tools": [],
+  "events": [
+    {
+      "name": "turn.started", "when": "always",
+      "action": {
+        "kind": "store", "text": "{{state}}",
+        "script": "let s; try { s = JSON.parse(sdk.text || '{}'); } catch (_) { s = {}; } const old = Number.isSafeInteger(s.count) && s.count >= 0 ? s.count : 0; const target = Number(sdk.settings.target || 95); const count = Math.min(1000000, old + 1); const pending = old < target && count >= target ? target : 0; return JSON.stringify({count: count, pending: pending});"
+      }
+    },
+    {
+      "name": "turn.ended", "when": "always",
+      "action": {
+        "kind": "card", "title": "95轮交接提醒", "style": "success", "text": "{{state}}",
+        "script": "let s; try { s = JSON.parse(sdk.text || '{}'); } catch (_) { s = {}; } const target = Number(sdk.settings.target || 95); if (!Number.isSafeInteger(s.count) || s.count < target || s.pending !== target) return ''; return '已到第 ' + target + ' 个 AI 回合（本回合状态：' + sdk.status + '）。插件不能读取会话正文或代替模型自动总结。输入 /handoff95 可生成交接摘要草稿，检查内容后再发送。';"
+      }
+    }
+  ]
+}
