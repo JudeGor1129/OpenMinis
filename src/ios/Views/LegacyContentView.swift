@@ -835,8 +835,8 @@ private struct LegacyContentView: View {
                 showingRootfs = false
                 return
             }
-            guard pendingShareSelection == nil, !showingShareSessionPicker,
-                  scenePhase == .active, !lock.showPrivacyScreen,
+            guard scenePhase == .active, !lock.showPrivacyScreen,
+                  pendingShareSelection == nil, !showingShareSessionPicker,
                   !showingTerminal, !showingBrowser, !showingBrowserSettings,
                   managingFolder == nil, !creatingGroup, !showingRootfs,
                   presentedLegacyModal == nil || (presentedLegacyModal == .settings && showingSettings) else { return }
