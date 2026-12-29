@@ -1367,6 +1367,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// foreground session, so concurrent conversations never share this state.
     let pluginDraftID = UUID().uuidString
     @Published var pluginNotice: PluginNotice?
+    @Published var pluginFileRequest: PluginFileRequest?
     @Published var pluginFolder: String?
     @Published var pluginOwner: String?
     @Published var taskGroupID: String?
@@ -6103,9 +6104,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let pluginStart = pluginContext
         let pluginRevision = PluginCenter.shared.revision
         var pluginCompleted = false
+        emitPluginEvent("turn.started", status: "started", id: pluginTurn, context: pluginStart, revision: pluginRevision)
         defer {
-            emitPluginEnd(turn: pluginTurn, context: pluginStart, revision: pluginRevision,
-                          stopped: !pluginCompleted || userDidCancel || Task.isCancelled || canResume)
+            let stopped = !pluginCompleted || userDidCancel || Task.isCancelled || canResume
+            emitPluginEvent("turn.ended", status: stopped ? "stopped" : "finished",
+                            id: pluginTurn, context: pluginStart, revision: pluginRevision)
         }
 
         // [T-ios-stale-error-banner] Every turn funnels through here — a send, a

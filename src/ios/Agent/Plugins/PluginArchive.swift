@@ -3,7 +3,7 @@ import zlib
 
 /// Strict ZIP profile: no file is ever extracted onto the filesystem.
 enum PluginArchive {
-    private static let invalid = PluginFailure("E_ARCHIVE", "包损坏或不符合 API 1 ZIP 规范，请用配套工具重新打包。")
+    private static let invalid = PluginFailure("E_ARCHIVE", "包损坏或不符合 Minis ZIP 规范，请用配套工具重新打包。")
     static func manifest(from data: Data) throws -> Data {
         guard (22...262144).contains(data.count) else { throw invalid }
         let b = Array(data)
@@ -11,9 +11,9 @@ enum PluginArchive {
         func u32(_ i: Int) -> Int { u16(i) | (u16(i+2) << 16) }
         let end = b.count - 22, count = u16(end+10), central = u32(end+16)
         guard u32(end) == 0x06054b50, u32(end+4) == 0, u16(end+20) == 0,
-              u16(end+8) == count, (1...3).contains(count), central + u32(end+12) == end else { throw invalid }
+              u16(end+8) == count, (1...5).contains(count), central + u32(end+12) == end else { throw invalid }
         var cursor = central, local = 0, names = Set<String>()
-        var manifest: Data?
+        var manifest: Data?, rules: Data?, script: Data?
         for _ in 0..<count {
             let p = cursor, q = local
             guard p + 46 <= end, u32(p) == 0x02014b50, u32(p+42) == q,
@@ -30,7 +30,7 @@ enum PluginArchive {
             guard cursor <= end, local <= central, size <= 65536,
                   b[(p+46)..<cursor].elementsEqual(b[(q+30)..<start]),
                   let name = String(bytes: b[(p+46)..<cursor], encoding: .ascii),
-                  ["manifest.json", "README.md", "icon.png"].contains(name), names.insert(name).inserted else { throw invalid }
+                  ["manifest.json", "README.md", "icon.png", "rules.json", "main.js"].contains(name), names.insert(name).inserted else { throw invalid }
             let payload: Data
             switch method {
             case 0:
@@ -45,11 +45,54 @@ enum PluginArchive {
             }
             guard Int(checksum) == u32(p+16) else { throw invalid }
             if name == "manifest.json" { manifest = payload }
+            if name == "rules.json" { rules = payload }
+            if name == "main.js" { script = payload }
         }
         guard cursor == end, local == central, let manifest,
               String(data: manifest, encoding: .utf8) != nil, !manifest.contains(0) else { throw invalid }
         try checkKeys(Array(manifest))
-        return manifest
+        guard rules != nil || script != nil else { return manifest }
+        return try expandRules(manifest, rules: rules, script: script)
+    }
+
+    // Resolve only two named resources in memory. No path joins and no code execution.
+    private static func expandRules(_ manifest: Data, rules: Data?, script: Data?) throws -> Data {
+        typealias Object = [String:Any]
+        func object(_ data: Data) throws -> Object {
+            guard String(data: data, encoding: .utf8) != nil, !data.contains(0) else { throw invalid }
+            try checkKeys(Array(data))
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? Object else { throw invalid }
+            return obj
+        }
+        var m = try object(manifest)
+        guard m["api"] as? Int == 3 else { throw invalid }
+        let groups = ["commands", "tools", "events"]
+        if let rules {
+            guard m.removeValue(forKey: "rulesFile") as? String == "rules.json" else { throw invalid }
+            let source = try object(rules)
+            guard Set(source.keys) == Set(groups) else { throw invalid }
+            for name in groups {
+                guard (m[name] as? [Any])?.isEmpty == true else { throw invalid }
+                m[name] = source[name]
+            }
+        }
+        var used = false
+        for name in groups {
+            guard var rows = m[name] as? [Object], rows.count <= 8 else { throw invalid }
+            for i in rows.indices {
+                guard var action = rows[i]["action"] as? Object else { throw invalid }
+                if let ref = action.removeValue(forKey: "scriptFile") {
+                    guard ref as? String == "main.js", action["script"] == nil,
+                          let script, script.count <= 8192, let js = String(data: script, encoding: .utf8) else { throw invalid }
+                    used = true; action["script"] = js; rows[i]["action"] = action
+                }
+            }
+            m[name] = rows
+        }
+        guard used == (script != nil) else { throw invalid }
+        let data = try JSONSerialization.data(withJSONObject: m, options: [.sortedKeys,.withoutEscapingSlashes])
+        guard data.count <= 65536 else { throw PluginFailure.limit }
+        return data
     }
 
     private static func expand(_ bytes: [UInt8], size: Int) throws -> Data {
@@ -73,7 +116,7 @@ enum PluginArchive {
 
     // JSONDecoder validates grammar/types afterwards; reject ambiguous keys before
     // it can silently collapse them, including keys spelled using Unicode escapes.
-    private static func checkKeys(_ b: [UInt8]) throws {
+    static func checkKeys(_ b: [UInt8]) throws {
         var stack: [Set<String>] = []
         var i = 0
         while i < b.count {

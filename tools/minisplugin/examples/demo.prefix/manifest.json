@@ -1,0 +1,28 @@
+{
+  "api": 3,
+  "id": "demo.prefix",
+  "name": "文本前缀统计",
+  "author": "Example",
+  "version": "1.0.0",
+  "permissions": [
+    "command",
+    "file",
+    "script"
+  ],
+  "settings": [],
+  "commands": [
+    {
+      "name": "fileprefix",
+      "description": "选择文本，仅统计前 1024 字节",
+      "input": true,
+      "file": true,
+      "action": {
+        "kind": "card",
+        "text": "{{input}}",
+        "script": "return String(sdk.file.size) + \" bytes; \" + String([...sdk.input].length) + (sdk.file.truncated ? \" chars in prefix\" : \" chars\");"
+      }
+    }
+  ],
+  "tools": [],
+  "events": []
+}

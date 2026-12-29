@@ -16,10 +16,32 @@ static double now(void) {
 static int expired(JSRuntime *rt, void *p) {
     (void)rt; return now() >= *(const double*)p;
 }
-int MPIsolateRun(const char *code, const char *payload, char *out) {
+// Only return a bounded line number; never export error messages or JS stacks.
+static int failure(JSContext *ctx, int code, int *line) {
+    JSValue exc = JS_GetException(ctx);
+    if (line && JS_IsError(ctx,exc)) {
+        JSValue stack = JS_GetPropertyStr(ctx,exc,"stack");
+        if (JS_IsString(stack)) {
+            const char *s = JS_ToCString(ctx, stack);
+            if (s) {
+                const char *p = strstr(s, "plugin.js:");
+                if (p) {
+                    long n = strtol(p+strlen("plugin.js:"),NULL,10);
+                    if (n>1 && n<8196) *line = (int)n-1;
+                }
+                JS_FreeCString(ctx,s);
+            }
+        }
+        JS_FreeValue(ctx,stack);
+    }
+    JS_FreeValue(ctx,exc);
+    return code;
+}
+int MPIsolateRunDetailed(const char *code, const char *payload, char *out, int *line) {
+    if (line) *line=0;
     if (!code || !payload || !out || strlen(code)>8192 || strlen(payload)>65536) return -1;
     if (pthread_mutex_trylock(&gate)) return -4;
-    const char *fmt = "(function(sdk){'use strict';Object.freeze(sdk.settings);Object.freeze(sdk);\n%s\n})";
+    const char *fmt = "(function(sdk){'use strict';Object.freeze(sdk.settings);if(sdk.args)Object.freeze(sdk.args);if(sdk.file)Object.freeze(sdk.file);Object.freeze(sdk);\n%s\n})";
     size_t cap = strlen(code)+strlen(fmt)+1;
     char *src = malloc(cap);
     int rc=-1;
@@ -36,10 +58,13 @@ int MPIsolateRun(const char *code, const char *payload, char *out) {
     ctx=JS_NewContextRaw(rt);
     if (!ctx || JS_AddIntrinsicBaseObjects(ctx) || JS_AddIntrinsicEval(ctx) || JS_AddIntrinsicJSON(ctx)) goto done;
     JSValue fn=JS_Eval(ctx,src,strlen(src),"plugin.js",JS_EVAL_TYPE_GLOBAL|JS_EVAL_FLAG_STRICT);
+    if (JS_IsException(fn)) rc = failure(ctx,-5,line);
     if (JS_IsFunction(ctx,fn)) {
         JSValue sdk=JS_ParseJSON(ctx,payload,strlen(payload),"sdk");
         if (!JS_IsException(sdk)) {
             JSValue result=JS_Call(ctx,fn,JS_UNDEFINED,1,&sdk);
+            if (JS_IsException(result)) rc = failure(ctx,-6,line);
+            else if (!JS_IsString(result)) rc = -7;
             if (JS_IsString(result)) {
                 size_t n=0;
                 const char *s=JS_ToCStringLen(ctx,&n,result);
@@ -60,6 +85,9 @@ int MPIsolateRun(const char *code, const char *payload, char *out) {
     if (now()>=limit) rc=-2;
     pthread_mutex_unlock(&gate);
     return rc;
+}
+int MPIsolateRun(const char *code, const char *payload, char *out) {
+    return MPIsolateRunDetailed(code,payload,out,NULL);
 }
 int MPIsolateTest(void) {
     char out[4096];

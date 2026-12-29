@@ -1,98 +1,735 @@
 #!/usr/bin/env python3
-"""Minis plugin SDK 1/2. No network; never execute JS during package inspection."""
-import json, re, sys, zipfile, struct, unicodedata, copy
+"""Offline Minis plugin SDK 1/2/3. No network, JS execution or ZIP extraction.
+
+plugin.py check PATH | pack PATH OUT | test [OUT] | schema [rules]
+plugin.py event PATH [NAME] STATUS [--settings JSON]
+plugin.py args PATH TOOL JSON | output PATH TOOL JSON
+"""
+import copy
+import io
+import json
+import os
 from pathlib import Path
-HERE=Path(__file__).resolve().parent
+import re
+import stat
+import struct
+import sys
+import tempfile
+import unicodedata
+import zipfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+LIMIT, JS_LIMIT, ZIP_LIMIT = 65536, 8192, 262144
+GROUPS = {'commands': 'command', 'tools': 'model', 'events': 'event'}
+EVENTS = {'turn.ended': ['finished', 'stopped'], 'turn.started': ['started'],
+          'tool.started': ['started'], 'tool.ended': ['finished', 'failed', 'stopped'],
+          'session.opened': ['opened'], 'session.closed': ['closed']}
+RESERVED = set('clear compact memory thinking remember forget'.split())
+DRAFT = 'https://json-schema.org/draft/2020-12/schema'
+
 
 def require(cond, err='E_MANIFEST'):
-    if not cond: raise ValueError(err)
+    if not cond:
+        raise ValueError(err)
 
-def obj(**props): return dict(type='object',required=list(props),properties=props,additionalProperties=False)
-def arr(item,n): return dict(type='array',items=item,maxItems=n)
-def string(n,rx=None,minimum=1):
-    s=dict(type='string',minLength=minimum,maxLength=n)
-    if rx: s['pattern']='^'+rx+'$'
+
+def obj(**props):
+    return dict(type='object', required=list(props), properties=props, additionalProperties=False)
+
+
+def arr(item, n):
+    return dict(type='array', items=item, maxItems=n)
+
+
+def string(n, rx=None, minimum=1):
+    s = dict(type='string', minLength=minimum, maxLength=n)
+    if rx:
+        s['pattern'] = '^' + rx + '$'
     return s
-alias=string(16,'[a-z][a-z0-9_]{0,15}')
+
+
+def _line(n, minimum=1):
+    return string(n, r'[^\x00-\x1f\x7f\x85\u2028\u2029]*(?![\s\S])', minimum)
+
+
+def _when(key, values, yes, no=None):
+    test = {'required': [key]}
+    if values is not None:
+        test['properties'] = {key: {'enum': values}}
+    result = {'if': test, 'then': yes}
+    if no is not None:
+        result['else'] = no
+    return result
+
+
+def _forbid(*keys):
+    return {'properties': dict.fromkeys(keys, False)}
+
+
+alias = string(16, '[a-z][a-z0-9_]{0,15}')
+
+
 def action(*kinds):
-    a=obj(kind={'enum':kinds},text=string(2048));a['properties']['script']=string(8192);return a
-schema=obj(api={'enum':[1,2]},id=string(25,'[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}'),name=string(64),author=string(64),version=string(14,r'(?:0|[1-9][0-9]{0,3})(?:[.](?:0|[1-9][0-9]{0,3})){2}'),permissions=arr({'enum':['command','model','script','draft','event','storage']},6),settings=arr(obj(key=alias,label=string(64),value=string(512,minimum=0)),8),commands=arr(obj(name=alias,description=string(200),input={'type':'boolean'},action=action('card','draft','store')),8),tools=arr(obj(name=alias,description=string(200),action=action('return')),8),events=arr(obj(name={'enum':['turn.ended']},when={'enum':['always','finished','stopped']},action=action('card','store')),1))
-schema['$schema']='https://json-schema.org/draft/2020-12/schema'
-schema['properties']['permissions']['uniqueItems']=True
+    a = obj(kind={'enum': list(kinds)}, text=string(2048))
+    a['properties'].update(script=string(JS_LIMIT), scriptFile={'enum': ['main.js']},
+                           condition=obj(key=alias, equals=_line(512, 0)))
+    a['allOf'] = [_when('scriptFile', None, _forbid('script'))]
+    if 'card' in kinds:
+        a['properties'].update(title=_line(64), style={'enum': ['info', 'success', 'warning']})
+        a['allOf'].append(_when('kind', ['card'], {}, _forbid('title', 'style')))
+    return a
 
-def check(x,s,k='manifest'):
+
+def _setting_schema():
+    s = obj(key=alias, label=string(64), value=string(512, minimum=0))
+    bound = dict(type='integer', minimum=-1000000, maximum=1000000)
+    s['properties'].update(kind={'enum': ['text', 'toggle', 'integer', 'choice']},
+                           min=bound, max=bound, options=dict(arr(_line(64), 12), minItems=2, uniqueItems=True))
+    decimal = string(8, r'(?:0|-?[1-9][0-9]{0,5}|-?1000000)')
+    s['allOf'] = [
+        _when('kind', ['integer'], dict(required=['min', 'max'], properties={'value': decimal}),
+              _forbid('min', 'max')),
+        _when('kind', ['choice'], dict(required=['options'], properties={'value': _line(64)}),
+              _forbid('options')),
+        _when('kind', ['toggle'], dict(properties={'value': {'enum': ['true', 'false']}}))]
+    return s
+
+
+field = obj(name=alias, description=_line(200), type={'enum': ['string', 'integer', 'number', 'boolean']},
+            required={'type': 'boolean'})
+fields = dict(arr(field, 8), minItems=1, uniqueItems=True,
+              contains={'properties': {'required': {'enum': [True]}}})
+command = obj(name=alias, description=string(200), input={'type': 'boolean'},
+              action=action('card', 'draft', 'store'))
+command['properties']['file'] = {'enum': [True]}
+command['allOf'] = [_when('file', None, {'properties': {'input': {'enum':[True]}, 'action': {'properties': {'kind': {'enum':['card']}}}}})]
+tool = obj(name=alias, description=string(200), action=action('return'))
+tool['properties'].update(parameters=fields, output=fields)
+event = obj(name={'enum': list(EVENTS)}, when={'type': 'string'}, action=action('card', 'store'))
+event['allOf'] = [_when('name', [key], {'properties': {'when': {'enum': ['always'] + states}}})
+                  for key, states in EVENTS.items()]
+rules_schema = obj(commands=arr(command, 8), tools=arr(tool, 8), events=arr(event, 6))
+rules_schema['$schema'] = DRAFT
+schema = obj(api={'enum': [1, 2, 3]}, id=string(25, '[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}'),
+             name=string(64), author=string(64),
+             version=string(14, r'(?:0|[1-9][0-9]{0,3})(?:[.](?:0|[1-9][0-9]{0,3})){2}'),
+             permissions=dict(arr({'enum': ['command', 'model', 'script', 'draft', 'event', 'storage', 'file']}, 7),
+                              minItems=1, uniqueItems=True),
+             settings=arr(_setting_schema(), 8), **rules_schema['properties'])
+schema['properties']['rulesFile'] = {'enum': ['rules.json']}
+schema['$schema'] = DRAFT
+schema['$comment'] = ('Use plugin.py check for UTF-8 byte limits, references, template bindings, '
+                      'permissions, name uniqueness, option membership and numeric ranges.')
+
+
+def _legacy(api):
+    prohibited = ['scriptFile', 'title', 'style', 'condition']
+    if api == 1:
+        prohibited.append('script')
+    props = {'rulesFile': False, 'settings': {'items': _forbid('kind', 'min', 'max', 'options')}}
+    for group in GROUPS:
+        row = {'action': _forbid(*prohibited)}
+        if group == 'commands':
+            row['file'] = False
+        if group == 'tools':
+            row.update(parameters=False, output=False)
+        if group == 'events':
+            row['name'] = {'enum': ['turn.ended']}
+        props[group] = {'items': {'properties': row}}
+    props['events']['maxItems'] = 1
+    return _when('api', [api], {'properties': props})
+
+
+_has_rules = {'anyOf': [{'properties': {g: {'minItems': 1}}} for g in GROUPS]}
+rules_schema.update(_has_rules)
+schema['allOf'] = [_legacy(1), _legacy(2), _when('rulesFile', None,
+    {'properties': {g: {'maxItems': 0} for g in GROUPS}}, _has_rules)]
+
+
+def _matches(x, s, k):
+    try:
+        check(x, s, k)
+        return True
+    except ValueError:
+        return False
+
+
+def check(x, s, k='manifest'):
+    """Evaluate just the schema vocabulary emitted above, with strict types and byte lengths."""
+    require(s is not False, k + ' forbidden')
     if 'enum' in s:
-        require(x in s['enum'] and type(x)==type(s['enum'][0]),k);return
-    t=s['type']; require(type(x)=={'object':dict,'array':list,'boolean':bool,'string':str}[t],k)
-    if t=='object':
-        require(set(s['required'])<=set(x)<=set(s['properties']),k+' fields')
-        for a,b in x.items(): check(b,s['properties'][a],a)
-    if t=='array':
-        require(len(x)<=s['maxItems'],k)
-        for item in x: check(item,s['items'],k)
-    if t=='string':
-        require(s['minLength']<=len(x.encode())<=s['maxLength'] and all((ord(c)>=32 and ord(c)!=127) or (k in ('script','text') and c=='\n') for c in x),k)
-        if 'pattern' in s: require(re.fullmatch(s['pattern'],x),k)
+        require(any(type(x) is type(v) and x == v for v in s['enum']), k)
+    if 'type' in s:
+        types = {'object': dict, 'array': list, 'boolean': bool, 'integer': int, 'string': str}
+        require(type(x) is types[s['type']], k)
+    if isinstance(x, dict):
+        props = s.get('properties', {})
+        require(set(s.get('required', [])) <= x.keys(), k + ' missing fields')
+        if s.get('additionalProperties') is False:
+            require(x.keys() <= props.keys(), k + ' unknown fields')
+        for key in x.keys() & props.keys():
+            check(x[key], props[key], key)
+    elif isinstance(x, list):
+        require(s.get('minItems', 0) <= len(x) <= s.get('maxItems', len(x)), k + ' count')
+        if 'items' in s:
+            for item in x:
+                check(item, s['items'], k)
+        if s.get('uniqueItems'):
+            require(all(v not in x[:i] for i, v in enumerate(x)), k + ' duplicate')
+        if 'contains' in s:
+            require(any(_matches(v, s['contains'], k) for v in x), k + ' requires a required field')
+    elif type(x) is int:
+        require(s.get('minimum', x) <= x <= s.get('maximum', x), k + ' range')
+    elif isinstance(x, str):
+        length = len(x.encode('utf-8'))
+        require(s.get('minLength', 0) <= length <= s.get('maxLength', length), k + ' size')
+        require(all(32 <= ord(c) != 127 or (k in ('text', 'script') and c == '\n') for c in x), k)
+        if 'pattern' in s:
+            require(re.fullmatch(s['pattern'], x), k + ' format')
+    for sub in s.get('allOf', []):
+        check(x, sub, k)
+    if 'anyOf' in s:
+        require(any(_matches(x, t, k) for t in s['anyOf']), k)
+    if 'if' in s:
+        branch = 'then' if _matches(x, s['if'], k) else 'else'
+        if branch in s:
+            check(x, s[branch], k)
 
-def validate(m):
-    check(m,schema); need=set(); settings={'setting.'+s['key'] for s in m['settings']}
-    require(len(settings)==len(m['settings']),'duplicate settings')
-    for group,cap in [('commands','command'),('tools','model'),('events','event')]:
-        names=set('clear compact memory thinking remember forget'.split()) if group=='commands' else set()
-        for row in m[group]:
-            require(row['name'] not in names,'E_CONFLICT');names.add(row['name']);need.add(cap)
-            a=row['action']; text=a['text']; allowed=set(settings)
-            if 'script' in a: require(m['api']==2,'E_API');need.add('script')
-            if a['kind']=='draft': need.add('draft')
-            if a['kind']=='store' or '{{state}}' in text: need.add('storage')
-            if cap!='model': allowed.add('state')
-            if cap=='event': allowed.add('status')
-            if cap=='model' or row.get('input'): allowed.add('input')
-            for v in re.findall(r'\{\{([^{}]*)\}\}',text):
-                require(v in allowed,'E_MANIFEST '+v);text=text.replace('{{'+v+'}}','')
-            require(not set('{}').intersection(text),'braces')
-    require(need and sorted(need)==sorted(m['permissions']),'E_PERMISSION '+str(sorted(need)))
-    return m
+
+def _nfc(s):
+    return unicodedata.normalize('NFC', s)
+
 
 def unique(pairs):
-    require(len({unicodedata.normalize('NFC',k) for k,v in pairs})==len(pairs),'duplicate JSON key');return dict(pairs)
+    require(len({_nfc(k) for k, v in pairs}) == len(pairs), 'duplicate JSON key')
+    return dict(pairs)
+
+
+def _invalid_number(value):
+    raise ValueError('invalid JSON number: ' + value)
+
+
+def _json(data):
+    try:
+        return json.loads(data.decode('utf-8') if isinstance(data, bytes) else data,
+                          object_pairs_hook=unique, parse_constant=_invalid_number)
+    except RecursionError as exc:
+        raise ValueError('JSON nesting') from exc
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+
+
+def _setting(s, value):
+    item = dict(s, value=value)
+    check(item, schema['properties']['settings']['items'], 'settings')
+    if s.get('kind') == 'integer':
+        require(s['min'] <= int(value) <= s['max'], 'integer range')
+    if s.get('kind') == 'choice':
+        choices = {_nfc(v) for v in s['options']}
+        require(len(choices) == len(s['options']) and _nfc(value) in choices, 'options')
+
+
+def _names(rows):
+    names = {r['name'] for r in rows}
+    require(len(names) == len(rows), 'E_CONFLICT duplicate name')
+    return names
+
+
+def _template(text, allowed):
+    def substitute(match):
+        require(match[1] in allowed, 'E_MANIFEST ' + match[1])
+        return ''
+    rest = re.sub(r'\{\{([^{}]*)\}\}', substitute, text)
+    require(not set('{}').intersection(rest), 'braces')
+
+
+def validate(m):
+    """Check an in-memory manifest. Use read(path) to resolve/verify external files."""
+    check(m, schema)
+    require('rulesFile' not in m, 'rulesFile requires read(path)')
+    require(len(_encode(m)) <= LIMIT, 'E_LIMIT expanded manifest')
+    settings = {s['key']: s for s in m['settings']}
+    require(len(settings) == len(m['settings']), 'duplicate settings')
+    for s in settings.values():
+        _setting(s, s['value'])
+    need = set()
+    for group, cap in GROUPS.items():
+        names = _names(m[group])
+        if group == 'commands':
+            require(not RESERVED.intersection(names), 'E_CONFLICT')
+        for row in m[group]:
+            need.add(cap)
+            if row.get('file'):
+                need.add('file')
+            a = row['action']
+            if 'script' in a or 'scriptFile' in a:
+                need.add('script')
+            if 'condition' in a:
+                c = a['condition']
+                require(c['key'] in settings, 'condition.key')
+                _setting(settings[c['key']], c['equals'])
+            if a['kind'] == 'draft':
+                need.add('draft')
+            if a['kind'] == 'store' or '{{state}}' in a['text']:
+                need.add('storage')
+            allowed = {'setting.' + key for key in settings}
+            if cap != 'model':
+                allowed.add('state')
+            if cap == 'event':
+                allowed.add('status')
+                if m['api'] == 3:
+                    allowed.add('event')
+            if cap == 'model' or row.get('input'):
+                allowed.add('input')
+            if cap == 'model':
+                allowed.update('arg.' + key for key in _names(row.get('parameters', [])))
+                _names(row.get('output', []))
+            _template(a['text'], allowed)
+    require(need and sorted(need) == sorted(m['permissions']), 'E_PERMISSION ' + str(sorted(need)))
+    return m
+
+
+def _object(spec, value, where):
+    require(type(value) is dict and value.keys() <= _names(spec), where + ' fields')
+    for f in spec:
+        key = f['name']
+        if key not in value:
+            require(not f['required'], where + ' missing ' + key)
+            continue
+        v = value[key]
+        t = f['type']
+        if t == 'number':
+            ok = type(v) in (int, float) and abs(v) <= sys.float_info.max
+        elif t == 'integer':
+            ok = type(v) in (int, float) and abs(v) <= 9007199254740991 and int(v) == v
+        elif t == 'string':
+            ok = type(v) is str and '\0' not in v
+        else:
+            ok = t == 'boolean' and type(v) is bool
+        require(ok, where + '.' + key + ' expected ' + t)
+    require(len(_encode(value)) <= (4096 if where == 'output' else 2048), 'E_LIMIT ' + where)
+    return value
+
+
+def validate_parameters(tool, value):
+    if 'parameters' in tool:
+        return _object(tool['parameters'], value, 'parameters')
+    require(type(value) is dict and set(value) == {'text'}, 'parameters.text')
+    text = value['text']
+    require(type(text) is str and 1 <= len(text.encode()) <= 2048, 'parameters.text')
+    return value
+
+
+def validate_output(tool, value):
+    """Check a supplied result (parsed object or JSON string); never evaluate the tool."""
+    if type(value) is str:
+        require(len(value.encode()) <= 4096, 'E_LIMIT output')
+    if 'output' in tool:
+        return _object(tool['output'], _json(value) if type(value) is str else value, 'output')
+    require(type(value) is str, 'output expected text')
+    return value
+
+
+def matches_condition(action, settings):
+    c = action.get('condition')
+    return c is None or (c['key'] in settings and _nfc(settings[c['key']]) == _nfc(c['equals']))
+
+
+def event_action(m, name, status, settings=None):
+    require(name in EVENTS and (m['api'] == 3 or name == 'turn.ended'), 'event name')
+    require(status in EVENTS[name], 'event status')
+    values = {s['key']: s['value'] for s in m['settings']}
+    if settings is not None:
+        require(type(settings) is dict and settings.keys() <= values.keys(), 'settings')
+        for s in m['settings']:
+            if s['key'] in settings:
+                _setting(s, settings[s['key']])
+        values.update(settings)
+    for e in m['events']:
+        if e['name'] == name and e['when'] in ('always', status) and matches_condition(e['action'], values):
+            return e['action']
+    return None
+
+
+# Fixed ZIP profile used by PluginArchive. Parse the bounded snapshot in place;
+# do not let a generic ZIP reader truncate inflated data to a declared length.
+BASE_FILES = {'manifest.json', 'README.md', 'icon.png'}
+EXTERNAL = {'rules.json', 'main.js'}
+
+
+def _archive(data):
+    error = 'E_ARCHIVE'
+    end = len(data) - 22
+    require(0 <= end and len(data) <= ZIP_LIMIT, error)
+    sig, disk, start, n, total, length, center, comment = struct.unpack_from('<4s4H2IH', data, end)
+    require(sig == b'PK\x05\x06' and not (disk or start or comment) and 1 <= n == total <= 5
+            and center + length == end, error)
+    files = {}
+    p, q = center, 0
+    for _ in range(n):
+        require(p + 46 <= end and q + 30 <= center, error)
+        (sig, made, ver, flags, method, tm, dt, crc, packed, size, nl, extra, comment, disk,
+         internal, attrs, offset) = struct.unpack_from('<4s6H3I5H2I', data, p)
+        require(sig == b'PK\x01\x02' and ver <= 20 and offset == q and not flags & ~2048
+                and method in (0, 8) and not (extra or comment or disk or attrs & 0x418)
+                and attrs >> 28 in (0, 8) and size <= LIMIT, error)
+        require(data[q:q+4] == b'PK\x03\x04' and data[p+6:p+30] == data[q+4:q+28]
+                and data[q+28:q+30] == b'\0\0', error)
+        p += 46
+        q += 30
+        require(p + nl <= end and q + nl + packed <= center and data[p:p+nl] == data[q:q+nl], error)
+        name = data[p:p+nl].decode('ascii')
+        require(name in BASE_FILES | EXTERNAL and name not in files, error)
+        require(name != 'main.js' or size <= JS_LIMIT, 'E_LIMIT main.js')
+        p += nl
+        q += nl
+        payload = data[q:q+packed]
+        q += packed
+        if method == 8:
+            stream = zlib.decompressobj(-15)
+            try:
+                payload = stream.decompress(payload, size + 1)
+            except zlib.error as exc:
+                raise ValueError(error) from exc
+            require(stream.eof and not stream.unused_data and not stream.unconsumed_tail, error)
+        require(len(payload) == size and zlib.crc32(payload) == crc, error)
+        files[name] = payload
+    require('manifest.json' in files and p == end and q == center, error)
+    return files
+
+
+def _regular(path, limit):
+    """Read a bounded snapshot; reject links and non-regular files before opening."""
+    try:
+        require(not path.parent.is_symlink() and stat.S_ISREG(path.lstat().st_mode),
+                'not a regular file: ' + path.name)
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as src:
+            require(stat.S_ISREG(os.fstat(src.fileno()).st_mode), 'not a regular file')
+            data = src.read(limit + 1)
+    except OSError as exc:
+        raise ValueError('E_IO ' + str(path)) from exc
+    require(len(data) <= limit, 'E_LIMIT ' + path.name)
+    return data
+
+
+def _expand(files, parent=None):
+    # Check the wire format before replacing anything; never merge over bad fields.
+    used = set()
+
+    def external(name):
+        require(name in EXTERNAL, 'E_ARCHIVE')
+        used.add(name)
+        if name not in files:
+            require(parent is not None, 'missing ' + name)
+            files[name] = _regular(parent / name, JS_LIMIT if name == 'main.js' else LIMIT)
+        return files[name]
+
+    m = _json(files['manifest.json'])
+    check(m, schema)
+    if 'rulesFile' in m:
+        rules = _json(external(m.pop('rulesFile')))
+        check(rules, rules_schema, 'rules')
+        m.update(rules)
+    for group in GROUPS:
+        for row in m[group]:
+            a = row['action']
+            if 'scriptFile' in a:
+                a['script'] = external(a.pop('scriptFile')).decode('utf-8')
+    require(files.keys() & EXTERNAL == used, 'E_ARCHIVE unused external file')
+    return validate(m)
+
+
+def _load(path):
+    path = Path(path)
+    if path.suffix == '.minisplugin':
+        files = _archive(_regular(path, ZIP_LIMIT))
+        return _expand(files), files
+    files = {'manifest.json': _regular(path, LIMIT)}
+    return _expand(files, path.parent), files
+
 
 def read(p):
-    require(p.stat().st_size<=262144,'E_LIMIT'); data=p.read_bytes()
-    if p.suffix=='.minisplugin':
-        with zipfile.ZipFile(p) as z:
-            names=set(z.namelist());require('manifest.json' in names and names<={'manifest.json','README.md','icon.png'} and len(names)==len(z.infolist()) and not z.comment,'E_ARCHIVE')
-            offset=0
-            for i in z.infolist():
-                require(i.header_offset==offset and i.file_size<=65536 and i.compress_type in (0,8) and not (i.flag_bits&~2048) and not (i.comment or i.extra or i.external_attr&0x418) and (i.external_attr>>28) in (0,8),'E_ARCHIVE')
-                h=struct.unpack_from('<4s5H3I2H',data,offset)
-                require(h[-1]==0 and h[2]==i.flag_bits and h[3]==i.compress_type and h[6:9]==(i.CRC,i.compress_size,i.file_size),'E_ARCHIVE')
-                offset+=30+h[-2]+i.compress_size;z.read(i)
-            require(offset==z.start_dir,'E_ARCHIVE');data=z.read('manifest.json')
-    require(len(data)<=65536,'E_LIMIT');return validate(json.loads(data.decode(),object_pairs_hook=unique))
+    """Return the validated, fully expanded manifest, never the source stubs."""
+    return _load(p)[0]
 
-def pack(p,out):
-    m=read(p);out.mkdir(exist_ok=True,parents=True);f=out/(m['id']+'-'+m['version']+'.minisplugin')
-    with zipfile.ZipFile(f,'w') as z: z.writestr(zipfile.ZipInfo('manifest.json'),p.read_bytes(),compress_type=8)
-    require(read(f)==m);print(f)
+
+def _zip(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as z:
+        for name, data in files.items():
+            z.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def pack(p, out):
+    m, files = _load(p)
+    blob = _zip(files)  # Keep original bytes, not re-encoded JSON or expanded scripts.
+    require(_expand(_archive(blob)) == m, 'E_ARCHIVE round trip')
+    out = Path(out)
+    require(not out.is_symlink(), 'output directory symlink')
+    out.mkdir(exist_ok=True, parents=True)
+    dest = out / (m['id'] + '-' + m['version'] + '.minisplugin')
+    require(not dest.is_symlink(), 'output file symlink')
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        f = Path(tmp) / dest.name
+        f.write_bytes(blob)
+        f.replace(dest)
+    print(dest)
+
+
+def _event_cli(m, args):
+    settings = None
+    if '--settings' in args:
+        require(len(args) >= 3 and args[-2] == '--settings', 'expected --settings JSON')
+        settings = _json(args[-1])
+        require(type(settings) is dict, 'settings')
+        args = args[:-2]
+    require(len(args) in (1, 2), 'event PATH [NAME] STATUS')
+    if len(args) == 1:
+        name, status = 'turn.ended', args[0]
+    elif args[1] in EVENTS:
+        status, name = args
+    else:
+        name, status = args
+    a = event_action(m, name, status, settings)
+    if a:
+        preview = a['text'].replace('{{status}}', status).replace('{{event}}', name)
+        print(a['kind'], preview, '(template only)')
+
 
 def main(args):
-    op=args[0]
-    if op=='schema': print(json.dumps(schema,indent=2));return
-    p=Path(args[1])
-    if op=='check': print(read(p)['id'],'OK')
-    elif op=='pack': pack(p,Path(args[2]))
-    elif op=='event':
-        m=read(p); status=args[2]; require(status in ('finished','stopped'))
-        for e in m['events']:
-            if e['when'] in ('always',status): print(e['action']['kind'],e['action']['text'].replace('{{status}}',status),'(template only)')
-    elif op=='test':
-        read(HERE/'template/manifest.json')
-        for f in sorted((HERE/'examples').glob('*/manifest.json')): pack(f,p)
-        for update in [dict(permissions=[]),dict(api=9),dict(id='../bad'),dict(unknown=1),dict(name='a'*65)]:
-            try: validate(dict(read(f),**update))
-            except ValueError: continue
-            raise AssertionError(update)
-        print('PASS: pack, round trip and negative cases')
-    else: raise ValueError(op)
-if __name__=='__main__': main(sys.argv[1:])
+    require(args, __doc__)
+    op = args[0]
+    if op == 'schema':
+        require(len(args) == 1 or list(args[1:]) == ['rules'], 'schema [rules]')
+        print(json.dumps(schema if len(args) == 1 else rules_schema, indent=2))
+    elif op == 'test' and len(args) in (1, 2):
+        with tempfile.TemporaryDirectory(prefix='minis-sdk-') as tmp:
+            _test(Path(tmp), Path(args[1]) if len(args) == 2 else Path(tmp) / 'dist')
+    elif op == 'check' and len(args) == 2:
+        print(read(args[1])['id'], 'OK')
+    elif op == 'pack' and len(args) == 3:
+        pack(Path(args[1]), Path(args[2]))
+    elif op == 'event' and len(args) >= 3:
+        _event_cli(read(args[1]), args[2:])
+    elif op in ('args', 'output') and len(args) == 4:
+        m = read(args[1])
+        tools = {t['name']: t for t in m['tools']}
+        require(args[2] in tools, 'tool name')
+        t = tools[args[2]]
+        if op == 'args':
+            validate_parameters(t, _json(args[3]))
+        else:
+            validate_output(t, args[3])
+        print(args[2], op, 'OK')
+    else:
+        raise ValueError(__doc__)
+
+
+# Fixtures are local to test; a standalone copy of plugin.py needs no example tree.
+def _legacy_fixtures():
+    base = dict(api=1, author='Example', version='1.0.0', settings=[], commands=[], tools=[], events=[])
+
+    def cmd(name, text, kind='card', **options):
+        return dict(name=name, description='显示输入内容', input=True,
+                    action=dict(kind=kind, text=text, **options))
+
+    yield dict(base, id='org.starter', name='示例', permissions=['command'],
+               commands=[cmd('hello', '{{input}}')])
+    yield dict(base, api=2, id='demo.count', name='字符统计', permissions=['command', 'script'],
+               commands=[cmd('countchars', '{{input}}', script='return String([...sdk.input].length) + " characters";')])
+    text = '{{setting.label}}：{{input}}'
+    yield dict(base, id='demo.format', name='组内格式化', permissions=['command', 'model', 'draft'],
+               settings=[dict(key='label', label='前缀', value='备注')],
+               commands=[cmd('formatnote', text, 'draft')],
+               tools=[dict(name='wraptext', description='Add a configured prefix to the given text',
+                           action=dict(kind='return', text=text))])
+    yield dict(base, id='demo.turn', name='回合状态', permissions=['event', 'storage', 'command'],
+               commands=[dict(cmd('lastturn', '上次：{{state}}'), description='查看本组上次结束状态', input=False)],
+               events=[dict(name='turn.ended', when='always', action=dict(kind='store', text='{{status}}'))])
+
+
+def _demo():
+    m = dict(api=3, id='demo.structured', name='整数求和', version='1.0.0', author='Example',
+             permissions=['model', 'script', 'event'],
+             settings=[dict(key='notify', label='失败时提醒', kind='toggle', value='true')],
+             commands=[], tools=[], events=[], rulesFile='rules.json')
+
+    def integer(key, desc):
+        return dict(name=key, description=desc, type='integer', required=True)
+
+    add = dict(name='sumints', description='返回两个整数的和',
+               parameters=[integer('a', '第一个整数'), integer('b', '第二个整数')],
+               output=[integer('total', '两个整数的和')],
+               action=dict(kind='return', text='{{arg.a}} + {{arg.b}}', scriptFile='main.js'))
+    alarm = dict(name='tool.ended', when='failed', action=dict(kind='card', title='工具执行失败',
+                 style='warning', text='{{event}}: {{status}}', condition=dict(key='notify', equals='true')))
+    rules = dict(commands=[], tools=[add], events=[alarm])
+    js = b'return JSON.stringify({total:sdk.args.a+sdk.args.b});'
+    return {'manifest.json': _encode(m), 'rules.json': _encode(rules), 'main.js': js}
+
+
+def _test(tmp, out):
+    rejected = 0
+
+    def reject(fn, *args):
+        nonlocal rejected
+        try:
+            fn(*args)
+        except ValueError:
+            rejected += 1
+            return
+        raise AssertionError('accepted by ' + fn.__name__ + ': ' + str(args)[:180])
+
+    src = tmp / 'manifest.json'
+    for fixture in _legacy_fixtures():
+        folder = 'template' if fixture['id'] == 'org.starter' else 'examples/' + fixture['id']
+        original = HERE / folder / src.name
+        src.write_bytes(_regular(original, LIMIT) if original.exists() else _encode(fixture))
+        old = read(src)
+        if folder != 'template':
+            pack(src, out)
+        for update in [dict(permissions=[]), dict(api=9), dict(id='../bad'), dict(unknown=1),
+                       dict(name='a'*65), dict(api=True), dict(name='界'*22)]:
+            reject(validate, dict(old, **update))
+    require(event_action(old, 'turn.ended', 'finished')['kind'] == 'store')
+    for api in (1, 2):
+        for feature in ('kind', 'condition', 'title', 'style', 'parameters', 'output', 'event', 'scriptFile'):
+            one = dict(old, api=api)
+            if feature == 'kind':
+                one['settings'] = [dict(key='x', label='X', value='', kind='text')]
+            elif feature in ('parameters', 'output'):
+                one['permissions'] = one['permissions'] + ['model']
+                one['tools'] = [dict(name='x', description='X', action=dict(kind='return', text='x'),
+                                     **{feature: [dict(name='x', description='X', type='string', required=True)]})]
+            elif feature == 'event':
+                one['events'] = [dict(old['events'][0], action=dict(kind='store', text='{{event}}'))]
+            else:
+                one = copy.deepcopy(one)
+                one['settings'] = [dict(key='x', label='X', value='')]
+                one['commands'][0]['action'][feature] = dict(condition=dict(key='x', equals=''),
+                    title='X', style='info', scriptFile='main.js')[feature]
+                if feature == 'scriptFile':
+                    one['permissions'].append('script')
+            reject(validate, one)
+
+    files = _demo()
+    for name, data in files.items():
+        (tmp / name).write_bytes(data)
+    pack(src, out)
+    package = out / 'demo.structured-1.0.0.minisplugin'
+    m = read(src)
+    require(read(package) == m and 'rulesFile' not in m)
+    require(_archive(package.read_bytes()) == files)
+    add = m['tools'][0]
+    require('scriptFile' not in add['action'] and add['action']['script'].encode() == files['main.js'])
+    validate_parameters(add, {'a': 2, 'b': 3})
+    require(validate_output(add, '{"total":5}') == {'total': 5})
+    for bad in ({'a': True, 'b': 3}, {'a': 2}, {'a': 2, 'b': 3, 'z': 1}):
+        reject(validate_parameters, add, bad)
+    for bad in ('[]', '{}', '{"total":false}', '{"total":1.2}', '{"total":1,"total":2}', '{"total":1,"x":3}'):
+        reject(validate_output, add, bad)
+    require(event_action(m, 'tool.ended', 'failed') and not event_action(m, 'tool.ended', 'finished'))
+    require(not event_action(m, 'tool.ended', 'failed', {'notify': 'false'}))
+    reject(event_action, m, 'turn.ended', 'failed')
+
+    def change(path, replacement):
+        clone = copy.deepcopy(m)
+        obj = clone
+        for key in path[:-1]:
+            obj = obj[key]
+        obj[path[-1]] = replacement
+        return clone
+
+    setting = dict(key='limit', label='Limit', kind='integer', min=-1000000, max=1000000, value='0')
+    choice = dict(key='flavor', label='Flavor', kind='choice', options=['甲', '乙'], value='甲')
+    text = dict(key='prefix', label='Prefix', value='')
+    more = m['settings'] + [setting, choice, text, dict(text, key='suffix', kind='text')]
+    validate(dict(m, settings=more))
+    for val in ('-1000000', '0', '1000000'):
+        _setting(setting, val)
+    for val in ('-0', '+1', ' 1', '1 ', '00', '01', '-01', '１', '1.0', '1000001', 0, False):
+        reject(_setting, setting, val)
+    for bad in (dict(setting, min=True), dict(setting, max=2.0), dict(setting, min=1),
+                dict(setting, min=-1000001), dict(setting, options=['1', '2']),
+                dict(text, options=['a', 'b']), dict(text, kind='toggle', value='1'),
+                dict(choice, value='丙'), dict(choice, max=1), dict(choice, options=['甲']*2),
+                dict(choice, options=['甲', '']), dict(choice, options=['甲', '乙\n']),
+                dict(choice, options=['甲', '乙'*22])):
+        reject(validate, dict(m, settings=m['settings'] + [bad]))
+    for part in ('parameters', 'output'):
+        f = add[part][0]
+        for bad in ([], [f]*9, [f, dict(f, description='conflict')], [dict(f, required=False)],
+                    [dict(f, name='0x')], [dict(f, required=1)], [dict(f, type='object')],
+                    [dict(f, description='')], [dict(f, description='界'*67)], [dict(f, extra=1)]):
+            reject(validate, change(['tools', 0, part], bad))
+    for template in ('{{event}}', '{{arg.z}}', '{{state}}', '{{arg.a}}}', '{{arg}}'):
+        reject(validate, change(['tools', 0, 'action', 'text'], template))
+    mixed = change(['tools', 0, 'action', 'text'], '{{input}}:{{arg.b}}')
+    validate(mixed)
+    del mixed['tools'][0]['parameters']
+    reject(validate, mixed)
+    mixed['tools'][0]['action']['text'] = '{{input}}'
+    validate(mixed)
+    validate_parameters(mixed['tools'][0], {'text': 'ok'})
+    reject(validate, change(['tools', 0, 'action', 'style'], 'info'))
+    for key, v in [('condition', {'key': 'bad', 'equals': ''}), ('title', 'x\ny'), ('title', ''),
+                   ('title', '界'*22), ('style', 'error'), ('kind', 'draft'), ('text', '{{arg.a}}')]:
+        reject(validate, change(['events', 0, 'action', key], v))
+    all_events = [dict(m['events'][0], name=name, when='always') for name in EVENTS]
+    validate(dict(m, events=all_events))
+    for name, states in EVENTS.items():
+        for state in states:
+            e = dict(m['events'][0], name=name, when=state)
+            require(event_action(validate(dict(m, events=[e])), name, state))
+    reject(validate, dict(m, events=m['events']*2))
+    reject(validate, change(['events', 0, 'when'], 'started'))
+    reject(validate, dict(m, permissions=['event', 'model']))
+
+    raw = _json(files['manifest.json'])
+    rules = _json(files['rules.json'])
+    for update in (dict(api=2), dict(events=m['events']), dict(rulesFile='./rules.json')):
+        reject(_expand, dict(files, **{'manifest.json': _encode(dict(raw, **update))}))
+    for bad in (dict(rules, extra=[]), dict(tools=[]), dict(rules, events=None)):
+        reject(_expand, dict(files, **{'rules.json': _encode(bad)}))
+    for update in (dict(script='x'), dict(scriptFile='../main.js'), dict(scriptFile='other.js')):
+        bad = copy.deepcopy(rules)
+        bad['tools'][0]['action'].update(update)
+        reject(_expand, dict(files, **{'rules.json': _encode(bad)}))
+    for name in EXTERNAL:
+        reject(_expand, {k: v for k, v in files.items() if k != name})
+        reject(_expand, {'manifest.json': _encode(m), name: files[name]})
+        path = tmp / name
+        path.unlink()
+        path.symlink_to(src)
+        reject(pack, src, out)
+        path.unlink()
+        path.write_bytes(files[name])
+    for name, limit in [('manifest.json', LIMIT), ('rules.json', LIMIT), ('main.js', JS_LIMIT)]:
+        path = tmp / name
+        path.write_bytes(files[name].ljust(limit))
+        read(src)
+        path.write_bytes(files[name].ljust(limit + 1))
+        reject(read, src)
+        path.write_bytes(files[name])
+    many = dict(rules, tools=[dict(rules['tools'][0], name='t'+str(i)) for i in range(8)])
+    reject(_expand, dict(files, **{'rules.json': _encode(many), 'main.js': b'x'*JS_LIMIT}))
+    reject(_expand, dict(files, **{'rules.json': b'{"tools":[],' + files['rules.json'][1:]}))
+    reject(_expand, dict(files, **{'main.js': b'\xff'}))
+    full = dict(files, **{'README.md': b'info', 'icon.png': b'image'})
+    require(_expand(_archive(_zip(full))) == m)
+    reject(_archive, _zip(dict(full, extra=b'')))
+    reject(_archive, _zip(dict(files, **{'dir/x': b''})))
+    reject(_archive, _zip(files) + b'junk')
+    print('PASS: pack, round trip and negative cases; API 1/2/3,', rejected, 'rejected')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))

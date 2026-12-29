@@ -1,0 +1,113 @@
+{
+  "api": 3,
+  "id": "demo.forms",
+  "name": "分组面板",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "command",
+    "event",
+    "storage"
+  ],
+  "settings": [
+    {
+      "key": "show",
+      "label": "显示卡片",
+      "kind": "toggle",
+      "value": "true"
+    },
+    {
+      "key": "color",
+      "label": "标记",
+      "kind": "choice",
+      "options": [
+        "蓝",
+        "绿",
+        "红"
+      ],
+      "value": "蓝"
+    },
+    {
+      "key": "count",
+      "label": "目标",
+      "kind": "integer",
+      "min": 1,
+      "max": 20,
+      "value": "3"
+    },
+    {
+      "key": "tag",
+      "label": "标签",
+      "kind": "text",
+      "value": "例"
+    }
+  ],
+  "commands": [
+    {
+      "name": "groupinfo",
+      "description": "查看分组设置和活动状态",
+      "input": false,
+      "action": {
+        "kind": "card",
+        "text": "{{setting.tag}} {{setting.color}} {{setting.count}} {{state}}",
+        "title": "当前组",
+        "style": "info",
+        "condition": {
+          "key": "show",
+          "equals": "true"
+        }
+      }
+    }
+  ],
+  "tools": [],
+  "events": [
+    {
+      "name": "turn.started",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    },
+    {
+      "name": "turn.ended",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    },
+    {
+      "name": "session.opened",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    },
+    {
+      "name": "session.closed",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    },
+    {
+      "name": "tool.started",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    },
+    {
+      "name": "tool.ended",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{event}}:{{status}}"
+      }
+    }
+  ]
+}

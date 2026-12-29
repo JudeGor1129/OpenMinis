@@ -357,6 +357,7 @@ extension AgentParamType {
         switch self {
         case .string: return "STRING"
         case .integer: return "INTEGER"
+        case .number: return "NUMBER"
         case .boolean: return "BOOLEAN"
         case .array: return "ARRAY"
         case .object: return "OBJECT"

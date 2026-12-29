@@ -8,9 +8,17 @@ trap 'rm -rf "$scratch"' EXIT
 cc -O0 -I"$p" "$p"/MP*.c "$t/isolate-tests.c" -lm -lpthread -o "$scratch/test"
 "$scratch/test"
 python3 -B "$t/plugin.py" test "$scratch"
+python3 -B "$t/plugin.py" pack "$t/examples/demo.structured/manifest.json" "$scratch"
+python3 -B "$t/plugin.py" pack "$t/examples/demo.forms/manifest.json" "$scratch"
+python3 -B "$t/plugin.py" pack "$t/examples/demo.prefix/manifest.json" "$scratch"
+python3 -B "$t/plugin.py" schema | cmp - "$t/manifest.schema.json"
+python3 -B "$t/plugin.py" schema rules | cmp - "$t/rules.schema.json"
+if [[ $(uname -s) == Linux ]]; then python3 -IB "$t/catalog.py" test; fi
 if [[ $(uname -s) == Darwin ]]; then
+  plutil -lint src/ios/Settings.bundle/Root.plist
+  xcrun swiftc -frontend -parse "$p"/*.swift
   for c in "$p"/MP*.c; do cc -O0 -c "$c" -o "$scratch/$(basename "$c").o"; done
   sed '/^@MainActor$/,$d' "$p/PluginMarket.swift" > "$scratch/Market.swift"
-  swiftc -swift-version 5 -import-objc-header "$p/MPIsolate.h" "$scratch"/*.o "$p"/Plugin{Archive,Manifest,Center}.swift "$scratch/Market.swift" "$t/RuntimeTests.swift" -lz -o "$scratch/runtime"
+  swiftc -swift-version 5 -import-objc-header "$p/MPIsolate.h" "$scratch"/*.o "$p"/Plugin{Archive,Manifest,Center}.swift "$scratch/Market.swift" "$t/RuntimeTests.swift" "$t/Stress.swift" "$t/SDK3Tests.swift" -lz -o "$scratch/runtime"
   "$scratch/runtime" "$scratch"
 fi

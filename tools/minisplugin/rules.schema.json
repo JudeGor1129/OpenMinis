@@ -1,0 +1,669 @@
+{
+  "type": "object",
+  "required": [
+    "commands",
+    "tools",
+    "events"
+  ],
+  "properties": {
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "input",
+          "action"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "pattern": "^[a-z][a-z0-9_]{0,15}$"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "input": {
+            "type": "boolean"
+          },
+          "action": {
+            "type": "object",
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "card",
+                  "draft",
+                  "store"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "script": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "scriptFile": {
+                "enum": [
+                  "main.js"
+                ]
+              },
+              "condition": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "equals"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16,
+                    "pattern": "^[a-z][a-z0-9_]{0,15}$"
+                  },
+                  "equals": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 512,
+                    "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+              },
+              "style": {
+                "enum": [
+                  "info",
+                  "success",
+                  "warning"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "scriptFile"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "script": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "card"
+                      ]
+                    }
+                  }
+                },
+                "then": {},
+                "else": {
+                  "properties": {
+                    "title": false,
+                    "style": false
+                  }
+                }
+              }
+            ]
+          },
+          "file": {
+            "enum": [
+              true
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "file"
+              ]
+            },
+            "then": {
+              "properties": {
+                "input": {
+                  "enum": [
+                    true
+                  ]
+                },
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "card"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 8
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "action"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "pattern": "^[a-z][a-z0-9_]{0,15}$"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "action": {
+            "type": "object",
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "return"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "script": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "scriptFile": {
+                "enum": [
+                  "main.js"
+                ]
+              },
+              "condition": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "equals"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16,
+                    "pattern": "^[a-z][a-z0-9_]{0,15}$"
+                  },
+                  "equals": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 512,
+                    "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "scriptFile"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "script": false
+                  }
+                }
+              }
+            ]
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "description",
+                "type",
+                "required"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16,
+                  "pattern": "^[a-z][a-z0-9_]{0,15}$"
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+                },
+                "type": {
+                  "enum": [
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "required": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "uniqueItems": true,
+            "contains": {
+              "properties": {
+                "required": {
+                  "enum": [
+                    true
+                  ]
+                }
+              }
+            }
+          },
+          "output": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "description",
+                "type",
+                "required"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16,
+                  "pattern": "^[a-z][a-z0-9_]{0,15}$"
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+                },
+                "type": {
+                  "enum": [
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "required": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "uniqueItems": true,
+            "contains": {
+              "properties": {
+                "required": {
+                  "enum": [
+                    true
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 8
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "when",
+          "action"
+        ],
+        "properties": {
+          "name": {
+            "enum": [
+              "turn.ended",
+              "turn.started",
+              "tool.started",
+              "tool.ended",
+              "session.opened",
+              "session.closed"
+            ]
+          },
+          "when": {
+            "type": "string"
+          },
+          "action": {
+            "type": "object",
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "card",
+                  "store"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "script": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "scriptFile": {
+                "enum": [
+                  "main.js"
+                ]
+              },
+              "condition": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "equals"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16,
+                    "pattern": "^[a-z][a-z0-9_]{0,15}$"
+                  },
+                  "equals": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 512,
+                    "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]*(?![\\s\\S])$"
+              },
+              "style": {
+                "enum": [
+                  "info",
+                  "success",
+                  "warning"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "scriptFile"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "script": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "card"
+                      ]
+                    }
+                  }
+                },
+                "then": {},
+                "else": {
+                  "properties": {
+                    "title": false,
+                    "style": false
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "turn.ended"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "finished",
+                    "stopped"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "turn.started"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "started"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "tool.started"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "started"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "tool.ended"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "finished",
+                    "failed",
+                    "stopped"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "session.opened"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "opened"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "session.closed"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "closed"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 6
+    }
+  },
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "properties": {
+        "commands": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "properties": {
+        "tools": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "properties": {
+        "events": {
+          "minItems": 1
+        }
+      }
+    }
+  ]
+}

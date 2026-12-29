@@ -380,6 +380,16 @@ extension AIChatViewModel {
         let executionStarted = PerfProbe.pipelineTick()
         PerfProbe.recordPipeline(.toolPreflight, since: preflightStarted, until: executionStarted)
         preflightRecorded = true
+        // Only publish lifecycle states. Exclude plugin tools to prevent feedback loops.
+        let publish = !isHelper && !tu.name.hasPrefix("mp_") && PluginCenter.shared.active
+        let origin = pluginContext, epoch = PluginCenter.shared.revision, delivery = UUID()
+        if publish { emitPluginEvent("tool.started", status: "started", id: delivery, context: origin, revision: epoch) }
+        defer {
+            if publish {
+                let outcome = (cancelledHere || Task.isCancelled || userDidCancel) ? "stopped" : (toolSuccess ? "finished" : "failed")
+                emitPluginEvent("tool.ended", status: outcome, id: delivery, context: origin, revision: epoch)
+            }
+        }
         do {
         switch tu.name {
         case let key where key.hasPrefix("mp_"):

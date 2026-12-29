@@ -1,0 +1,1 @@
+return JSON.stringify({total:sdk.args.a+sdk.args.b});

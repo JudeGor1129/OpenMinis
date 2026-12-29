@@ -43,14 +43,17 @@ struct PluginSource: Identifiable, Codable, Equatable {
     struct Envelope: Decodable { let payload, signature: Data }
     func listings() async throws -> [Listing] {
         let (url, pk) = try validate()
-        let envelope = try JSONDecoder().decode(Envelope.self, from: try await fetch(url))
+        let raw = try await fetch(url)
+        try PluginArchive.checkKeys(Array(raw))
+        let envelope = try JSONDecoder().decode(Envelope.self, from: raw)
         guard pk.isValidSignature(envelope.signature, for: envelope.payload) else { throw Self.signature }
+        try PluginArchive.checkKeys(Array(envelope.payload))
         let items = try JSONDecoder().decode([Listing].self, from: envelope.payload)
         guard items.count <= 100, Set(items.map(\.id)).count == items.count else { throw Self.invalid }
         for item in items {
             guard item.id.range(of: #"\A[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}\z"#, options: .regularExpression) != nil,
                   item.version.range(of: #"\A[0-9]{1,4}[.][0-9]{1,4}[.][0-9]{1,4}\z"#, options: .regularExpression) != nil,
-                  item.sha256.count == 64, PluginManifest.validText(item.name, 64) else { throw Self.invalid }
+                  item.sha256.utf8.count == 64, item.sha256.allSatisfy(\.isHexDigit), !item.name.isEmpty, PluginManifest.validText(item.name, 64) else { throw Self.invalid }
         }
         return items
     }

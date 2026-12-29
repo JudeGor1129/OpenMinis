@@ -3,11 +3,12 @@ import UniformTypeIdentifiers
 
 private func grantLabel(_ grant: String) -> String {
     switch grant {
+    case "file": return "仅读取每次手选文本的前 1 KiB 与字节数（仅本地卡片）"
     case "script": return "执行受限 JavaScript（仅本机）"
     case "command": return "运行本地命令"
     case "storage": return "读写本组插件状态"
     case "draft": return "填入草稿（不会发送）"
-    case "event": return "接收回合结束状态"
+    case "event": return "接收所列会话、回合或工具的状态（不含内容）"
     case "model": return "向模型提供工具和结果（可能含设置值）"
     default: return grant
     }
@@ -16,6 +17,13 @@ private func grantLabel(_ grant: String) -> String {
 struct PluginSummary: View {
     let m: PluginManifest
     var origin: String? = nil
+    private func schemaLine(_ row: PluginManifest.Field, _ direction: String) -> some View {
+        let tag = row.required ? "必填" : "可选"
+        return VStack(alignment: .leading) {
+            Text(verbatim: direction + " · " + row.name + " · " + row.type + " · " + tag)
+            Text(verbatim: row.description).font(.caption).foregroundColor(.secondary)
+        }
+    }
     var body: some View {
         Section("包信息") {
             Text(verbatim: m.name).font(.headline)
@@ -27,10 +35,18 @@ struct PluginSummary: View {
         Section("提供的功能") {
             ForEach(m.commands, id: \.name) { c in Text(verbatim: "/\(c.name) · \(c.description) → \(c.action.kind)") }
             ForEach(m.tools, id: \.name) { t in Text(verbatim: "AI · \(t.name) · \(t.description)") }
-            ForEach(m.events, id: \.name) { e in Text(verbatim: "回合结束 · \(e.when) → \(e.action.kind)") }
+            ForEach(m.events, id: \.name) { e in Text(verbatim: "\(e.name) · \(e.when) → \(e.action.kind)") }
+            ForEach(m.tools, id: \.name) { t in
+                if t.parameters != nil || t.output != nil {
+                    DisclosureGroup("字段 · " + t.name) {
+                        ForEach(t.parameters ?? [], id: \.name) { row in schemaLine(row, "输入") }
+                        ForEach(t.output ?? [], id: \.name) { row in schemaLine(row, "输出") }
+                    }
+                }
+            }
         }
         if m.permissions.contains("script") {
-            Section("代码审阅 · SDK 2") {
+            Section("代码审阅 · SDK " + String(m.api)) {
                 let scripts = m.commands.compactMap { $0.action.script } + m.tools.compactMap { $0.action.script } + m.events.compactMap { $0.action.script }
                 ForEach(scripts.indices, id: \.self) { i in
                     DisclosureGroup("脚本 \(i + 1)") { Text(verbatim: scripts[i]).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
@@ -69,8 +85,11 @@ struct PluginCenterView: View {
                 Toggle("暂停全部第三方插件", isOn: Binding(get: { center.index.suspended }, set: { value in
                     do { try center.suspend(value) } catch { self.error = error.localizedDescription }
                 }))
+                Text("无法正常进入应用时，可在 iOS 设置 → Minis 开启插件安全启动，彻底退出后重开。")
+                    .font(.caption).foregroundColor(.secondary)
                 Button { selecting = true } label: { Label("从文件导入", systemImage: "square.and.arrow.down") }.disabled(busy)
                 if busy { ProgressView("校验插件包…") }
+                if center.skippedEvents > 0 { Text("资源限制下跳过的事件：" + String(center.skippedEvents)).font(.caption) }
                 if let warning = center.warning { Text(warning).foregroundColor(.orange) }
                 if !error.isEmpty { Text(error).foregroundColor(.red) }
             } footer: { Text("支持声明式与受限脚本 .minisplugin。安装或换版后默认关闭，暂停不会清除数据。") }
@@ -146,6 +165,7 @@ private struct PluginDetail: View {
     @State private var fields = [String:String]()
     @State private var input = ""
     @State private var message = ""
+    @State private var fileRequest: PluginFileRequest?
     @State private var rollback: PluginPreview?
     @State private var removal = false
     @State private var clearing = false
@@ -160,7 +180,7 @@ private struct PluginDetail: View {
         fields = [:]; message = ""
         do {
             let values = try center.disk.values(item.id, ctx.scope)
-            for f in manifest?.settings ?? [] { fields[f.key] = values.fields[f.key] ?? f.value }
+            for f in manifest?.settings ?? [] { fields[f.key] = f.resolved(values.fields) }
         } catch { message = error.localizedDescription }
     }
     private func run(_ trigger: PluginCenter.Trigger, _ text: String = "") {
@@ -189,6 +209,14 @@ private struct PluginDetail: View {
                 } catch { message = error.localizedDescription }
             }
             if draft.enabled {
+                Button("仅停用，保留授权") {
+                    do {
+                        guard var saved = center.index.entries[item.id], saved.digest == item.digest else { throw PluginFailure.stale }
+                        saved.enabled = false; try center.configure(saved); draft = saved; message = "已停用，可通过预设恢复"
+                    } catch { message = error.localizedDescription }
+                }
+            }
+            if draft.enabled || !draft.grants.isEmpty {
                 Button("停用并撤销权限", role: .destructive) {
                     do {
                         var updated = draft; updated.enabled = false; updated.grants = []
@@ -204,12 +232,7 @@ private struct PluginDetail: View {
                 Text("未分组").tag("")
                 ForEach(folders) { f in Text(f.name).tag(f.id) }
             }.onChange(of: group) { _ in reload() }
-            ForEach(m.settings, id: \.key) { f in
-                VStack(alignment: .leading) {
-                    Text(f.label).font(.caption).foregroundColor(.secondary)
-                    TextField(f.label, text: Binding(get: { fields[f.key] ?? f.value }, set: { fields[f.key] = $0 }))
-                }
-            }
+            ForEach(m.settings, id: \.key) { f in PluginSettingRow(field: f, fields: $fields) }
             if !m.settings.isEmpty {
                 Button("保存本组设置") {
                     do { try center.settings(item.id, scope: ctx.scope, fields: fields); message = "已保存" }
@@ -220,15 +243,26 @@ private struct PluginDetail: View {
     }
     private func simulation(_ m: PluginManifest) -> some View {
         Section {
-            TextField("测试输入", text: $input)
-            ForEach(m.commands, id: \.name) { c in Button("/" + c.name) { run(.command(c.name), c.input ? input : "") } }
+            TextField("测试输入或 JSON 对象", text: $input).disableAutocorrection(true).autocapitalization(.none)
+            ForEach(m.commands, id: \.name) { c in
+                Button("/" + c.name) {
+                    if c.file == true {
+                        guard let b = center.registrations(ctx).first(where: { $0.m.id == item.id }) else {
+                            message = "该范围未启用"; return
+                        }
+                        fileRequest = PluginFileRequest(binding: b, command: c.name)
+                    } else { run(.command(c.name), c.input ? input : "") }
+                }
+            }
             ForEach(m.tools, id: \.name) { t in Button("AI · " + t.name) {
                 if let b = center.registrations(ctx).first(where: { $0.m.id == item.id }) { run(.tool(b.toolID(t.name)), input) }
                 else { message = "该范围未启用" }
             } }
-            if let e = m.events.first {
-                if e.when != "stopped" { Button("模拟完成") { run(.event("finished")) } }
-                if e.when != "finished" { Button("模拟停止") { run(.event("stopped")) } }
+            ForEach(m.events, id: \.name) { e in
+                let states = e.when == "always" ? (PluginManifest.eventStates[e.name] ?? []) : [e.when]
+                ForEach(states, id: \.self) { status in
+                    Button("模拟 " + e.name + " · " + status) { run(.event(status, name: e.name)) }
+                }
             }
         } header: { Text("试运行") } footer: { Text("使用已保存的设置，仅显示结果，不发送、不改草稿、不写状态。") }
     }
@@ -259,6 +293,9 @@ private struct PluginDetail: View {
                 Button("卸载插件", role: .destructive) { removal = true }
             }
         }
+        .sheet(item: $fileRequest) { request in
+            PluginFilePicker(request: request, preview: true) { ctx == request.binding.context }
+        }
         .sheet(item: $rollback) { p in PluginInstallSheet(preview: p, title: "回退预览") }
         .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
@@ -285,5 +322,96 @@ private struct PluginDetail: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+}
+
+private struct PluginSettingRow: View {
+    let field: PluginManifest.Setting
+    @Binding var fields: [String:String]
+    private var value: Binding<String> {
+        Binding(get: { fields[field.key] ?? field.value }, set: { fields[field.key] = $0 })
+    }
+    var body: some View {
+        switch field.kind ?? "text" {
+        case "toggle":
+            Toggle(field.label, isOn: Binding(get: { value.wrappedValue == "true" },
+                                             set: { value.wrappedValue = $0 ? "true" : "false" }))
+        case "choice":
+            Picker(field.label, selection: value) {
+                ForEach(field.options ?? [], id: \.self) { option in Text(verbatim: option).tag(option) }
+            }.pickerStyle(.menu)
+        case "integer":
+            if let lower = field.min, let upper = field.max, lower <= upper {
+                let number = Binding<Int>(get: { Int(value.wrappedValue) ?? lower }, set: { value.wrappedValue = String($0) })
+                Stepper(value: number, in: lower...upper) {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: field.label + " · " + value.wrappedValue)
+                        Text(verbatim: "\(lower) … \(upper)").font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            }
+        default:
+            VStack(alignment: .leading) {
+                Text(verbatim: field.label).font(.caption).foregroundColor(.secondary)
+                TextField(field.label, text: value)
+            }
+        }
+    }
+}
+
+struct PluginFileRequest: Identifiable {
+    let id = UUID()
+    let binding: PluginBinding
+    let command: String
+}
+
+@MainActor
+struct PluginFilePicker: View {
+    let request: PluginFileRequest
+    let preview: Bool
+    let current: @MainActor () async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var center = PluginCenter.shared
+    @State private var choosing = false
+    @State private var running = false
+    @State private var visible = true
+    @State private var response = ""
+    @State private var job: Task<Void,Never>?
+    private func receive(_ selection: Result<[URL], Error>) {
+        guard case .success(let list) = selection, let url = list.first, !running, visible else { return }
+        let b = request.binding
+        let lease = PluginFileLease(url: url, binding: b, command: request.command)
+        running = true; response = ""
+        job = Task { @MainActor in
+            defer { running = false }
+            do {
+                guard visible, !Task.isCancelled, await current() else { throw PluginFailure.stale }
+                let (_, text) = try await center.invoke(b, trigger: .command(request.command), preview: preview, lease: lease) {
+                    guard visible else { return false }; return await current()
+                }
+                if visible && !Task.isCancelled { response = text }
+            } catch {
+                if visible && !Task.isCancelled { response = (error as? PluginFailure ?? PluginFailure.io).localizedDescription }
+            }
+        }
+    }
+    var body: some View {
+        MinisNavigationContainer {
+            List {
+                Section {
+                    Text(verbatim: request.binding.m.name + " · /" + request.command).font(.headline)
+                    Text("选择后立即运行。插件仅获得前 1024 字节的 UTF-8 文本、字节总数和截断标记。单次授权 60 秒到期，不传文件名和路径，不写入会话或发给模型。")
+                    Button("选择文本并运行") { choosing = true }.disabled(running)
+                    if running { ProgressView() }
+                }
+                if !response.isEmpty { Section("本机结果") { Text(verbatim: response).textSelection(.enabled) } }
+            }
+            .navigationTitle(preview ? "文件试运行" : "仅本机处理").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .fileImporter(isPresented: $choosing, allowedContentTypes: [.plainText], allowsMultipleSelection: false, onCompletion: receive)
+        }
+        .onChange(of: center.revision) { _ in job?.cancel(); response = ""; dismiss() }
+        .onAppear { visible = true }
+        .onDisappear { if !choosing { visible = false; job?.cancel(); response = "" } }
     }
 }

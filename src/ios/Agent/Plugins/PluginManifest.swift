@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// API 1 is data, never code. No general expression evaluator or host bridge.
 struct PluginFailure: LocalizedError {
@@ -14,10 +15,51 @@ struct PluginFailure: LocalizedError {
 }
 
 struct PluginManifest: Codable, Identifiable {
-    struct Setting: Codable { let key, label, value: String }
-    struct Action: Codable { let kind, text: String; let script: String? }
-    struct Command: Codable { let name, description: String; let input: Bool; let action: Action }
-    struct Tool: Codable { let name, description: String; let action: Action }
+    struct Setting: Codable {
+        let key, label, value: String
+        let kind: String?
+        let options: [String]?
+        let min, max: Int?
+        func accepts(_ raw: String) -> Bool {
+            guard PluginManifest.validText(raw, 512) else { return false }
+            switch kind ?? "text" {
+            case "text": return options == nil && min == nil && max == nil
+            case "toggle": return options == nil && min == nil && max == nil && ["true","false"].contains(raw)
+            case "choice":
+                guard let options, (2...12).contains(options.count), Set(options).count == options.count,
+                      options.allSatisfy({ !$0.isEmpty && PluginManifest.validText($0, 64) }) else { return false }
+                return min == nil && max == nil && options.contains(raw)
+            case "integer":
+                guard options == nil, let min, let max, min >= -1000000, max <= 1000000,
+                      let n = Int(raw), String(n) == raw else { return false }
+                return min <= n && n <= max
+            default: return false
+            }
+        }
+        func resolved(_ fields: [String:String]) -> String {
+            if let raw = fields[key], accepts(raw) { return raw }
+            return value
+        }
+    }
+    struct Field: Codable {
+        let name, description, type: String
+        let required: Bool
+    }
+    struct Condition: Codable { let key, equals: String }
+    struct Action: Codable {
+        let kind, text: String
+        let script, title, style: String?
+        let condition: Condition?
+    }
+    struct Command: Codable { let name, description: String; let input: Bool; let action: Action; var file: Bool? = nil }
+    struct Tool: Codable {
+        let name, description: String
+        let action: Action
+        let parameters, output: [Field]?
+    }
+    static let eventStates = ["turn.ended":["finished","stopped"],"turn.started":["started"],
+        "tool.started":["started"],"tool.ended":["finished","failed","stopped"],
+        "session.opened":["opened"],"session.closed":["closed"]]
     struct Event: Codable { let name, when: String; let action: Action }
     let api: Int
     let id, name, author, version: String
@@ -30,7 +72,7 @@ struct PluginManifest: Codable, Identifiable {
     static func parse(_ data: Data) throws -> Self {
         guard data.count <= 65536,
               let value = try? JSONDecoder().decode(Self.self, from: data) else { throw PluginFailure.invalid }
-        guard (1...2).contains(value.api) else { throw PluginFailure("E_API", "仅支持 API 1 和受限脚本 API 2。") }
+        guard (1...3).contains(value.api) else { throw PluginFailure("E_API", "此版本支持 API 1、2 和 3。") }
         // The archive reader has already checked duplicate keys and nesting.
         // Reject unknown members everywhere, including inside a nested action.
         let original = try JSONSerialization.jsonObject(with: data) as? NSDictionary
@@ -41,7 +83,7 @@ struct PluginManifest: Codable, Identifiable {
     }
 
     static func validText(_ text: String, _ max: Int, multiline: Bool = false) -> Bool {
-        text.utf8.count <= max && text.utf8.allSatisfy { $0 >= 32 && $0 != 127 || multiline && $0 == 10 }
+        text.utf8.count <= max && !text.unicodeScalars.contains(where: { [0x85,0x2028,0x2029].contains($0.value) }) && text.utf8.allSatisfy { $0 >= 32 && $0 != 127 || multiline && $0 == 10 }
     }
     private func validate() throws {
         func matches(_ text: String, _ pattern: String) -> Bool {
@@ -57,25 +99,42 @@ struct PluginManifest: Codable, Identifiable {
         guard matches(id, "[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}"),
               matches(version, "\(digit)[.]\(digit)[.]\(digit)"), label(name), label(author),
               !commands.isEmpty || !tools.isEmpty || !events.isEmpty,
-              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= 1,
-              settings.allSatisfy({ label($0.label) && Self.validText($0.value, 512) }) else { throw PluginFailure.invalid }
+              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= (api == 3 ? 6 : 1),
+              Set(events.map(\.name)).count == events.count,
+              settings.allSatisfy({ label($0.label) && $0.accepts($0.value) && (api == 3 || $0.kind == nil) }) else { throw PluginFailure.invalid }
         let reserved = Set(["clear", "compact", "memory", "thinking", "remember", "forget"])
         guard reserved.isDisjoint(with: commands.map(\.name)) else {
             throw PluginFailure("E_CONFLICT", "命令与内置功能重名，请改名。")
         }
         var needed = Set<String>()
-        func check(_ rule: Action, _ kinds: [String], _ origin: String, input: Bool) throws {
+        func validateFields(_ fields: [Field]?) throws {
+            guard let fields else { return }
+            guard api == 3, aliases(fields.map(\.name)), fields.contains(where: { $0.required }),
+                  fields.allSatisfy({ label($0.description, 200) && ["string","integer","number","boolean"].contains($0.type) }) else {
+                throw PluginFailure("E_SCHEMA", "工具字段必须唯一并指定类型，每组至少有一个必填字段。")
+            }
+        }
+        func check(_ rule: Action, _ kinds: [String], _ origin: String, input: Bool, args: [Field]? = nil) throws {
+            if let c = rule.condition {
+                guard api == 3, settings.first(where: { $0.key == c.key })?.accepts(c.equals) == true else { throw PluginFailure.invalid }
+            }
+            if rule.style != nil || rule.title != nil {
+                guard api == 3, rule.kind == "card", ["info","success","warning"].contains(rule.style ?? "info"),
+                      label(rule.title ?? name) else { throw PluginFailure.invalid }
+            }
             guard kinds.contains(rule.kind), !rule.text.isEmpty, Self.validText(rule.text, 2048, multiline: true) else {
                 throw PluginFailure.invalid
             }
             if let js = rule.script {
-                guard api == 2, !js.isEmpty, Self.validText(js, 8192, multiline: true) else { throw PluginFailure.invalid }
+                guard api >= 2, !js.isEmpty, Self.validText(js, 8192, multiline: true) else { throw PluginFailure.invalid }
                 needed.insert("script")
             }
             needed.insert(origin)
             if rule.kind == "draft" { needed.insert("draft") }
             if rule.kind == "store" { needed.insert("storage") }
             _ = try rule.render { key in
+                if key == "event" && origin == "event" && api == 3 { return "" }
+                if args?.contains(where: { key == "arg." + $0.name }) == true { return "" }
                 if key == "state" && origin != "model" { needed.insert("storage"); return "" }
                 if key == "status" && origin == "event" || key == "input" && input { return "" }
                 if settings.contains(where: { key == "setting." + $0.key }) { return "" }
@@ -84,14 +143,20 @@ struct PluginManifest: Codable, Identifiable {
         }
         for command in commands {
             guard label(command.description, 200) else { throw PluginFailure.invalid }
+            if let file = command.file {
+                guard api == 3, file, command.input, command.action.kind == "card" else { throw PluginFailure.invalid }
+                needed.insert("file")
+            }
             try check(command.action, ["card", "draft", "store"], "command", input: command.input)
         }
         for tool in tools {
             guard label(tool.description, 200) else { throw PluginFailure.invalid }
-            try check(tool.action, ["return"], "model", input: true)
+            try validateFields(tool.parameters); try validateFields(tool.output)
+            try check(tool.action, ["return"], "model", input: true, args: tool.parameters)
         }
         for event in events {
-            guard event.name == "turn.ended", ["always", "finished", "stopped"].contains(event.when) else { throw PluginFailure.invalid }
+            guard api == 3 || event.name == "turn.ended", let states = Self.eventStates[event.name],
+                  event.when == "always" || states.contains(event.when) else { throw PluginFailure.invalid }
             try check(event.action, ["store", "card"], "event", input: false)
         }
         guard Set(permissions) == needed, needed.count == permissions.count else {
@@ -143,6 +208,9 @@ struct PluginInvocation {
     let values: PluginValues
     let input: String
     let status: String
+    var file: PluginFileInfo? = nil
+    var event = ""
+    var args: [String:PluginScalar] = [:]
     func evaluate() throws -> String {
         guard input.utf8.count <= 2048 else { throw PluginFailure.input }
         let started = ProcessInfo.processInfo.systemUptime
@@ -150,25 +218,30 @@ struct PluginInvocation {
             switch key {
             case "input": return input
             case "status": return status
+            case "event": return event
+            case let k where k.hasPrefix("arg."): return args[String(k.dropFirst(4))]?.text ?? ""
             case "state": return values.state
             default:
                 guard let field = manifest.settings.first(where: { "setting." + $0.key == key }) else { throw PluginFailure.invalid }
-                return values.fields[field.key] ?? field.value
+                return field.resolved(values.fields)
             }
         }
         guard ProcessInfo.processInfo.systemUptime - started < 0.25 else { throw PluginFailure.limit }
         guard let js = action.script else { return output }
         var fields = [String:String]()
-        for f in manifest.settings { fields[f.key] = values.fields[f.key] ?? f.value }
-        return try PluginSDK.evaluate(js, payload: PluginSDK(input: input, status: status, text: output, settings: fields))
+        for f in manifest.settings { fields[f.key] = f.resolved(values.fields) }
+        return try PluginSDK.evaluate(js, payload: PluginSDK(version: manifest.api, input: input, status: status, text: output, settings: fields, event: event, args: args, file: file))
     }
 }
 
 /// Only immutable property values cross the engine boundary, never a Swift object.
 struct PluginSDK: Encodable {
-    let version = 2
+    let version: Int
     let input, status, text: String
     let settings: [String:String]
+    let event: String
+    let args: [String:PluginScalar]
+    let file: PluginFileInfo?
     // This gate also runs in release builds on first actual use on this device.
     static let ready: Bool = MPIsolateTest() == 1
     static func evaluate(_ js: String, payload: PluginSDK) throws -> String {
@@ -176,8 +249,13 @@ struct PluginSDK: Encodable {
         let bytes = try JSONEncoder().encode(payload)
         let encoded = String(decoding: bytes, as: UTF8.self)
         var output = [CChar](repeating: 0, count: 4096)
-        let n = js.withCString { code in encoded.withCString { data in MPIsolateRun(code, data, &output) } }
+        var line: Int32 = 0
+        let n = js.withCString { code in encoded.withCString { data in MPIsolateRunDetailed(code, data, &output, &line) } }
+        let location = line > 0 ? "第 \(line) 行：" : ""
         switch n {
+        case -5: throw PluginFailure("E_SYNTAX", location + "检查语法和表达式。")
+        case -6: throw PluginFailure("E_SCRIPT", location + "脚本抛出异常或超出内存限制。")
+        case -7: throw PluginFailure("E_RETURN", "必须返回字符串，结构化输出请使用 JSON.stringify。")
         case -2: throw PluginFailure("E_TIMEOUT", "脚本运行超时，已终止。")
         case -3: throw PluginFailure.limit
         case -4: throw PluginFailure("E_BUSY", "脚本引擎忙，请稍后重试。")
@@ -187,5 +265,91 @@ struct PluginSDK: Encodable {
             return text
         default: throw PluginFailure("E_SCRIPT", "脚本执行失败：检查语法、内存限制和字符串返回值。")
         }
+    }
+}
+
+/// A single strict conversion for model inputs, preview inputs and typed outputs.
+/// Never let NSNumber bridge true to 1 or stringify complex JSON silently.
+enum PluginScalar: Encodable {
+    case string(String), integer(Int), boolean(Bool), number(Double)
+    var text: String {
+        switch self {
+        case .string(let s): return s
+        case .integer(let i): return String(i)
+        case .boolean(let b): return String(b)
+        case .number(let d): return String(d)
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try c.encode(v)
+        case .integer(let v): try c.encode(v)
+        case .boolean(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        }
+    }
+    static func valid(_ raw: Any, type: String) -> PluginScalar? {
+        if type == "string", let s = raw as? String, !s.utf8.contains(0) { return .string(s) }
+        guard let n = raw as? NSNumber else { return nil }
+        if CFGetTypeID(n) == CFBooleanGetTypeID() { return type == "boolean" ? .boolean(n.boolValue) : nil }
+        let v = n.doubleValue
+        guard v.isFinite else { return nil }
+        if type == "number" { return .number(v) }
+        if type == "integer", abs(v) <= 9007199254740991, let i = Int(exactly: v),
+           n.compare(NSNumber(value: i)) == .orderedSame { return .integer(i) }
+        return nil
+    }
+    static func parse(_ raw: String, schema: [PluginManifest.Field], output: Bool = false) throws -> [String:PluginScalar] {
+        let bad = PluginFailure(output ? "E_OUTPUT" : "E_INPUT", output ? "返回的 JSON 不符合工具输出定义。" : "请按工具定义传入 JSON 对象，检查类型和必填字段。")
+        let bytes = Data(raw.utf8)
+        guard bytes.count <= (output ? 4096 : 2048), (try? PluginArchive.checkKeys(Array(bytes))) != nil,
+              let obj = (try? JSONSerialization.jsonObject(with: bytes)) as? [String:Any],
+              Set(obj.keys).isSubset(of: Set(schema.map(\.name))) else { throw bad }
+        var dict = [String:PluginScalar]()
+        for f in schema {
+            guard let v = obj[f.name] else { if f.required { throw bad }; continue }
+            guard let checked = valid(v, type: f.type) else { throw bad }
+            dict[f.name] = checked
+        }
+        return dict
+    }
+}
+
+struct PluginFileInfo: Encodable {
+    let size: Int
+    let truncated: Bool
+}
+
+/// Created by a file picker, never from a manifest, model or stored string.
+/// Keep the security-scoped URL on the native side, consume once, read one prefix.
+final class PluginFileLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var selected: URL?
+    private let deadline = ProcessInfo.processInfo.systemUptime + 60
+    private let token, id, command: String
+    init(url: URL, binding: PluginBinding, command: String) {
+        selected = url; token = binding.token; id = binding.m.id; self.command = command
+    }
+    func consume(_ binding: PluginBinding, _ name: String) throws -> (String, PluginFileInfo) {
+        lock.lock(); let once = selected; selected = nil; lock.unlock()
+        guard let url = once, url.isFileURL, token == binding.token, id == binding.m.id,
+              command == name, ProcessInfo.processInfo.systemUptime < deadline else { throw PluginFailure.stale }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let attrs = try url.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard attrs.isRegularFile == true, attrs.isSymbolicLink != true,
+              let size = attrs.fileSize, size >= 0 else { throw PluginFailure.io }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let prefix = try handle.read(upToCount: 1024) ?? Data()
+        guard prefix.count == min(1024,size), ProcessInfo.processInfo.systemUptime < deadline else { throw PluginFailure.stale }
+        if prefix.contains(0) { throw PluginFailure("E_FILE", "请选择 UTF-8 文本文件。") }
+        for n in 0...(size > prefix.count ? 3 : 0) {
+            if let text = String(data: prefix.dropLast(n), encoding: .utf8) {
+                return (text, PluginFileInfo(size: size, truncated: size > prefix.count - n))
+            }
+        }
+        throw PluginFailure("E_FILE", "无法读取 UTF-8 文本前缀。")
     }
 }

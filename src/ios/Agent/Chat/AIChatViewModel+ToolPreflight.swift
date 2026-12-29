@@ -230,9 +230,15 @@ extension AIChatViewModel {
                                                       args: [String: Any],
                                                       tools: [AgentToolDefinition]) -> String? {
         if name.hasPrefix("mp_") {
-            guard tools.contains(where: { $0.name == name }) else { return "E_STALE: plugin not offered" }
-            guard args.count == 1, let text = args["text"] as? String, text.utf8.count <= 2048,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "E_INPUT: expected only nonempty text up to 2048 bytes" }
+            guard let offered = tools.first(where: { $0.name == name }) else { return "E_STALE: plugin not offered" }
+            guard Set(offered.required).isSubset(of: Set(args.keys)), args.count <= 8,
+                  args.allSatisfy({ key, raw in
+                      guard let param = offered.parameters[key] else { return false }
+                      return PluginScalar.valid(raw, type: param.type.rawValue) != nil
+                  }), JSONSerialization.isValidJSONObject(args),
+                  let data = try? JSONSerialization.data(withJSONObject: args), data.count <= 2080 else {
+                return "E_INPUT: invalid plugin argument names, types or size"
+            }
             return nil
         }
         // Unknown tool names go through to the existing default branch in the

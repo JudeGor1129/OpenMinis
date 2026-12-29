@@ -1,0 +1,24 @@
+{
+  "api": 3,
+  "id": "demo.structured",
+  "name": "整数求和",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "model",
+    "script",
+    "event"
+  ],
+  "settings": [
+    {
+      "key": "notify",
+      "label": "失败时提醒",
+      "kind": "toggle",
+      "value": "true"
+    }
+  ],
+  "commands": [],
+  "tools": [],
+  "events": [],
+  "rulesFile": "rules.json"
+}

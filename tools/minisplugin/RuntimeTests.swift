@@ -30,6 +30,8 @@ enum ContainerLocator { static let applicationSupportDirectory = URL(fileURLWith
             _ = try await host.invoke(script, trigger: .command("countchars"), input: "z") { true }
             fatalError("stale binding accepted")
         } catch let failure as PluginFailure { precondition(failure.code == "E_STALE") }
+        try await SDK3Tests.run(dir)
+        try await PluginStressTests.run(dir)
         try host.suspend(true)
         precondition(!host.active)
         print("PASS: host imports, script, group isolation, stale handles, suspension")

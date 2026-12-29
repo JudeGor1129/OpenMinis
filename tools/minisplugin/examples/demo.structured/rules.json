@@ -1,0 +1,52 @@
+{
+  "commands": [],
+  "tools": [
+    {
+      "name": "sumints",
+      "description": "返回两个整数的和",
+      "parameters": [
+        {
+          "name": "a",
+          "description": "第一个整数",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "b",
+          "description": "第二个整数",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "output": [
+        {
+          "name": "total",
+          "description": "两个整数的和",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "action": {
+        "kind": "return",
+        "text": "{{arg.a}} + {{arg.b}}",
+        "scriptFile": "main.js"
+      }
+    }
+  ],
+  "events": [
+    {
+      "name": "tool.ended",
+      "when": "failed",
+      "action": {
+        "kind": "card",
+        "title": "工具执行失败",
+        "style": "warning",
+        "text": "{{event}}: {{status}}",
+        "condition": {
+          "key": "notify",
+          "equals": "true"
+        }
+      }
+    }
+  ]
+}

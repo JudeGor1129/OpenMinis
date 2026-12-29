@@ -65,7 +65,7 @@ final class AgentToolParam {
         func normalized(_ value: [String: Any]) -> [String: Any] {
             var result = value
             if let raw = value["type"] as? String {
-                result["type"] = ["string":"STRING", "integer":"INTEGER", "boolean":"BOOLEAN",
+                result["type"] = ["string":"STRING", "integer":"INTEGER", "number":"NUMBER", "boolean":"BOOLEAN",
                                   "array":"ARRAY", "object":"OBJECT"][raw] ?? raw
             }
             if let values = result.removeValue(forKey: "enum") as? [String], !values.isEmpty {
@@ -83,6 +83,7 @@ final class AgentToolParam {
 }
 
 enum AgentParamType: String {
+    case number
     case string
     case integer
     case boolean

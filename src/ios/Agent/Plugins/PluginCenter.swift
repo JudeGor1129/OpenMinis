@@ -124,7 +124,7 @@ struct PluginBinding {
 
 @MainActor
 final class PluginCenter: ObservableObject {
-    static let shared = PluginCenter(root: ContainerLocator.applicationSupportDirectory.appendingPathComponent("MinisPluginStore-v1"))
+    static let shared = PluginCenter(root: ContainerLocator.applicationSupportDirectory.appendingPathComponent("MinisPluginStore-v1"), safeLaunch: UserDefaults.standard.bool(forKey: "MinisPluginSafeLaunch"))
     let disk: PluginDisk
     @Published private(set) var index = PluginIndex()
     @Published private(set) var records = [PluginRecord]()
@@ -135,13 +135,52 @@ final class PluginCenter: ObservableObject {
     private var failures = [String: Int]()
     private var running = Set<String>()
     private var last = [String: TimeInterval]()
-    private var seen = [UUID]()
+    private var seen = [String]()
+    private var eventsInFlight = [UUID: Task<Void,Never>]()
+    private var coolingUntil: TimeInterval = 0
+    @Published private(set) var skippedEvents = 0
+    func underPressure() {
+        coolingUntil = ProcessInfo.processInfo.systemUptime + 12
+        trim(); invalidate()
+    }
+    private func cancelEvents() {
+        for job in eventsInFlight.values { job.cancel() }
+        eventsInFlight.removeAll(); tail = nil
+    }
+    private var tail: Task<Void,Never>?
+    func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        guard active else { return }
+        guard eventsInFlight.count < 24, ProcessInfo.processInfo.systemUptime >= coolingUntil else {
+            skippedEvents += 1; return
+        }
+        let id = UUID(), prior = tail
+        let job = Task { @MainActor [weak self] in
+            await prior?.value
+            guard let self else { return }
+            defer {
+                self.eventsInFlight[id] = nil
+                if self.eventsInFlight.isEmpty { self.tail = nil }
+            }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        eventsInFlight[id] = job; tail = job
+    }
+    func skipEvent() { skippedEvents += 1 }
     private var readOnly = false
+    private(set) var safeMode = false
     var active: Bool { !index.suspended && !readOnly && index.entries.values.contains(where: \.enabledSomewhere) }
 
-    init(root: URL) {
+    init(root: URL, safeLaunch: Bool = false) {
         disk = PluginDisk(root: root)
-        do { index = try disk.load() }
+        do {
+            index = try disk.load()
+            if safeLaunch {
+                index.suspended = true
+                warning = "安全启动：本次启动已锁定第三方插件。请在系统设置中关闭安全启动，重新启动应用。"
+                safeMode = true
+            }
+        }
         catch {
             index.suspended = true; readOnly = true
             warning = "插件索引不可读，已安全停用。请检查空间或重启后重试。"
@@ -153,10 +192,11 @@ final class PluginCenter: ObservableObject {
         if e.enabledSomewhere && !index.suspended { loaded[e.digest] = item }
         return item
     }
-    private func invalidate() { loaded.removeAll(); revision = UUID() }
+    private func invalidate() { cancelEvents(); loaded.removeAll(); revision = UUID() }
     func trim() { loaded.removeAll(); records = Array(records.prefix(10)) }
     func commit(_ next: PluginIndex) throws {
         guard !readOnly else { throw PluginFailure.io }
+        if safeMode && !next.suspended { throw PluginFailure("E_SAFE", "安全启动期间不能恢复执行。") }
         let bytes = try JSONEncoder().encode(next)
         guard bytes.count <= 524288, next.entries.count <= 100 else { throw PluginFailure.limit }
         try disk.put(bytes, at: disk.index)
@@ -171,7 +211,7 @@ final class PluginCenter: ObservableObject {
     }
     func pause(_ sid: String, _ value: Bool) {
         if value { paused.insert(sid) } else { paused.remove(sid) }
-        revision = UUID()
+        invalidate()
     }
     func prefer(_ id: String?) throws {
         var next = index; next.preferred = id; try commit(next)
@@ -244,6 +284,11 @@ final class PluginCenter: ObservableObject {
         invalidate()
     }
     func settings(_ id: String, scope: String, fields: [String:String]) throws {
+        guard let entry = index.entries[id] else { throw PluginFailure.stale }
+        let spec = try manifest(entry).settings
+        for (key,value) in fields {
+            guard spec.first(where: { $0.key == key })?.accepts(value) == true else { throw PluginFailure.invalid }
+        }
         var v = try disk.values(id, scope); v.fields = fields
         try disk.save(v, id: id, scope: scope); invalidate()
     }
@@ -257,29 +302,40 @@ final class PluginCenter: ObservableObject {
         }
     }
 
-    enum Trigger { case command(String), tool(String), event(String) }
+    enum Trigger { case command(String), tool(String), event(String, name: String = "turn.ended") }
     func invoke(_ b: PluginBinding, trigger: Trigger, input: String = "", preview: Bool = false,
-                stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
+                lease: PluginFileLease? = nil, stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
         let id = b.m.id, ctx = b.context
         func allowed() -> Bool {
             !Task.isCancelled && registrations(ctx).contains { $0.m.id == id && $0.token == b.token }
         }
         guard allowed(), let entry = index.entries[id] else { throw PluginFailure.stale }
+        guard ProcessInfo.processInfo.systemUptime >= coolingUntil else { throw PluginFailure("E_BUSY", "内存压力较高，插件已暂缓运行。") }
         let rule: PluginManifest.Action, reason: String, status: String
+        var fileCommand: String?
+        var eventName = ""
+        var tool: PluginManifest.Tool?
         switch trigger {
         case .command(let name):
             guard let c = b.m.commands.first(where: { $0.name == name }), entry.grants.contains("command") else { throw PluginFailure.stale }
-            guard c.input ? !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : input.isEmpty else { throw PluginFailure.input }
+            if c.file == true {
+                guard lease != nil, entry.grants.contains("file"), input.isEmpty else { throw PluginFailure.stale }
+                fileCommand = c.name
+            } else {
+                guard c.input ? !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : input.isEmpty else { throw PluginFailure.input }
+            }
             rule = c.action; reason = "/" + name; status = ""
         case .tool(let key):
             guard entry.grants.contains("model"), let t = b.m.tools.first(where: { b.toolID($0.name) == key }) else { throw PluginFailure.stale }
             guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PluginFailure.input }
-            rule = t.action; reason = "AI · " + t.name; status = ""
-        case .event(let state):
-            guard entry.grants.contains("event"), let event = b.m.events.first,
-                  ["finished", "stopped"].contains(state), event.when == "always" || event.when == state else { throw PluginFailure.stale }
-            rule = event.action; reason = "turn.ended · " + state; status = state
+            rule = t.action; reason = "AI · " + t.name; status = ""; tool = t
+        case .event(let state, let name):
+            guard entry.grants.contains("event"), let event = b.m.events.first(where: { $0.name == name }),
+                  PluginManifest.eventStates[name]?.contains(state) == true,
+                  event.when == "always" || event.when == state else { throw PluginFailure.stale }
+            rule = event.action; reason = name + " · " + state; status = state; eventName = name
         }
+        guard (lease == nil) == (fileCommand == nil) else { throw PluginFailure.stale }
         let key = id + ":" + ctx.scope
         guard input.utf8.count <= 2048 else { throw PluginFailure.input }
         guard running.count < 16, running.insert(key).inserted else { throw PluginFailure("E_LIMIT", "插件忙，请稍后重试。") }
@@ -293,13 +349,33 @@ final class PluginCenter: ObservableObject {
             if records.count > 100 { records.removeLast() }
         }
         do {
+            let typedTool = tool, eventKey = eventName, selectedCommand = fileCommand
             let work = Task.detached(priority: .utility) { () throws -> (String, PluginValues) in
+                try Task.checkCancellation()
                 var v = try store.values(id, ctx.scope)
                 if rule.kind == "return" { v.state = "" }
-                let output = try PluginInvocation(manifest: b.m, action: rule, values: v, input: input, status: status).evaluate()
+                if let condition = rule.condition,
+                   b.m.settings.first(where: { $0.key == condition.key })?.resolved(v.fields) != condition.equals {
+                    throw PluginFailure("E_CONDITION", "未满足本组设置条件，未执行动作。")
+                }
+                var args = [String:PluginScalar]()
+                if let fields = typedTool?.parameters { args = try PluginScalar.parse(input, schema: fields) }
+                try Task.checkCancellation()
+                var actual = input
+                var file: PluginFileInfo?
+                if let lease, let selectedCommand {
+                    let read = try lease.consume(b, selectedCommand)
+                    actual = read.0; file = read.1
+                    try Task.checkCancellation()
+                }
+                let output = try PluginInvocation(manifest: b.m, action: rule, values: v, input: actual,
+                                                  status: status, file: file, event: eventKey, args: args).evaluate()
+                if let fields = typedTool?.output { _ = try PluginScalar.parse(output, schema: fields, output: true) }
                 return (output, v)
             }
-            let (output, initial) = try await work.value
+            let (output, initial) = try await withTaskCancellationHandler(operation: {
+                try await work.value
+            }, onCancel: { work.cancel() })
             guard await stillCurrent(), allowed() else { throw PluginFailure.stale }
             if rule.kind == "store" && !preview {
                 var v = initial; v.state = output
@@ -310,7 +386,7 @@ final class PluginCenter: ObservableObject {
         } catch {
             let issue = error as? PluginFailure ?? PluginFailure.io
             result = issue.code
-            if !preview && allowed() && !["E_STALE", "E_BUSY"].contains(issue.code) {
+            if !preview && allowed() && !["E_STALE", "E_BUSY", "E_CONDITION", "E_INPUT", "E_FILE"].contains(issue.code) {
                 failures[id, default: 0] += 1
                 if failures[id, default: 0] >= 3 {
                     var next = index; next.entries[id]?.isolated = true
@@ -322,21 +398,24 @@ final class PluginCenter: ObservableObject {
         }
     }
 
-    func events(_ ctx: PluginContext, turn: UUID, status: String) -> [PluginBinding] {
-        guard active, !seen.contains(turn) else { return [] }
-        seen = Array((seen + [turn]).suffix(64))
+    func events(_ ctx: PluginContext, turn: UUID, status: String, name: String = "turn.ended") -> [PluginBinding] {
+        let key = name + ":" + turn.uuidString
+        guard active, !paused.contains(ctx.session), !seen.contains(key),
+              PluginManifest.eventStates[name]?.contains(status) == true else { return [] }
+        seen = Array((seen + [key]).suffix(128))
         let matches = registrations(ctx).filter { binding in
-            guard let e = binding.m.events.first else { return false }
-            return e.when == "always" || e.when == status
+            binding.m.events.contains { $0.name == name && ($0.when == "always" || $0.when == status) }
         }
-        let conflict = matches.filter { $0.m.events.first?.action.kind == "card" }.count > 1
+        let cards = Set(matches.compactMap { b in
+            b.m.events.contains(where: { $0.name == name && $0.action.kind == "card" }) ? b.m.id : nil
+        })
         let now = ProcessInfo.processInfo.systemUptime
-        if last.count > 256 { last = last.filter { now - $0.value < 2 } }
+        if last.count > 512 { last = last.filter { now - $0.value < 1 } }
         return matches.filter { binding in
-            if conflict && binding.m.events.first?.action.kind == "card" && index.preferred != binding.m.id { return false }
-            let key = binding.m.id + ":" + ctx.scope
-            guard now - (last[key] ?? -10) >= 1 else { return false }
-            last[key] = now; return true
+            if cards.count > 1 && cards.contains(binding.m.id) && index.preferred != binding.m.id { return false }
+            let slot = binding.m.id + ":" + name + ":" + ctx.scope
+            guard now - (last[slot] ?? -10) >= 1 else { return false }
+            last[slot] = now; return true
         }
     }
 }
