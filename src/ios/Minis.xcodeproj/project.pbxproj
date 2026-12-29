@@ -509,6 +509,13 @@
 		E5VMA0002 /* AIChatViewModel+SlashCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0012 /* AIChatViewModel+SlashCommands.swift */; };
 		FCD001005930000000000000 /* PluginArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000000 /* PluginArchive.swift */; };
 		FCD001005930000000000001 /* PluginCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000001 /* PluginCenter.swift */; };
+		FCB001005930000000000000 /* PluginMarket.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000000 /* PluginMarket.swift */; };
+		FCB001005930000000000001 /* MPIsolate.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000001 /* MPIsolate.c */; };
+		FCB001005930000000000002 /* MPcutils.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000002 /* MPcutils.c */; };
+		FCB001005930000000000003 /* MPdtoa.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000003 /* MPdtoa.c */; };
+		FCB001005930000000000004 /* MPlibregexp.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000004 /* MPlibregexp.c */; };
+		FCB001005930000000000005 /* MPlibunicode.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000005 /* MPlibunicode.c */; };
+		FCB001005930000000000006 /* MPquickjs.c in Sources */ = {isa = PBXBuildFile; fileRef = FCB002005930000000000006 /* MPquickjs.c */; };
 		FCD001005930000000000002 /* PluginChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000002 /* PluginChat.swift */; };
 		FCD001005930000000000003 /* PluginManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000003 /* PluginManifest.swift */; };
 		FCD001005930000000000004 /* PluginViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000004 /* PluginViews.swift */; };
@@ -1362,6 +1369,13 @@
 		E5VMA0012 /* AIChatViewModel+SlashCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+SlashCommands.swift"; sourceTree = "<group>"; };
 		FCD002005930000000000000 /* PluginArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginArchive.swift"; sourceTree = "<group>"; };
 		FCD002005930000000000001 /* PluginCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginCenter.swift"; sourceTree = "<group>"; };
+		FCB002005930000000000000 /* PluginMarket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginMarket.swift"; sourceTree = "<group>"; };
+		FCB002005930000000000001 /* MPIsolate.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPIsolate.c"; sourceTree = "<group>"; };
+		FCB002005930000000000002 /* MPcutils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPcutils.c"; sourceTree = "<group>"; };
+		FCB002005930000000000003 /* MPdtoa.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPdtoa.c"; sourceTree = "<group>"; };
+		FCB002005930000000000004 /* MPlibregexp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPlibregexp.c"; sourceTree = "<group>"; };
+		FCB002005930000000000005 /* MPlibunicode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPlibunicode.c"; sourceTree = "<group>"; };
+		FCB002005930000000000006 /* MPquickjs.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../Plugins/MPquickjs.c"; sourceTree = "<group>"; };
 		FCD002005930000000000002 /* PluginChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginChat.swift"; sourceTree = "<group>"; };
 		FCD002005930000000000003 /* PluginManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginManifest.swift"; sourceTree = "<group>"; };
 		FCD002005930000000000004 /* PluginViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginViews.swift"; sourceTree = "<group>"; };
@@ -2468,6 +2482,13 @@
 				E5VMA0012 /* AIChatViewModel+SlashCommands.swift */,
 				FCD002005930000000000000 /* PluginArchive.swift */,
 				FCD002005930000000000001 /* PluginCenter.swift */,
+				FCB002005930000000000000 /* PluginMarket.swift */,
+				FCB002005930000000000001 /* MPIsolate.c */,
+				FCB002005930000000000002 /* MPcutils.c */,
+				FCB002005930000000000003 /* MPdtoa.c */,
+				FCB002005930000000000004 /* MPlibregexp.c */,
+				FCB002005930000000000005 /* MPlibunicode.c */,
+				FCB002005930000000000006 /* MPquickjs.c */,
 				FCD002005930000000000002 /* PluginChat.swift */,
 				FCD002005930000000000003 /* PluginManifest.swift */,
 				FCD002005930000000000004 /* PluginViews.swift */,
@@ -3392,6 +3413,13 @@
 				E5VMA0002 /* AIChatViewModel+SlashCommands.swift in Sources */,
 				FCD001005930000000000000 /* PluginArchive.swift in Sources */,
 				FCD001005930000000000001 /* PluginCenter.swift in Sources */,
+				FCB001005930000000000000 /* PluginMarket.swift in Sources */,
+				FCB001005930000000000001 /* MPIsolate.c in Sources */,
+				FCB001005930000000000002 /* MPcutils.c in Sources */,
+				FCB001005930000000000003 /* MPdtoa.c in Sources */,
+				FCB001005930000000000004 /* MPlibregexp.c in Sources */,
+				FCB001005930000000000005 /* MPlibunicode.c in Sources */,
+				FCB001005930000000000006 /* MPquickjs.c in Sources */,
 				FCD001005930000000000002 /* PluginChat.swift in Sources */,
 				FCD001005930000000000003 /* PluginManifest.swift in Sources */,
 				FCD001005930000000000004 /* PluginViews.swift in Sources */,

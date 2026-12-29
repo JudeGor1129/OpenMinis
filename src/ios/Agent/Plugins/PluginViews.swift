@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 private func grantLabel(_ grant: String) -> String {
     switch grant {
+    case "script": return "执行受限 JavaScript（仅本机）"
     case "command": return "运行本地命令"
     case "storage": return "读写本组插件状态"
     case "draft": return "填入草稿（不会发送）"
@@ -12,19 +13,29 @@ private func grantLabel(_ grant: String) -> String {
     }
 }
 
-private struct PluginSummary: View {
+struct PluginSummary: View {
     let m: PluginManifest
+    var origin: String? = nil
     var body: some View {
         Section("包信息") {
             Text(verbatim: m.name).font(.headline)
             Text(verbatim: "\(m.id) · v\(m.version) · API \(m.api)")
             Text(verbatim: "作者声明：" + m.author)
-            Label("本地导入 · 未验证来源", systemImage: "exclamationmark.triangle").foregroundColor(.orange)
+            if let origin { Label(origin, systemImage: "checkmark.seal").font(.footnote) }
+            else { Label("本地导入 · 未验证来源", systemImage: "exclamationmark.triangle").foregroundColor(.orange) }
         }
         Section("提供的功能") {
             ForEach(m.commands, id: \.name) { c in Text(verbatim: "/\(c.name) · \(c.description) → \(c.action.kind)") }
             ForEach(m.tools, id: \.name) { t in Text(verbatim: "AI · \(t.name) · \(t.description)") }
             ForEach(m.events, id: \.name) { e in Text(verbatim: "回合结束 · \(e.when) → \(e.action.kind)") }
+        }
+        if m.permissions.contains("script") {
+            Section("代码审阅 · SDK 2") {
+                let scripts = m.commands.compactMap { $0.action.script } + m.tools.compactMap { $0.action.script } + m.events.compactMap { $0.action.script }
+                ForEach(scripts.indices, id: \.self) { i in
+                    DisclosureGroup("脚本 \(i + 1)") { Text(verbatim: scripts[i]).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                }
+            }
         }
         Section("数据去向") {
             ForEach(m.permissions, id: \.self) { Text(grantLabel($0)) }
@@ -42,6 +53,12 @@ struct PluginCenterView: View {
     @State private var preview: PluginPreview?
     @State private var busy = false
     @State private var error = ""
+    private func status(_ item: PluginEntry) -> String {
+        if item.isolated { return "已隔离" }
+        if !item.enabled { return "未启用" }
+        if center.index.suspended { return "已暂停" }
+        return item.global ? "全局" : "\(item.groups.count) 个组"
+    }
     private var items: [PluginEntry] {
         center.index.entries.values.filter { search.isEmpty || ($0.name + $0.id + $0.author).localizedCaseInsensitiveContains(search) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -56,14 +73,18 @@ struct PluginCenterView: View {
                 if busy { ProgressView("校验插件包…") }
                 if let warning = center.warning { Text(warning).foregroundColor(.orange) }
                 if !error.isEmpty { Text(error).foregroundColor(.red) }
-            } footer: { Text("支持声明式 .minisplugin。安装或换版后默认关闭，暂停不会清除数据。") }
+            } footer: { Text("支持声明式与受限脚本 .minisplugin。安装或换版后默认关闭，暂停不会清除数据。") }
+            Section {
+                NavigationLink("插件市场与签名源") { PluginMarket() }
+                NavigationLink("组合预设") { PluginPresets() }
+            }
             Section("已安装 · \(items.count)") {
                 if items.isEmpty { Text("没有匹配的插件").foregroundColor(.secondary) }
                 ForEach(items) { item in
                     NavigationLink(destination: PluginDetail(item: item).id(item.digest)) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.name).font(.headline)
-                            let state = item.isolated ? "已隔离" : !item.enabled ? "未启用" : center.index.suspended ? "已暂停" : item.global ? "全局" : "\(item.groups.count) 个组"
+                            let state = status(item)
                             Text(verbatim: "v\(item.version) · \(state) · \(item.author)").font(.caption).foregroundColor(.secondary)
                         }
                     }
@@ -82,6 +103,7 @@ struct PluginCenterView: View {
         .navigationTitle("插件中心")
         .searchable(text: $search, prompt: "名称、作者或 ID")
         .fileImporter(isPresented: $selecting, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+            if case .failure(let issue) = result { self.error = issue.localizedDescription; return }
             guard case .success(let urls) = result, let url = urls.first else { return }
             busy = true; error = ""
             Task { @MainActor in
@@ -90,23 +112,7 @@ struct PluginCenterView: View {
                 catch { self.error = error is PluginFailure ? error.localizedDescription : PluginFailure.io.localizedDescription }
             }
         }
-        .sheet(item: $preview) { p in
-            MinisNavigationContainer {
-                List {
-                    PluginSummary(m: p.manifest)
-                    Section {
-                        if let old = center.index.entries[p.id] {
-                            Text("将替换 v\(old.version)，保留同 ID 设置和状态，并撤销所有授权。请确认来源相同。")
-                        }
-                        Button("确认安装并保持关闭") {
-                            do { try center.install(p) } catch { self.error = error.localizedDescription }
-                            preview = nil
-                        }
-                    }
-                }.navigationTitle("安装预览").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { preview = nil } } }
-            }
-        }
+        .sheet(item: $preview) { p in PluginInstallSheet(preview: p, title: "安装预览") }
     }
 }
 
@@ -140,6 +146,7 @@ private struct PluginDetail: View {
     @State private var fields = [String:String]()
     @State private var input = ""
     @State private var message = ""
+    @State private var rollback: PluginPreview?
     @State private var removal = false
     @State private var clearing = false
     init(item: PluginEntry) { self.item = item; _draft = State(initialValue: item) }
@@ -228,10 +235,20 @@ private struct PluginDetail: View {
     var body: some View {
         List {
             if let m = manifest {
-                PluginSummary(m: m)
+                PluginSummary(m: m, origin: item.provenance)
                 access(m)
                 preferences(m)
                 simulation(m)
+            }
+            if let versions = center.index.history?[item.id], !versions.isEmpty {
+                Section("历史版本 · 预览后回退") {
+                    ForEach(versions, id: \.digest) { version in
+                        Button("v" + version.version + " · " + String(version.digest.prefix(12))) {
+                            do { rollback = try center.rollbackPreview(version) }
+                            catch { message = error.localizedDescription }
+                        }
+                    }
+                }
             }
             if let last = center.records.first(where: { $0.plugin == item.id }) {
                 Text(verbatim: "最近 · \(last.reason) · \(last.result) · \(last.ms) ms")
@@ -242,6 +259,7 @@ private struct PluginDetail: View {
                 Button("卸载插件", role: .destructive) { removal = true }
             }
         }
+        .sheet(item: $rollback) { p in PluginInstallSheet(preview: p, title: "回退预览") }
         .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             if !message.isEmpty {

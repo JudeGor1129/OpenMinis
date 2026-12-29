@@ -70,6 +70,7 @@ extension AIChatViewModel {
     func enqueuePrompt(silent: Bool = false, deferUntilIdle: Bool = false,
                        overrideText: String? = nil) {
         let usingComposer = overrideText == nil
+        if usingComposer, pluginCommand(inputText.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
         let text = (overrideText ?? inputText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, isProcessing else { return }
         if !silent {

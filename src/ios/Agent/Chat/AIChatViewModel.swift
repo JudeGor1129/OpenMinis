@@ -3035,6 +3035,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // Every `inputText = ""` below is guarded by this: the composer is
         // emptied only when the composer is what was sent.
         let usingComposer = overrideText == nil
+        if usingComposer, pluginCommand(inputText.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
 
         // [T-ios-retry-keyboard] A real send clears the retry origin, so the
         // flag can never leak from a retried turn into the next fresh one and

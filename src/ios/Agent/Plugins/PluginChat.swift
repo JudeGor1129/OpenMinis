@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 
 struct PluginNotice {
     let heading: String

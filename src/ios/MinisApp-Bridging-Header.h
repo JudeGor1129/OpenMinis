@@ -52,6 +52,7 @@
 // NSFileHandle write wrapper that catches NSException (avoids process abort
 // when the reader thread hits a closed pipe / invalid fd / full disk).
 #import "FileHandleSafeWrite.h"
+#import "Agent/Plugins/MPIsolate.h"
 #import "ObjCExceptionCatcher.h"
 
 // Reentrancy guard for -[NSTextContainer setSize:] to prevent TextKit1

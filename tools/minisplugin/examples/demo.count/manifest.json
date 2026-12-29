@@ -1,0 +1,26 @@
+{
+  "api": 2,
+  "id": "demo.count",
+  "name": "字符统计",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "command",
+    "script"
+  ],
+  "settings": [],
+  "commands": [
+    {
+      "name": "countchars",
+      "description": "显示输入内容",
+      "input": true,
+      "action": {
+        "kind": "card",
+        "text": "{{input}}",
+        "script": "return String([...sdk.input].length) + \" characters\";"
+      }
+    }
+  ],
+  "tools": [],
+  "events": []
+}

@@ -1,0 +1,35 @@
+{
+  "api": 1,
+  "id": "demo.turn",
+  "name": "回合状态",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "event",
+    "storage",
+    "command"
+  ],
+  "settings": [],
+  "commands": [
+    {
+      "name": "lastturn",
+      "description": "查看本组上次结束状态",
+      "input": false,
+      "action": {
+        "kind": "card",
+        "text": "上次：{{state}}"
+      }
+    }
+  ],
+  "tools": [],
+  "events": [
+    {
+      "name": "turn.ended",
+      "when": "always",
+      "action": {
+        "kind": "store",
+        "text": "{{status}}"
+      }
+    }
+  ]
+}

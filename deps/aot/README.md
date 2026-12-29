@@ -270,3 +270,6 @@ workloads are in `deps/ish/benchmark/aojit/guest/` (see `images.json`).
 `_ish_aot_module_<package>_<version>_r<rel>` (dots as `_`). Then update the
 table above and `AOJITImage.catalog` (build-id, package, family), and run
 `deps/build_aot.sh`.
+
+### Run 28 selected source mirror
+The original Actions download returned HTTP 404. The independent source-only mirror (three ordered parts, `run28-locked25.tar.gz.part00` through `part02`, SHA-256 checked after joining) contains just the 25 admitted .S members, not the original ZIP. `tools/locked25.py` checks its own digest, exact members and each original `images.lock.json` digest. The unchanged `verify_inputs.py` still checks ABI, symbols, module, translations and build IDs. A damaged mirror fails the build. No run16 fallback.

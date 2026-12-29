@@ -1,0 +1,41 @@
+{
+  "api": 1,
+  "id": "demo.format",
+  "name": "组内格式化",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "command",
+    "model",
+    "draft"
+  ],
+  "settings": [
+    {
+      "key": "label",
+      "label": "前缀",
+      "value": "备注"
+    }
+  ],
+  "commands": [
+    {
+      "name": "formatnote",
+      "description": "显示输入内容",
+      "input": true,
+      "action": {
+        "kind": "draft",
+        "text": "{{setting.label}}：{{input}}"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "wraptext",
+      "description": "Add a configured prefix to the given text",
+      "action": {
+        "kind": "return",
+        "text": "{{setting.label}}：{{input}}"
+      }
+    }
+  ],
+  "events": []
+}

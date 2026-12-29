@@ -1,0 +1,24 @@
+{
+  "api": 1,
+  "id": "org.starter",
+  "name": "示例",
+  "version": "1.0.0",
+  "author": "Example",
+  "permissions": [
+    "command"
+  ],
+  "settings": [],
+  "commands": [
+    {
+      "name": "hello",
+      "description": "显示输入内容",
+      "input": true,
+      "action": {
+        "kind": "card",
+        "text": "{{input}}"
+      }
+    }
+  ],
+  "tools": [],
+  "events": []
+}

@@ -76,6 +76,7 @@ jobs:
           mkdir -p ci-logs
           xcodebuild -version | tee ci-logs/xcode.txt
           plutil -lint src/ios/Minis.xcodeproj/project.pbxproj
+          bash tools/minisplugin/check.sh
           python3 scripts/ios15/check-workbuddy.py 2>&1 | tee ci-logs/workbuddy-source-contract.txt
           python3 scripts/ios15/check-workbuddy-checkin-ui.py 2>&1 | tee ci-logs/workbuddy-checkin-ui.txt
           python3 scripts/ios15/check-markdown-tables.py --require-swift 2>&1 | tee ci-logs/markdown-tables.txt
@@ -173,11 +174,16 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/ios15/check-aojit-116-compat.py
-          zip="$RUNNER_TEMP/aojit-images-ish-8a61cd5-run28.zip"
-          trap 'rm -f "$zip"' EXIT
-          python3 -B scripts/ios15/fetch-aojit-recorder.py --output "$zip"
-          unset AOJIT_ARTIFACT_TOKEN
-          python3 -B deps/aot/tools/import_recorder.py "$zip"
+          if [ -f deps/aot/run28-locked25.tar.gz.part00 ]; then
+            unset AOJIT_ARTIFACT_TOKEN
+            python3 -B deps/aot/tools/locked25.py
+          else
+            zip="$RUNNER_TEMP/aojit-images-ish-8a61cd5-run28.zip"
+            trap 'rm -f "$zip"' EXIT
+            python3 -B scripts/ios15/fetch-aojit-recorder.py --output "$zip"
+            unset AOJIT_ARTIFACT_TOKEN
+            python3 -B deps/aot/tools/import_recorder.py "$zip"
+          fi
           python3 -B deps/aot/tools/verify_inputs.py deps
       - name: Select Xcode for full app diagnostics
         shell: bash

@@ -64,6 +64,9 @@ extension AIChatViewModel {
 
     /// Refusal text for a credential store, or nil when the path is allowed.
     nonisolated static func hostDeniedPathError(for path: String) -> String? {
+        if path.lowercased().split(separator: "/").contains("minispluginstore-v1") {
+            return "Refused: plugin packages, grants and settings are managed only in Plugin Center."
+        }
         for denied in AIChatViewModel.hostDeniedPathPrefixes
         where path == denied || path.hasPrefix(denied + "/") {
             // Direction-neutral wording: this helper guards reads AND writes,

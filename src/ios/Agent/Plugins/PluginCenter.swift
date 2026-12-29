@@ -4,6 +4,7 @@ import CryptoKit
 
 struct PluginEntry: Codable, Identifiable {
     let id, name, author, version, digest: String
+    var provenance: String? = nil
     var enabled = false
     var global = false
     var groups = Set<String>()
@@ -19,10 +20,11 @@ struct PluginEntry: Codable, Identifiable {
 struct PluginPreview: Identifiable {
     let manifest: PluginManifest
     let data: Data
+    var provenance: String? = nil
     var id: String { manifest.id }
     var entry: PluginEntry {
         PluginEntry(id: id, name: manifest.name, author: manifest.author, version: manifest.version,
-                    digest: PluginDisk.hash(data))
+                    digest: PluginDisk.hash(data), provenance: provenance)
     }
     static func read(_ url: URL) throws -> PluginPreview {
         guard url.pathExtension.lowercased() == "minisplugin" else { throw PluginFailure("E_ARCHIVE", "请选择 .minisplugin 文件。") }
@@ -34,6 +36,9 @@ struct PluginPreview: Identifiable {
 }
 
 struct PluginIndex: Codable {
+    var history: [String:[PluginEntry]]? = nil
+    var sources: [PluginSource]? = nil
+    var presets: [String:[String:String]]? = nil
     var suspended = false
     var preferred: String?
     var entries = [String: PluginEntry]()
@@ -44,7 +49,10 @@ struct PluginIndex: Codable {
 struct PluginDisk {
     let root: URL
     var index: URL { root.appendingPathComponent("index.json") }
-    func package(_ item: PluginEntry) -> URL { root.appendingPathComponent("packages").appendingPathComponent(item.location) }
+    func package(_ item: PluginEntry) -> URL {
+        let safe = item.id.range(of: #"\A[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}\z"#, options: .regularExpression) != nil && item.digest.count == 64 && item.digest.allSatisfy(\.isHexDigit)
+        return root.appendingPathComponent("packages").appendingPathComponent(safe ? item.location : "invalid")
+    }
     func dataRoot(_ id: String) -> URL { root.appendingPathComponent("data").appendingPathComponent(Self.hash(Data(id.utf8))) }
     func file(_ id: String, _ scope: String) -> URL { dataRoot(id).appendingPathComponent(Self.hash(Data(scope.utf8))) }
     static func hash(_ bytes: Data) -> String {
@@ -116,7 +124,7 @@ struct PluginBinding {
 
 @MainActor
 final class PluginCenter: ObservableObject {
-    static let shared = PluginCenter(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("MinisPluginStore-v1"))
+    static let shared = PluginCenter(root: ContainerLocator.applicationSupportDirectory.appendingPathComponent("MinisPluginStore-v1"))
     let disk: PluginDisk
     @Published private(set) var index = PluginIndex()
     @Published private(set) var records = [PluginRecord]()
@@ -147,7 +155,7 @@ final class PluginCenter: ObservableObject {
     }
     private func invalidate() { loaded.removeAll(); revision = UUID() }
     func trim() { loaded.removeAll(); records = Array(records.prefix(10)) }
-    private func commit(_ next: PluginIndex) throws {
+    func commit(_ next: PluginIndex) throws {
         guard !readOnly else { throw PluginFailure.io }
         let bytes = try JSONEncoder().encode(next)
         guard bytes.count <= 524288, next.entries.count <= 100 else { throw PluginFailure.limit }
@@ -171,6 +179,7 @@ final class PluginCenter: ObservableObject {
     func install(_ preview: PluginPreview) throws {
         let e = preview.entry
         let old = index.entries[e.id]
+        let prior = index.history?[e.id] ?? []
         let url = disk.package(e)
         try disk.put(preview.data, at: url)
         do {
@@ -178,14 +187,22 @@ final class PluginCenter: ObservableObject {
             var next = index
             // Local packages have no verified identity. Never inherit grants,
             // even for an update with the exact same permission names.
+            if let old, old.digest != e.digest {
+                var history = next.history ?? [:]
+                history[e.id] = Array(([old] + (history[e.id] ?? [])).filter { $0.digest != e.digest }.prefix(5))
+                next.history = history
+            }
             next.entries[e.id] = e
             if next.preferred == e.id { next.preferred = nil }
             try commit(next)
         } catch {
-            if old?.digest != e.digest { try? FileManager.default.removeItem(at: url) }
+            if old?.digest != e.digest && !prior.contains(where: { $0.digest == e.digest }) { try? FileManager.default.removeItem(at: url) }
             throw error
         }
-        if let old, old.digest != e.digest { try? FileManager.default.removeItem(at: disk.package(old)) }
+        let keep = Set((index.history?[e.id] ?? []).map(\.digest))
+        for previous in prior where !keep.contains(previous.digest) && previous.digest != e.digest {
+            try? FileManager.default.removeItem(at: disk.package(previous))
+        }
         failures[e.id] = nil
     }
     func configure(_ e: PluginEntry) throws {
@@ -213,10 +230,12 @@ final class PluginCenter: ObservableObject {
     }
     func uninstall(_ e: PluginEntry, erase: Bool) throws {
         guard index.entries[e.id]?.digest == e.digest else { throw PluginFailure.stale }
-        var next = index; next.entries[e.id] = nil
+        let prior = index.history?[e.id] ?? []
+        var next = index; next.entries[e.id] = nil; next.history?[e.id] = nil
         if next.preferred == e.id { next.preferred = nil }
         try commit(next)
         try? FileManager.default.removeItem(at: disk.package(e))
+        for old in prior { try? FileManager.default.removeItem(at: disk.package(old)) }
         if erase { try clear(e.id) }
     }
     func clear(_ id: String) throws {
@@ -291,7 +310,7 @@ final class PluginCenter: ObservableObject {
         } catch {
             let issue = error as? PluginFailure ?? PluginFailure.io
             result = issue.code
-            if !preview && allowed() && issue.code != "E_STALE" {
+            if !preview && allowed() && !["E_STALE", "E_BUSY"].contains(issue.code) {
                 failures[id, default: 0] += 1
                 if failures[id, default: 0] >= 3 {
                     var next = index; next.entries[id]?.isolated = true

@@ -15,7 +15,7 @@ struct PluginFailure: LocalizedError {
 
 struct PluginManifest: Codable, Identifiable {
     struct Setting: Codable { let key, label, value: String }
-    struct Action: Codable { let kind, text: String }
+    struct Action: Codable { let kind, text: String; let script: String? }
     struct Command: Codable { let name, description: String; let input: Bool; let action: Action }
     struct Tool: Codable { let name, description: String; let action: Action }
     struct Event: Codable { let name, when: String; let action: Action }
@@ -30,12 +30,12 @@ struct PluginManifest: Codable, Identifiable {
     static func parse(_ data: Data) throws -> Self {
         guard data.count <= 65536,
               let value = try? JSONDecoder().decode(Self.self, from: data) else { throw PluginFailure.invalid }
-        guard value.api == 1 else { throw PluginFailure("E_API", "仅支持声明式 API 1，不支持脚本。") }
+        guard (1...2).contains(value.api) else { throw PluginFailure("E_API", "仅支持 API 1 和受限脚本 API 2。") }
         // The archive reader has already checked duplicate keys and nesting.
         // Reject unknown members everywhere, including inside a nested action.
         let original = try JSONSerialization.jsonObject(with: data) as? NSDictionary
         let known = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? NSDictionary
-        guard let known, known.isEqual(original) else { throw PluginFailure.invalid }
+        guard let known, let original, known.isEqual(original) else { throw PluginFailure.invalid }
         try value.validate()
         return value
     }
@@ -67,6 +67,10 @@ struct PluginManifest: Codable, Identifiable {
         func check(_ rule: Action, _ kinds: [String], _ origin: String, input: Bool) throws {
             guard kinds.contains(rule.kind), !rule.text.isEmpty, Self.validText(rule.text, 2048, multiline: true) else {
                 throw PluginFailure.invalid
+            }
+            if let js = rule.script {
+                guard api == 2, !js.isEmpty, Self.validText(js, 8192, multiline: true) else { throw PluginFailure.invalid }
+                needed.insert("script")
             }
             needed.insert(origin)
             if rule.kind == "draft" { needed.insert("draft") }
@@ -153,6 +157,35 @@ struct PluginInvocation {
             }
         }
         guard ProcessInfo.processInfo.systemUptime - started < 0.25 else { throw PluginFailure.limit }
-        return output
+        guard let js = action.script else { return output }
+        var fields = [String:String]()
+        for f in manifest.settings { fields[f.key] = values.fields[f.key] ?? f.value }
+        return try PluginSDK.evaluate(js, payload: PluginSDK(input: input, status: status, text: output, settings: fields))
+    }
+}
+
+/// Only immutable property values cross the engine boundary, never a Swift object.
+struct PluginSDK: Encodable {
+    let version = 2
+    let input, status, text: String
+    let settings: [String:String]
+    // This gate also runs in release builds on first actual use on this device.
+    static let ready: Bool = MPIsolateTest() == 1
+    static func evaluate(_ js: String, payload: PluginSDK) throws -> String {
+        guard ready else { throw PluginFailure("E_ISOLATION", "脚本自检失败，已禁止执行。") }
+        let bytes = try JSONEncoder().encode(payload)
+        let encoded = String(decoding: bytes, as: UTF8.self)
+        var output = [CChar](repeating: 0, count: 4096)
+        let n = js.withCString { code in encoded.withCString { data in MPIsolateRun(code, data, &output) } }
+        switch n {
+        case -2: throw PluginFailure("E_TIMEOUT", "脚本运行超时，已终止。")
+        case -3: throw PluginFailure.limit
+        case -4: throw PluginFailure("E_BUSY", "脚本引擎忙，请稍后重试。")
+        case 0...4096:
+            guard let text = String(bytes: output.prefix(Int(n)).map({ UInt8(bitPattern: $0) }), encoding: .utf8),
+                  !text.utf8.contains(0) else { throw PluginFailure.invalid }
+            return text
+        default: throw PluginFailure("E_SCRIPT", "脚本执行失败：检查语法、内存限制和字符串返回值。")
+        }
     }
 }
