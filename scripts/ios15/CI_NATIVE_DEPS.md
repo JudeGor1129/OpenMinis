@@ -1,23 +1,22 @@
-# CI host dependencies (Intel macOS)
+# CI host dependencies (Intel and Apple Silicon macOS)
 
 ## Why this path exists
 
 Run #471 (`084694cb`) exhausted the 180-minute job limit while Homebrew built
 LLVM 23 and its transitive dependencies from source. The runner warning confirms
-that this Intel configuration no longer receives current Homebrew bottles.
+that the old Intel configuration no longer receives current Homebrew bottles.
 
-`prepare-ci-native-deps.sh` is restricted to GitHub Actions / Darwin / x86_64.
-It never runs `brew install`, `upgrade`, `update` or `link`, and never modifies an
-existing tool path. A missing/incompatible preinstalled tool fails explicitly;
-there is no source-LLVM or weaker-validation fallback.
+`prepare-ci-native-deps.sh` supports GitHub Actions / Darwin / `x86_64` and
+`arm64`. It selects `/usr/local` on Intel and `/opt/homebrew` on Apple Silicon,
+without installing or upgrading formulae and without replacing Apple Clang. A
+missing or incompatible preinstalled tool fails explicitly; there is no
+source-LLVM or weaker-validation fallback.
 
 ## Inputs and provenance
 
-- Runner image `macos-15/20261207.0896`, image version `20261207.0896.2`,
-  actions/runner-images commit `db02e46481895f6c34604448a2792b826e363536`.
-  Its README lists LLVM18 **18.1.8**, Ninja **1.13.2**, pkgconf **3.0.6**.
-  The runner build unlinks llvm@18 deliberately. The Homebrew formula at
-  `747163e296832fc38040a3027293f2877f894ecd` includes `lld`.
+- macOS 15 runner images list LLVM18 **18.1.8**, Ninja **1.13.2**, pkgconf
+  **3.0.6**, with Intel and Apple Silicon Homebrew prefixes respectively.
+  Homebrew LLVM18 includes `lld`.
 - Meson **1.9.2**, pure-Python wheel, **1,033,657 bytes**.
   SHA-256 `1a284dc1912929098a6462401af58dc49ae3f324e94814a38a8f1020cee07cba`.
   Source: PyPI version JSON and files.pythonhosted.org immutable wheel URL.
@@ -35,18 +34,20 @@ cap; the App job remains capped at 180 minutes.
 
 ## Compiler / ABI separation
 
-- `llvm@18/bin/clang` plus its `ld.lld` builds **Linux ELF** VDSO inputs. A guarded
-  `/usr/local/opt/llvm` symlink satisfies the immutable iSH Meson absolute path.
-  Existing unrelated directories, symlinks and dangling links are rejected.
+- `llvm@18/bin/clang` plus its `ld.lld` builds **Linux ELF** VDSO inputs. A
+  guarded architecture-specific Homebrew `opt/llvm` alias satisfies immutable
+  iSH Meson absolute paths. Existing unrelated directories, symlinks and dangling
+  links are rejected.
 - The PATH shim contains only `ld.lld`, never a replacement `clang`, `ar`, `ld`
   or `strip`. Naked `clang` remains Apple Clang; iOS SDK selection stays unchanged.
 - The small libarchive build uses **Apple Clang + macosx SDK** and SDK zlib.
   gzip/tar are exercised by a live C round-trip (including metadata/symlink).
   Unneeded command-line tools and optional compression/crypto libraries are
   disabled; no CMake/Python/LLVM source dependency tree is created.
-- Native libarchive has a guarded compatibility prefix and pkg-config path for
-  fakefsify. The existing iOS cross file keeps `pkg-config = 'false'`; host library
-  search flags are NOT exported into the iOS compile environment.
+- Native libarchive has a guarded architecture-specific compatibility prefix
+  and pkg-config path for fakefsify. The existing iOS cross file keeps
+  `pkg-config = 'false'`; host library search flags are NOT exported into the
+  iOS compile environment. The resulting host dylib must match `uname -m`.
 - Real AArch64 ELF64 and i386 ELF32 probes check class, endianness, type and machine.
   i386 is needed during the native fakefsify Meson configuration.
 - The C probe keeps `-Werror`, active assertions and explicit `-UNDEBUG`.

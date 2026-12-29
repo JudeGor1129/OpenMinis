@@ -17,8 +17,11 @@ def main():
     assert 'brew --prefix llvm@18' in text
     assert '--no-index --no-deps --only-binary=:all:' in text
     assert '--enable-option-checking=fatal' in text and '--without-zlib' not in text
-    assert 'safe_alias "$llvm" /usr/local/opt/llvm' in text
-    assert 'safe_alias "$work/libarchive" /usr/local/opt/libarchive' in text
+    assert 'case "$host_arch" in' in text and 'arm64)  brew_root=/opt/homebrew' in text
+    assert 'x86_64) brew_root=/usr/local' in text
+    assert 'safe_alias "$llvm" "$brew_root/opt/llvm"' in text
+    assert 'safe_alias "$work/libarchive" "$brew_root/opt/libarchive"' in text
+    assert 'host_lib_arch' in text and '== "$host_lib_arch"' in text
     assert '-std=c11 -Wall -Wextra -Werror -UNDEBUG' in text
     assert 'verify_elf "$ROOT/ci-logs/lld-probe.so" 2 183' in text
     assert 'verify_elf "$ROOT/ci-logs/lld-probe-i386.so" 1 3' in text

@@ -87,7 +87,14 @@ build_host_archive() {
 }
 
 main() {
-    [[ "${GITHUB_ACTIONS:-}" == true && "$(uname -s)" == Darwin && "$(uname -m)" == x86_64 ]] || { fail 'requires the reviewed Intel macOS GitHub runner'; return 1; }
+    local host_arch brew_root host_lib_arch
+    host_arch="$(uname -m)"
+    case "$host_arch" in
+        x86_64) brew_root=/usr/local; host_lib_arch=x86_64 ;;
+        arm64)  brew_root=/opt/homebrew; host_lib_arch=arm64 ;;
+        *) fail "unsupported macOS host architecture: $host_arch"; return 1 ;;
+    esac
+    [[ "${GITHUB_ACTIONS:-}" == true && "$(uname -s)" == Darwin ]] || { fail 'requires the reviewed macOS GitHub runner'; return 1; }
     : "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}" "${GITHUB_ENV:?}"
     [[ -d "$RUNNER_TEMP" && -f "$GITHUB_PATH" && -f "$GITHUB_ENV" ]] || { fail 'missing CI command files'; return 1; }
     local work llvm apple_clang initial_clang sdk tool
@@ -96,7 +103,7 @@ main() {
         command -v "$tool" >/dev/null || { fail "preinstalled tool missing: $tool"; return 1; }
     done
     llvm="$(brew --prefix llvm@18)"
-    [[ "$llvm" == /usr/local/opt/llvm@18 ]] || { fail 'unexpected Intel LLVM18 prefix'; return 1; }
+    [[ "$llvm" == "$brew_root/opt/llvm@18" ]] || { fail "unexpected LLVM18 prefix for $host_arch: $llvm"; return 1; }
     require_llvm18 "$llvm"
     apple_clang="$(xcrun --sdk macosx --find clang)"
     "$apple_clang" --version | grep -F 'Apple clang version' >/dev/null
@@ -106,10 +113,10 @@ main() {
     [[ -d "$sdk" && -f "$sdk/usr/include/zlib.h" ]] || { fail 'macOS SDK zlib missing'; return 1; }
     work="$(mktemp -d "$RUNNER_TEMP/minis-ci-native.XXXXXX")"
     mkdir -p "$work/bin" "$work/src" "$ROOT/ci-logs"
-    echo "CI native workspace: $work"
+    echo "CI native workspace: $work (host=$host_arch)"
     # The immutable iSH Meson file explicitly checks this unversioned path.
     # Do not brew link LLVM: that would shadow Apple Clang for iOS compilation.
-    safe_alias "$llvm" /usr/local/opt/llvm
+    safe_alias "$llvm" "$brew_root/opt/llvm"
     ln -s "$llvm/bin/ld.lld" "$work/bin/ld.lld"
 
     verified_download \
@@ -147,20 +154,20 @@ main() {
     tar -xf "$work/libarchive-3.8.11.tar.xz" -C "$work/src"
     build_host_archive "$work/src/libarchive-3.8.11" "$work/archive-build" \
         "$work/libarchive" "$apple_clang" "$sdk"
-    safe_alias "$work/libarchive" /usr/local/opt/libarchive
+    safe_alias "$work/libarchive" "$brew_root/opt/libarchive"
     "$apple_clang" -std=c11 -Wall -Wextra -Werror -UNDEBUG -isysroot "$sdk" \
         -I"$work/libarchive/include" "$ROOT/scripts/ios15/tests/ci_native_archive.c" \
         -L"$work/libarchive/lib" -larchive -o "$work/archive-probe"
     "$work/archive-probe" "$work/probe.tar.gz"
     otool -L "$work/archive-probe"
     xcrun lipo -archs "$work/libarchive/lib/libarchive.dylib"
-    [[ "$(xcrun lipo -archs "$work/libarchive/lib/libarchive.dylib")" == x86_64 ]] || { fail 'host libarchive is not x86_64'; return 1; }
+    [[ "$(xcrun lipo -archs "$work/libarchive/lib/libarchive.dylib")" == "$host_lib_arch" ]] || { fail "host libarchive is not $host_lib_arch"; return 1; }
     # Only after all gates pass, publish paths for later steps in this CI job.
     printf '%s\n' "$work/bin" "$work/venv/bin" >> "$GITHUB_PATH"
     printf 'PKG_CONFIG_PATH=%s\n' "$work/libarchive/lib/pkgconfig" >> "$GITHUB_ENV"
     shasum -a 256 "$llvm/bin/clang" "$llvm/bin/ld.lld" \
         "$work/libarchive/lib/libarchive.dylib" | tee "$ROOT/ci-logs/ci-host-tool-sha256.txt"
-    echo 'PASS: CI native dependencies ready; no Brew installs/upgrades; Apple Clang unchanged'
+    echo "PASS: CI native dependencies ready on $host_arch; no Brew installs/upgrades; Apple Clang unchanged"
 }
 
 main "$@"
