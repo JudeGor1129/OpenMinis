@@ -1661,6 +1661,7 @@ struct ModernContentView: View {
     @State private var pendingIncomingShare: PendingShare?
     @State private var pendingIncomingShareDestination: IncomingShareSelectionDestination?
     @State private var showingIncomingShareSessionPicker = false
+    @StateObject private var shareGate = SharePickerGate()
     #if DEBUG
     // [debug] Keep the screen awake (disable the idle/auto-lock timer) while the
     // app is in the foreground. Memory-only on purpose — NOT persisted, so it
@@ -2151,6 +2152,7 @@ struct ModernContentView: View {
                 onStartNewSession: startNewSessionForIncomingShare,
                 onCancel: cancelIncomingShareSessionSelection
             )
+            .onAppear { shareGate.shown() }
         }
         // Something else is taking over the screen (an incoming share, a
         // WebApp deep link, a `.minisbak` opened from Files). iOS will not
@@ -2697,11 +2699,7 @@ struct ModernContentView: View {
                     // foreground-transition tick.
                     flushPendingBackgroundNavigation()
                     routePendingPetChat()
-                    if pendingIncomingShare != nil {
-                        showingIncomingShareSessionPicker = true
-                    } else {
-                        presentIncomingShareSessionPicker()
-                    }
+                    presentIncomingShareSessionPicker()
                     fetchAlarmsIfNeeded()
                     if #available(iOS 17.0, *) {
                         SyncCore.shared.isAppInBackground = false
@@ -4765,12 +4763,9 @@ struct ModernContentView: View {
 
     @MainActor
     private func presentIncomingShareSessionPicker() {
+        guard pendingIncomingShareDestination == nil else { return }
+        if pendingIncomingShare != nil { requestSharePicker(); return }
         guard shareCoordinator.hasPendingShare else { return }
-        if pendingIncomingShare != nil {
-            // A later share may have merged into the App Group manifest. Keep
-            // it there until the current choice consumes or cancels the batch.
-            return
-        }
         guard let pending = SharedContainerStore.loadPendingShare() else {
             shareCoordinator.hasPendingShare = false
             return
@@ -4781,12 +4776,12 @@ struct ModernContentView: View {
         shareCoordinator.hasPendingShare = false
         activeToolSheet = nil
 
-        Task { @MainActor in
-            await Task.yield()
-            guard pendingIncomingShare != nil else { return }
-            if scenePhase == .active {
-                showingIncomingShareSessionPicker = true
-            }
+        requestSharePicker()
+    }
+
+    private func requestSharePicker() {
+        shareGate.request($showingIncomingShareSessionPicker) {
+            scenePhase == .active && pendingIncomingShare != nil && pendingIncomingShareDestination == nil
         }
     }
 
@@ -4825,6 +4820,15 @@ struct ModernContentView: View {
     }
 
     private func finishIncomingShareSessionSelection() {
+        let wasShown = shareGate.appeared
+        shareGate.reset()
+        if pendingIncomingShare != nil && (!wasShown || scenePhase != .active) {
+            if scenePhase == .active { requestSharePicker() }
+            return
+        }
+        defer {
+            if shareCoordinator.hasPendingShare { presentIncomingShareSessionPicker() }
+        }
         guard let destination = pendingIncomingShareDestination else {
             cancelIncomingShareSessionSelection()
             return
@@ -8490,6 +8494,7 @@ private struct SettingsSheet: View {
                 }
 
                 Section("Agent Runtime") {
+                    NavigationLink(destination: PluginCenterView()) { Label("插件中心", systemImage: "shippingbox.fill") }
                     // [T-tools-granular-switches] First row: per-tool switches.
                     NavigationLink {
                         ToolsSettingsView()

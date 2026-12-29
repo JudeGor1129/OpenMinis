@@ -341,7 +341,7 @@ extension AIChatViewModel {
 
         // Preflight: reject empty / missing-required-field tool calls.
         if let preflightError = Self.preflightValidateToolCall(name: tu.name, args: toolArgs, tools: tools) {
-            let chunkRing = tu.inputChunkRing
+            let chunkRing = tu.name.hasPrefix("mp_") ? [] : tu.inputChunkRing
             AppLogger(category: "ToolPreflight").warning(
                 "[ToolPreflight] BLOCKED tool=\(tu.name) id=\(tu.id) reason=\"\(preflightError)\" argsKeys=[\(tu.args.keys.sorted().joined(separator: ","))] chunkCount=\(chunkRing.count) lastChunk=<<<\(chunkRing.last?.prefix(500) ?? "")>>>"
             )
@@ -382,6 +382,12 @@ extension AIChatViewModel {
         preflightRecorded = true
         do {
         switch tu.name {
+        case let key where key.hasPrefix("mp_"):
+            toolOutput = try await pluginTool(key, args: toolArgs)
+            toolSuccess = true
+            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
+                messages[msgIdx].blocks[blockIdx].content = toolOutput
+            }
         case "host_list_files":
             let result = await executeHostListFiles(from: argsJson)
             if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {

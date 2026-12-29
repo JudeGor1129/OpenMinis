@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import SwiftUI
 
 private let shareLog = AppLogger(category: "Share")
 
@@ -47,6 +48,45 @@ enum ShareFeedbackToast {
             }
         }
     }
+}
+
+/// Wait only while a real incoming batch is outstanding. Never treat a failed
+/// presentation as a user cancellation. A pushed chat or a dismiss animation
+/// can temporarily own the presenter even after its SwiftUI flag became false.
+@MainActor
+final class SharePickerGate: ObservableObject {
+    private var job: Task<Void, Never>?
+    private(set) var appeared = false
+    func shown() { appeared = true; job?.cancel(); job = nil }
+    func reset() { appeared = false; job?.cancel(); job = nil }
+
+    func request(_ binding: Binding<Bool>, ready: @escaping @MainActor () -> Bool) {
+        guard job == nil, !appeared else { return }
+        job = Task { @MainActor [weak self] in
+            var attempts = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: attempts == 0 ? 100_000_000 : 400_000_000)
+                guard !Task.isCancelled, self?.appeared == false else { return }
+                guard ready() else { self?.job = nil; return }
+                let locks = SessionLockStore.shared
+                guard !locks.appIsLocked, !locks.showPrivacyScreen,
+                      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                        .first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow,
+                      let root = window.rootViewController, root.viewIfLoaded?.window != nil,
+                      root.presentedViewController == nil, root.transitionCoordinator == nil else {
+                    attempts += 1
+                    continue
+                }
+                if binding.wrappedValue {
+                    // UIKit rejected a prior request before onAppear. Give the
+                    // transition time to settle, then re-arm on a distinct tick.
+                    if attempts >= 3 { binding.wrappedValue = false; attempts = 0 }
+                } else { binding.wrappedValue = true }
+                attempts += 1
+            }
+        }
+    }
+    deinit { job?.cancel() }
 }
 
 /// Singleton that bridges the Share Extension's pending content into the main app.

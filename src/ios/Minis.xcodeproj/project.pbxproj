@@ -507,6 +507,11 @@
 		E5VIC1001 /* VoiceInputCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VIC0011 /* VoiceInputCapture.swift */; };
 		E5VMA0001 /* AIChatViewModel+Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0011 /* AIChatViewModel+Attachments.swift */; };
 		E5VMA0002 /* AIChatViewModel+SlashCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0012 /* AIChatViewModel+SlashCommands.swift */; };
+		FCD001005930000000000000 /* PluginArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000000 /* PluginArchive.swift */; };
+		FCD001005930000000000001 /* PluginCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000001 /* PluginCenter.swift */; };
+		FCD001005930000000000002 /* PluginChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000002 /* PluginChat.swift */; };
+		FCD001005930000000000003 /* PluginManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000003 /* PluginManifest.swift */; };
+		FCD001005930000000000004 /* PluginViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD002005930000000000004 /* PluginViews.swift */; };
 		E5VMA0003 /* AIChatViewModel+MentionMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0013 /* AIChatViewModel+MentionMenu.swift */; };
 		E5VMA0004 /* AIChatViewModel+TitleGeneration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0014 /* AIChatViewModel+TitleGeneration.swift */; };
 		E5VMA0005 /* AIChatViewModel+MemoryTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5VMA0015 /* AIChatViewModel+MemoryTools.swift */; };
@@ -1355,6 +1360,11 @@
 		E5VIC0011 /* VoiceInputCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputCapture.swift; sourceTree = "<group>"; };
 		E5VMA0011 /* AIChatViewModel+Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+Attachments.swift"; sourceTree = "<group>"; };
 		E5VMA0012 /* AIChatViewModel+SlashCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+SlashCommands.swift"; sourceTree = "<group>"; };
+		FCD002005930000000000000 /* PluginArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginArchive.swift"; sourceTree = "<group>"; };
+		FCD002005930000000000001 /* PluginCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginCenter.swift"; sourceTree = "<group>"; };
+		FCD002005930000000000002 /* PluginChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginChat.swift"; sourceTree = "<group>"; };
+		FCD002005930000000000003 /* PluginManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginManifest.swift"; sourceTree = "<group>"; };
+		FCD002005930000000000004 /* PluginViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Plugins/PluginViews.swift"; sourceTree = "<group>"; };
 		E5VMA0013 /* AIChatViewModel+MentionMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+MentionMenu.swift"; sourceTree = "<group>"; };
 		E5VMA0014 /* AIChatViewModel+TitleGeneration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+TitleGeneration.swift"; sourceTree = "<group>"; };
 		E5VMA0015 /* AIChatViewModel+MemoryTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIChatViewModel+MemoryTools.swift"; sourceTree = "<group>"; };
@@ -2456,6 +2466,11 @@
 				E53000011 /* AIChatViewModel.swift */,
 				E5VMA0011 /* AIChatViewModel+Attachments.swift */,
 				E5VMA0012 /* AIChatViewModel+SlashCommands.swift */,
+				FCD002005930000000000000 /* PluginArchive.swift */,
+				FCD002005930000000000001 /* PluginCenter.swift */,
+				FCD002005930000000000002 /* PluginChat.swift */,
+				FCD002005930000000000003 /* PluginManifest.swift */,
+				FCD002005930000000000004 /* PluginViews.swift */,
 				E5VMA0013 /* AIChatViewModel+MentionMenu.swift */,
 				E5VMA0014 /* AIChatViewModel+TitleGeneration.swift */,
 				E5VMA0015 /* AIChatViewModel+MemoryTools.swift */,
@@ -3375,6 +3390,11 @@
 				E53000001 /* AIChatViewModel.swift in Sources */,
 				E5VMA0001 /* AIChatViewModel+Attachments.swift in Sources */,
 				E5VMA0002 /* AIChatViewModel+SlashCommands.swift in Sources */,
+				FCD001005930000000000000 /* PluginArchive.swift in Sources */,
+				FCD001005930000000000001 /* PluginCenter.swift in Sources */,
+				FCD001005930000000000002 /* PluginChat.swift in Sources */,
+				FCD001005930000000000003 /* PluginManifest.swift in Sources */,
+				FCD001005930000000000004 /* PluginViews.swift in Sources */,
 				E5VMA0003 /* AIChatViewModel+MentionMenu.swift in Sources */,
 				E5VMA0004 /* AIChatViewModel+TitleGeneration.swift in Sources */,
 				E5VMA0005 /* AIChatViewModel+MemoryTools.swift in Sources */,

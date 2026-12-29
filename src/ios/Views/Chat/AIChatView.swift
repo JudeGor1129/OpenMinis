@@ -1314,6 +1314,7 @@ struct AIChatView: View {
                                 }
                         }
                         VStack(spacing: 0) {
+                            PluginChatAccessory(vm: vm)
                             floatingToolPreview
                                 .shadow(color: Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.25) : UIColor(white: 0, alpha: 0) }), radius: 6, x: 0, y: 4)
                             #if DEBUG
@@ -5916,7 +5917,40 @@ private enum ChatStopConfirmation: String, Identifiable {
 
 // MARK: - Attachment Choice Bottom Sheet
 
+// iOS 15 has no SwiftUI detents. Change only the enclosing attachment
+// presentation; keep the original .sheet, onDismiss and destination queue.
+private struct AttachmentSheetHeight: UIViewControllerRepresentable {
+    final class Probe: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyHeight()
+        }
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if parent != nil { applyHeight() }
+        }
+        func applyHeight() {
+            var host = parent
+            while let current = host {
+                if current.presentingViewController != nil, let sheet = current.sheetPresentationController {
+                    let compact = traitCollection.verticalSizeClass == .compact
+                        || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+                        || UIScreen.main.bounds.height < 680
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = compact ? .large : .medium
+                    sheet.prefersGrabberVisible = true
+                    return
+                }
+                host = current.parent
+            }
+        }
+    }
+    func makeUIViewController(context: Context) -> Probe { Probe() }
+    func updateUIViewController(_ uiViewController: Probe, context: Context) {}
+}
+
 private struct AttachmentChoiceSheet: View {
+    @Environment(\.sizeCategory) private var category
     let onCamera: () -> Void
     let onPhotos: () -> Void
     let onFile: () -> Void
@@ -5937,8 +5971,19 @@ private struct AttachmentChoiceSheet: View {
                 .padding(.top, 4)
         }
         .padding(24)
-        .minisChatSheetSize(.attachmentChoice)
+        .modifier(ChoiceHeight(category: category))
         .minisSheetGrabberHidden(false)
+    }
+
+    private struct ChoiceHeight: ViewModifier {
+        let category: ContentSizeCategory
+        @ViewBuilder func body(content: Content) -> some View {
+            if #available(iOS 16.0, *) {
+                content.presentationDetents(category.isAccessibilityCategory ? [.large] : [.height(330), .large])
+            } else {
+                content.background(AttachmentSheetHeight().frame(width: 0, height: 0))
+            }
+        }
     }
 
     private func attachmentButton(_ title: String, systemImage: String,

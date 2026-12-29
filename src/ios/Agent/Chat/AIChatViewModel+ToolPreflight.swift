@@ -229,6 +229,12 @@ extension AIChatViewModel {
     nonisolated static func preflightValidateToolCall(name: String,
                                                       args: [String: Any],
                                                       tools: [AgentToolDefinition]) -> String? {
+        if name.hasPrefix("mp_") {
+            guard tools.contains(where: { $0.name == name }) else { return "E_STALE: plugin not offered" }
+            guard args.count == 1, let text = args["text"] as? String, text.utf8.count <= 2048,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "E_INPUT: expected only nonempty text up to 2048 bytes" }
+            return nil
+        }
         // Unknown tool names go through to the existing default branch in the
         // dispatch switch which already returns an "Unknown tool" error to
         // the model. Preflight stays silent so we don't double-fail.

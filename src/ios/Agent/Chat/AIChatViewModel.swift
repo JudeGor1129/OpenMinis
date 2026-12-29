@@ -1365,6 +1365,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     var skipCompactCheck = false
     /// Task-scoped group defaults. Refreshed before each task, not from the
     /// foreground session, so concurrent conversations never share this state.
+    let pluginDraftID = UUID().uuidString
+    @Published var pluginNotice: PluginNotice?
+    @Published var pluginFolder: String?
+    @Published var pluginOwner: String?
     @Published var taskGroupID: String?
     var taskGroupSoul: String?
     var groupMemoryEnabled = true
@@ -1385,6 +1389,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         if let owner { folderID = await ChatStore.shared.getSession(owner)?.folderId }
         else { folderID = nil }
         taskGroupID = folderID
+        if !isHelper, PluginCenter.shared.active {
+            pluginFolder = folderID; pluginOwner = sessionId
+        }
         let configuration = folderID.map { MinisGroupConfigurationStore.load($0) }
         taskGroupSoul = configuration?.renderedSoul
         groupMemoryEnabled = configuration?.memoryEnabled ?? true
@@ -6091,6 +6098,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         let loopSetupStart = CFAbsoluteTimeGetCurrent()
         await refreshGroupContext()
+        let pluginTurn = UUID()
+        let pluginStart = pluginContext
+        let pluginRevision = PluginCenter.shared.revision
+        var pluginCompleted = false
+        defer {
+            emitPluginEnd(turn: pluginTurn, context: pluginStart, revision: pluginRevision,
+                          stopped: !pluginCompleted || userDidCancel || Task.isCancelled || canResume)
+        }
 
         // [T-ios-stale-error-banner] Every turn funnels through here — a send, a
         // retry, a Resume, a queued prompt draining, and the auto-fallback that
@@ -6913,6 +6928,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 PerfProbe.recordPipeline(.toolToRequest, since: ended, until: requestStarted)
                 lastToolBatchEnded = nil
             }
+            if tools.contains(where: { $0.name.hasPrefix("mp_") }) {
+                let allowed = await pluginContextMatches(pluginStart) ? Set(pluginDefinitions().map(\.name)) : Set<String>()
+                tools.removeAll { $0.name.hasPrefix("mp_") && !allowed.contains($0.name) }
+                guard msgIdx < messages.count, messages[msgIdx].id == runMsgId else { throw CancellationError() }
+            }
             let stream = try await streamWithGroupFallback(
                 provider: provider,
                 messages: contextHistory,
@@ -7479,7 +7499,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             if provider is AnthropicAgentProvider, let sid = sessionId {
                 keepAliveHistory = effectiveAgentHistory()
                 keepAliveSystemPrompt = userSystemPrompt
-                keepAliveTools = tools
+                keepAliveTools = tools.filter { !$0.name.hasPrefix("mp_") }
                 keepAliveEntry = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")
                 logger.info("🔥 cache keep-alive: snapshot updated — session=\(sid.prefix(8)) history=\(self.agentHistory.count) tools=\(tools.count) sysPromptLen=\(userSystemPrompt.count) enhancedCache=\(self.enhancedCacheEnabled) cacheRead=\(turnUsage.cacheReadTokens) cacheCreate=\(turnUsage.cacheCreationTokens)")
                 CacheKeepAliveManager.shared.recordRequest(sessionId: sid, vm: self)
@@ -8060,6 +8080,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         // [T-usage-capsule-time] The ordinary end of a turn — see the field's
         // note for why this is not `timestamp`.
         messages[msgIdx].completedAt = Date()
+        pluginCompleted = messages[msgIdx].error == nil
 
         // Safety net: force-close any tool blocks still stuck in non-terminal status.
         // This can happen when stream interruptions, retries, or edge cases leave

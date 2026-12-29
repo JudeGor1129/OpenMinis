@@ -304,6 +304,7 @@ private struct LegacyContentView: View {
     @State private var pendingShareSelection: PendingShare?
     @State private var pendingShareDestination: LegacyShareDestination?
     @State private var showingShareSessionPicker = false
+    @StateObject private var shareGate = SharePickerGate()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -322,6 +323,16 @@ private struct LegacyContentView: View {
                 .overlay { LegacySettingsPrivacyCover() }
                 .onAppear { legacyModalDidAppear(.settings) }
         }
+            .sheet(isPresented: $showingShareSessionPicker, onDismiss: {
+                finishPendingShareSelection()
+            }) {
+                IncomingShareSessionPicker(
+                    onSelectSession: selectShareSession,
+                    onStartNewSession: startNewSessionForShare,
+                    onCancel: cancelIncomingShareSelection
+                )
+                .onAppear { shareGate.shown(); legacyModalDidAppear(.shareSessionPicker) }
+            }
     }
 
     @State private var legacyPinned: [LegacySessionListEntry] = []
@@ -715,11 +726,7 @@ private struct LegacyContentView: View {
                     Task { @MainActor in
                         await Task.yield()
                         routePendingPetChat()
-                        if pendingShareSelection != nil {
-                            showingShareSessionPicker = true
-                        } else {
-                            routePendingShare()
-                        }
+                        routePendingShare()
                     }
                     resumePendingSettings()
                 }
@@ -774,16 +781,7 @@ private struct LegacyContentView: View {
                 }
                 .onAppear { legacyModalDidAppear(.createGroup) }
             }
-            .sheet(isPresented: $showingShareSessionPicker, onDismiss: {
-                finishPendingShareSelection()
-            }) {
-                IncomingShareSessionPicker(
-                    onSelectSession: selectShareSession,
-                    onStartNewSession: startNewSessionForShare,
-                    onCancel: cancelIncomingShareSelection
-                )
-                .onAppear { legacyModalDidAppear(.shareSessionPicker) }
-            }
+
     }
 
     private var utilitySheets: some View {
@@ -837,7 +835,8 @@ private struct LegacyContentView: View {
                 showingRootfs = false
                 return
             }
-            guard scenePhase == .active, !lock.showPrivacyScreen,
+            guard pendingShareSelection == nil, !showingShareSessionPicker,
+                  scenePhase == .active, !lock.showPrivacyScreen,
                   !showingTerminal, !showingBrowser, !showingBrowserSettings,
                   managingFolder == nil, !creatingGroup, !showingRootfs,
                   presentedLegacyModal == nil || (presentedLegacyModal == .settings && showingSettings) else { return }
@@ -887,7 +886,9 @@ private struct LegacyContentView: View {
 
     @MainActor
     private func routePendingShare() {
-        guard shareCoordinator.hasPendingShare, pendingShareSelection == nil else { return }
+        guard pendingShareDestination == nil else { return }
+        if pendingShareSelection != nil { requestSharePicker(); return }
+        guard shareCoordinator.hasPendingShare else { return }
         guard let pending = SharedContainerStore.loadPendingShare() else {
             shareCoordinator.hasPendingShare = false
             return
@@ -903,12 +904,12 @@ private struct LegacyContentView: View {
         managingFolder = nil
         creatingGroup = false
 
-        Task { @MainActor in
-            await Task.yield()
-            guard pendingShareSelection != nil else { return }
-            if scenePhase == .active {
-                showingShareSessionPicker = true
-            }
+        requestSharePicker()
+    }
+
+    private func requestSharePicker() {
+        shareGate.request($showingShareSessionPicker) {
+            scenePhase == .active && pendingShareSelection != nil && pendingShareDestination == nil
         }
     }
 
@@ -935,7 +936,8 @@ private struct LegacyContentView: View {
     }
 
     private func cancelIncomingShareSelection() {
-        if let pending = pendingShareSelection {
+        if let first = pendingShareSelection {
+            let pending = SharedContainerStore.loadPendingShare() ?? first
             SharedContainerStore.clearPendingShare()
             SharedContainerStore.cleanSharedFiles(for: pending)
         }
@@ -946,6 +948,15 @@ private struct LegacyContentView: View {
     }
 
     private func finishPendingShareSelection() {
+        let wasShown = shareGate.appeared
+        shareGate.reset()
+        if pendingShareSelection != nil && (!wasShown || scenePhase != .active) {
+            if scenePhase == .active { requestSharePicker() }
+            return
+        }
+        defer {
+            if shareCoordinator.hasPendingShare { routePendingShare() }
+        }
         legacyModalDidDismiss(.shareSessionPicker)
         guard let destination = pendingShareDestination else {
             cancelIncomingShareSelection()
@@ -1242,6 +1253,7 @@ private struct LegacySettingsSheet: View {
 
     private var runtimeSection: some View {
         Section("Agent Runtime") {
+            NavigationLink(destination: PluginCenterView()) { Label("插件中心", systemImage: "shippingbox.fill") }
             NavigationLink(destination: ToolsSettingsView()) {
                 Label("Agent Tools", systemImage: "wrench.and.screwdriver.fill")
             }

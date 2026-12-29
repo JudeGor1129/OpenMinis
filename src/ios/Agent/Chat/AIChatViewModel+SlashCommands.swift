@@ -237,6 +237,12 @@ extension AIChatViewModel {
                 )
             }
         commands.append(contentsOf: mcpRows)
+        if !isHelper, PluginCenter.shared.active {
+            let paused = PluginCenter.shared.paused.contains(pluginSession)
+            let reserved = Set(commands.map { $0.title.lowercased() } + SkillStore.shared.skills.map { $0.name.lowercased() } + MCPStore.shared.servers.map { $0.id.lowercased() })
+            commands.append(SlashCommand(id: "plugins:pause", icon: "pause.circle", title: paused ? "恢复本会话插件" : "暂停本会话插件", subtitle: "插件中心 · 仅本次运行"))
+            commands.append(contentsOf: pluginRows(reserved: reserved))
+        }
 
         if filter.isEmpty {
             // [T-slash-picker-recent] Default `/` view: top 100 by
@@ -334,6 +340,7 @@ extension AIChatViewModel {
             runMemorySlashCommand(text)
             return true
         }
+        if pluginCommand(text) { return true }
         let name = String(text.dropFirst()).lowercased()
         guard let cmd = Self.availableSlashCommands.first(where: { $0.title.lowercased() == name }) else {
             return false
@@ -349,6 +356,14 @@ extension AIChatViewModel {
         // ceremony, survives app restarts. Tag/no-op rows like
         // /memory and /thinking still count because the user *did*
         // pick them; ranking by raw pick count is the right signal.
+        if cmd.id == "plugins:pause" {
+            let center = PluginCenter.shared
+            center.pause(pluginSession, !center.paused.contains(pluginSession))
+            dismissSlashMenu(); return
+        }
+        if cmd.id.hasPrefix("plugin:") {
+            _ = pluginCommand("/" + cmd.title, expected: cmd.id); return
+        }
         recordSlashCommandUsage(id: cmd.id)
         // [T-skill-slash a88ea8f9] Skill rows are not directly executable
         // here — they're a typing aid. Tap → fill composer with "/<name>"

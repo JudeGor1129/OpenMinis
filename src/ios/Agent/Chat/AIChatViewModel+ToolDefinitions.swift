@@ -559,6 +559,7 @@ extension AIChatViewModel {
            SessionSystemAccessStore.shared.mode(for: sessionId) != .disabled {
             tools.append(contentsOf: systemAccessToolDefinitions())
         }
+        tools.append(contentsOf: pluginDefinitions())
         return tools
     }
 
