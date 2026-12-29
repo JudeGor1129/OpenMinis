@@ -1099,7 +1099,7 @@ struct AIChatView: View {
 
     /// True when any sheet or fullScreenCover is presented (suppress auto-focus to avoid keyboard bugs).
     private var hasOverlayPresented: Bool {
-        showFileBrowser || showBrowserSheet || pageEvents.terminal != nil || showCamera
+        showFileBrowser || showBrowserSheet || pageEvents.terminal != nil || showCamera || showAttachmentMenu
             || showPhotoPicker || showDocumentPicker || showModelPicker
     }
 
@@ -3812,7 +3812,7 @@ struct AIChatView: View {
     /// Attachment "+" button.
     /// iOS 16's Menu has a vertical alignment bug inside HStack that causes it
     /// to sit higher than sibling buttons when the keyboard is up.
-    /// Use a bottom sheet on iOS 16, Menu on iOS 17+.
+    /// Present a destination only after the attachment chooser is gone.
     private func presentPendingAttachmentDestination() {
         guard let destination = pendingAttachmentDestination else { return }
         pendingAttachmentDestination = nil
@@ -3826,7 +3826,7 @@ struct AIChatView: View {
     @ViewBuilder
     private var attachmentMenuButton: some View {
         // [T-ios-voiceover-labels] Labelled on the shared `icon` so both the
-        // iOS 17 Menu branch and the iOS 16 confirmationDialog branch below
+        // iOS 17 menu and earlier attachment buttons below
         // announce the same thing; otherwise VoiceOver reads "plus".
         let icon = Image(systemName: "plus")
             .font(.system(size: 18, weight: .medium))
@@ -3846,27 +3846,37 @@ struct AIChatView: View {
                 icon
             }
         } else {
-            Button { showAttachmentMenu = true } label: {
-                icon
-            }
-            .sheet(isPresented: $showAttachmentMenu, onDismiss: presentPendingAttachmentDestination) {
-                AttachmentChoiceSheet(
-                    onCamera: {
-                        pendingAttachmentDestination = .camera
-                        showAttachmentMenu = false
-                    },
-                    onPhotos: {
-                        pendingAttachmentDestination = .photos
-                        showAttachmentMenu = false
-                    },
-                    onFile: {
-                        pendingAttachmentDestination = .file
-                        showAttachmentMenu = false
-                    },
-                    onCancel: { showAttachmentMenu = false }
-                )
+            let button = Button { showAttachmentMenu = true } label: { icon }
+            if #available(iOS 16, *) {
+                button.sheet(isPresented: $showAttachmentMenu, onDismiss: presentPendingAttachmentDestination) {
+                    attachmentChoices
+                }
+            } else {
+                button.background {
+                    CompactAttachmentPresenter(isPresented: $showAttachmentMenu, choices: attachmentChoices,
+                                               onDismiss: presentPendingAttachmentDestination)
+                        .frame(width: 0, height: 0)
+                }
             }
         }
+    }
+
+    private var attachmentChoices: AttachmentChoiceSheet {
+        AttachmentChoiceSheet(
+            onCamera: {
+                pendingAttachmentDestination = .camera
+                showAttachmentMenu = false
+            },
+            onPhotos: {
+                pendingAttachmentDestination = .photos
+                showAttachmentMenu = false
+            },
+            onFile: {
+                pendingAttachmentDestination = .file
+                showAttachmentMenu = false
+            },
+            onCancel: { showAttachmentMenu = false }
+        )
     }
 
     /// Opens the current chat workspace from the composer's compact toolbar.
@@ -4904,17 +4914,8 @@ struct AIChatView: View {
     /// (iOS 18, 3-line custom titleView).
     private static let slashPickerTopReserve: CGFloat = 260
     private static let slashPickerBottomMargin: CGFloat = 16
-    /// [T-slash-picker-fixed-height] Locked popup height: shows up to
-    /// 4 rows, then scrolls. Row visual height ≈ 46pt (13pt title +
-    /// 11pt subtitle + per-row vertical padding); +8pt accounts for
-    /// the inner VStack's first/last cap. The popup is now strictly
-    /// `slashPickerRowHeight * 4 + 8 = 192pt` regardless of how many
-    /// commands match, so the band is predictable and rows beyond the
-    /// 4th are reachable via the visible scrollbar.
-    // 54pt covers the tallest standard slash row including the `/thinking`
-    // entry — its inline ThinkingLevel picker pushes the row above the
-    // 44pt minHeight baseline. Earlier 46pt + visible=4 → 192pt clipped
-    // the 4th row's tail. ×4 + 8pt bottom breathing = 224pt.
+    /// The slash menu fits the measured rows up to this four-row budget.
+    /// The file-mention popup keeps the original constant viewport.
     private static let slashPickerRowHeight: CGFloat = 54
     private static let slashPickerVisibleRows: Int = 4
     // + top/bottom list inset (popupRowInset each side), so the selection
@@ -5001,10 +5002,12 @@ struct AIChatView: View {
     /// even when their natural height would push the bottom rows behind the
     /// input bar / keyboard. Tap-outside dismiss lives in `inputPopupOverlay`.
     private var slashCommandMenu: some View {
-        InputBarPopupChrome(maxContentWidth: maxContentWidth) {
-            ScrollView {
+        let commands = vm.filteredSlashCommands
+        let estimate = Self.slashPickerRowHeight * CGFloat(min(commands.count, Self.slashPickerVisibleRows))
+            + Self.popupRowInset * 2
+        return InputBarPopupChrome(maxContentWidth: maxContentWidth) {
+            MinisFittingScroll(limit: Self.slashPickerFixedHeight, estimate: estimate) {
                 VStack(spacing: 0) {
-                    let commands = vm.filteredSlashCommands
                     ForEach(Array(commands.enumerated()), id: \.element.id) { index, cmd in
                         let isSelected = index == vm.slashMenuSelectedIndex
                         // [T-slash-picker-section-divider] Hairline between
@@ -5050,12 +5053,10 @@ struct AIChatView: View {
                         }
                     }
                 }
-                // Equal inset on all four sides; slashPickerFixedHeight
-                // reserves the top/bottom share.
                 .padding(Self.popupRowInset)
             }
+            .id(commands.count)
             .minisVisibleScrollIndicators()
-            .frame(height: Self.slashPickerFixedHeight)
         }
     }
 
@@ -5074,7 +5075,7 @@ struct AIChatView: View {
                     // are present or not — otherwise it collapses to a
                     // single-line height and the visual top edge jumps
                     // toward the input bar, breaking position parity with
-                    // the slash popup (which is always 4-rows tall).
+                    // the maximum height of the slash popup.
                     VStack {
                         HStack(spacing: 8) {
                             if FileMentionIndex.shared.isScanning {
@@ -5917,46 +5918,106 @@ private enum ChatStopConfirmation: String, Identifiable {
 
 // MARK: - Attachment Choice Bottom Sheet
 
-// iOS 15 has no SwiftUI detents. Change only the enclosing attachment
-// presentation; keep the original .sheet, onDismiss and destination queue.
-private struct AttachmentSheetHeight: UIViewControllerRepresentable {
-    final class Probe: UIViewController {
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            applyHeight()
+// Medium is the smallest system sheet on iOS 15. Use a transparent modal
+// host there so only the content-sized bottom card paints a background.
+private struct CompactAttachmentPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let choices: AttachmentChoiceSheet
+    let onDismiss: () -> Void
+
+    final class Anchor: UIViewController {
+        var owner: CompactAttachmentPresenter?
+        weak var panel: UIViewController?
+        private var transitioning = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            synchronize()
         }
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            if parent != nil { applyHeight() }
-        }
-        func applyHeight() {
-            var host = parent
-            while let current = host {
-                if current.presentingViewController != nil, let sheet = current.sheetPresentationController {
-                    let compact = traitCollection.verticalSizeClass == .compact
-                        || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-                        || UIScreen.main.bounds.height < 680
-                    sheet.detents = [.medium(), .large()]
-                    sheet.selectedDetentIdentifier = compact ? .large : .medium
-                    sheet.prefersGrabberVisible = true
-                    return
+
+        func synchronize() {
+            guard let owner = owner, !transitioning else { return }
+            if owner.isPresented {
+                guard panel == nil, viewIfLoaded?.window != nil else { return }
+                view.window?.endEditing(true)
+                let host = UIHostingController(rootView: owner.choices)
+                host.modalPresentationStyle = .overFullScreen
+                host.modalTransitionStyle = .crossDissolve
+                host.view.backgroundColor = .clear
+                host.view.accessibilityViewIsModal = true
+                transitioning = true
+                panel = host
+                present(host, animated: true) { [weak self] in
+                    self?.transitioning = false
+                    self?.synchronize()
                 }
-                host = current.parent
+            } else if let host = panel {
+                transitioning = true
+                panel = nil
+                host.view.isUserInteractionEnabled = false
+                host.dismiss(animated: true) { [weak self] in
+                    self?.transitioning = false
+                    self?.owner?.onDismiss()
+                }
             }
         }
     }
-    func makeUIViewController(context: Context) -> Probe { Probe() }
-    func updateUIViewController(_ uiViewController: Probe, context: Context) {}
+
+    func makeUIViewController(context: Context) -> Anchor { Anchor() }
+    func updateUIViewController(_ anchor: Anchor, context: Context) {
+        anchor.owner = self
+        anchor.synchronize()
+    }
+    static func dismantleUIViewController(_ anchor: Anchor, coordinator: ()) {
+        anchor.owner = nil
+        anchor.panel?.dismiss(animated: false)
+    }
 }
 
 private struct AttachmentChoiceSheet: View {
-    @Environment(\.sizeCategory) private var category
+    @State private var height: CGFloat = 286
     let onCamera: () -> Void
     let onPhotos: () -> Void
     let onFile: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
+        if #available(iOS 16, *) {
+            ScrollView {
+                actions.minisOnGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height.rounded(.up)
+                } action: { value in
+                    if value.isFinite, value > 0, value != height { height = value }
+                }
+            }
+            .presentationDetents([.height(height)])
+            .minisSheetGrabberHidden(false)
+        } else {
+            GeometryReader { proxy in
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.30).ignoresSafeArea()
+                        .onTapGesture(perform: onCancel).accessibilityHidden(true)
+                    MinisFittingScroll(limit: max(1, proxy.size.height - 16), estimate: height) {
+                        actions
+                    }
+                    .frame(maxWidth: 540)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color(uiColor: .systemBackground)).ignoresSafeArea(edges: .bottom))
+                    .overlay(alignment: .top) {
+                        Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 36, height: 5)
+                            .frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
+                            .gesture(DragGesture().onEnded { drag in
+                                if drag.translation.height > 40 || drag.predictedEndTranslation.height > 100 { onCancel() }
+                            })
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .accessibilityAction(.escape, onCancel)
+        }
+    }
+
+    private var actions: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(AppLocalized("Add Attachment"))
                 .font(.title2.weight(.semibold))
@@ -5970,20 +6031,8 @@ private struct AttachmentChoiceSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 4)
         }
-        .padding(24)
-        .modifier(ChoiceHeight(category: category))
-        .minisSheetGrabberHidden(false)
-    }
-
-    private struct ChoiceHeight: ViewModifier {
-        let category: ContentSizeCategory
-        @ViewBuilder func body(content: Content) -> some View {
-            if #available(iOS 16.0, *) {
-                content.presentationDetents(category.isAccessibilityCategory ? [.large] : [.height(330), .large])
-            } else {
-                content.background(AttachmentSheetHeight().frame(width: 0, height: 0))
-            }
-        }
+        .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 12)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func attachmentButton(_ title: String, systemImage: String,

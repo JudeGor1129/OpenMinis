@@ -192,18 +192,23 @@ struct PluginChatAccessory: View {
             if center.active, !vm.isHelper, let note = vm.pluginNotice,
                note.revision == center.revision, note.context == vm.pluginContext {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label("插件 · " + note.heading, systemImage: "shippingbox").font(.caption).foregroundColor(.secondary)
-                        if let title = note.title { Text(verbatim: title).font(.headline) }
-                        if note.style == "success" { Label("成功", systemImage: "checkmark.circle").foregroundColor(.green) }
-                        if note.style == "warning" { Label("注意", systemImage: "exclamationmark.triangle").foregroundColor(.orange) }
-                        ScrollView { Text(verbatim: note.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                            .frame(maxHeight: 110)
+                    MinisFittingScroll(limit: 144, estimate: 44) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("插件 · " + note.heading, systemImage: "shippingbox").font(.caption).foregroundColor(.secondary)
+                            if let title = note.title { Text(verbatim: title).font(.headline) }
+                            if note.style == "success" { Label("成功", systemImage: "checkmark.circle").foregroundColor(.green) }
+                            if note.style == "warning" { Label("注意", systemImage: "exclamationmark.triangle").foregroundColor(.orange) }
+                            Text(verbatim: note.text).textSelection(.enabled)
+                        }
                     }
+                    .id(note.text)
                     Button { vm.pluginNotice = nil } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("关闭结果")
-                }.padding(12).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16)).padding(.horizontal, 12)
+                }
+                .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 8)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 12)
             } else { Color.clear.frame(height: 0) }
         }
         .sheet(item: $vm.pluginFileRequest) { request in

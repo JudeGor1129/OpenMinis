@@ -20,6 +20,22 @@ def main():
     assert ".confirmationDialog(\n            AppLocalized(vm.showContextExhaustedPrompt" not in chat
     assert ".sheet(isPresented: $showAttachmentMenu, onDismiss: presentPendingAttachmentDestination)" in chat
     assert "private struct AttachmentChoiceSheet: View" in chat
+    chooser = between(chat, "private var attachmentChoices:", "/// Opens the current chat workspace")
+    for dest in ("camera", "photos", "file"):
+        assert f"pendingAttachmentDestination = .{dest}\n                showAttachmentMenu = false" in chooser
+    assert "onCancel: { showAttachmentMenu = false }" in chooser
+    assert "onDismiss: presentPendingAttachmentDestination" in between(chat, "CompactAttachmentPresenter(isPresented:", ".frame(width: 0, height: 0)")
+    panel = between(chat, "private struct CompactAttachmentPresenter:", "// MARK: - Provider Import Bottom Sheet")
+    assert "host.dismiss(animated: true)" in panel and panel.index("host.dismiss(animated: true)") < panel.index("owner?.onDismiss()")
+    assert ".medium()" not in panel and ".presentationDetents([.height(height)])" in panel
+    assert "MinisFittingScroll(" in panel and "action: onCancel" in panel
+    slash = between(chat, "private var slashCommandMenu:", "private var mentionMenu:")
+    assert "MinisFittingScroll(" in slash and ".frame(height: Self.slashPickerFixedHeight)" not in slash
+    card = (IOS / "Agent/Plugins/PluginChat.swift").read_text()
+    assert "MinisFittingScroll(" in card and "vm.pluginNotice = nil" in card
+    feedback = (IOS / "Agent/Plugins/PluginViews.swift").read_text()
+    assert "MinisFittingScroll(" in feedback and "feedback?.id == item.id" in feedback
+    assert "guard item.kind == .saved" in feedback and "UIAccessibility.isVoiceOverRunning" in feedback
     assert "private enum ChatStopConfirmation: String, Identifiable" in chat
     assert ".sheet(item: $activeStopConfirmation) { confirmation in" in chat
     assert ".confirmationDialog(" not in chat

@@ -19,6 +19,8 @@ xcrun --sdk iphoneos metal --version
 bash deps/build_lame.sh
 bash deps/build_ffmpeg.sh
 bash deps/build_ish.sh
+python3 -B scripts/ios15/verify-runtime-jit-output.py "${MINIS_EXPERIMENTAL_RUNTIME_JIT:-0}" \
+  | tee ci-logs/runtime-jit-output.txt
 bash deps/prepare_alpine_rootfs.sh
 IOS_DEPLOYMENT_TARGET=15.0 bash deps/build_rclone_ios.sh
 bash scripts/ios15/build-privileged-helper.sh

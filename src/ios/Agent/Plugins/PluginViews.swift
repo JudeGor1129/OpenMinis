@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private func grantLabel(_ grant: String) -> String {
@@ -164,7 +165,45 @@ private struct PluginDetail: View {
     @State private var group = ""
     @State private var fields = [String:String]()
     @State private var input = ""
-    @State private var message = ""
+    private struct Feedback: Identifiable {
+        enum Kind { case saved, preview, failure }
+        let id = UUID()
+        let text: String
+        let kind: Kind
+    }
+    @State private var feedback: Feedback?
+    private func report(_ text: String, _ kind: Feedback.Kind = .failure) {
+        feedback = Feedback(text: text, kind: kind)
+    }
+    private func banner(_ item: Feedback) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                switch item.kind {
+                case .saved: Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                case .preview: Image(systemName: "play.circle.fill").foregroundColor(.accentColor)
+                case .failure: Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                }
+            }.accessibilityHidden(true)
+            MinisFittingScroll(limit: 132, estimate: 22) {
+                Text(verbatim: item.text).font(.subheadline).textSelection(.enabled)
+            }
+            Button { feedback = nil } label: {
+                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("关闭提示")
+        }
+        .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.secondary.opacity(0.2)))
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .id(item.id)
+        .task(id: item.id) {
+            guard item.kind == .saved, !UIAccessibility.isVoiceOverRunning,
+                  !UIAccessibility.isSwitchControlRunning else { return }
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            if feedback?.id == item.id { feedback = nil }
+        }
+    }
     @State private var fileRequest: PluginFileRequest?
     @State private var rollback: PluginPreview?
     @State private var removal = false
@@ -177,25 +216,25 @@ private struct PluginDetail: View {
         })
     }
     private func reload() {
-        fields = [:]; message = ""
+        fields = [:]; feedback = nil
         do {
             let values = try center.disk.values(item.id, ctx.scope)
             for f in manifest?.settings ?? [] { fields[f.key] = f.resolved(values.fields) }
-        } catch { message = error.localizedDescription }
+        } catch { report(error.localizedDescription) }
     }
     private func run(_ trigger: PluginCenter.Trigger, _ text: String = "") {
         guard let b = center.registrations(ctx).first(where: { $0.m.id == item.id }) else {
-            message = "请先在选定范围启用插件并关闭全局暂停。"; return
+            report("请先在选定范围启用插件并关闭全局暂停。"); return
         }
         Task { @MainActor in
             do {
                 let (kind, value) = try await center.invoke(b, trigger: trigger, input: text, preview: true) { ctx == b.context }
-                if ctx == b.context { message = "模拟 \(kind) · \(value)" }
-            } catch { message = error.localizedDescription }
+                if ctx == b.context { report("模拟 \(kind) · \(value)", .preview) }
+            } catch { report(error.localizedDescription) }
         }
     }
     private func remove(_ erase: Bool) {
-        do { try center.uninstall(item, erase: erase); dismiss() } catch { message = error.localizedDescription }
+        do { try center.uninstall(item, erase: erase); dismiss() } catch { report(error.localizedDescription) }
     }
     private func access(_ m: PluginManifest) -> some View {
         Section {
@@ -205,23 +244,25 @@ private struct PluginDetail: View {
             Button("确认权限并启用") {
                 do {
                     var updated = draft; updated.enabled = true; updated.isolated = false
-                    try center.configure(updated); draft = updated; message = "授权已保存"
-                } catch { message = error.localizedDescription }
+                    try center.configure(updated); draft = updated
+                    let scope = updated.global ? "所有会话组" : "已选 \(updated.groups.count) 个会话组"
+                    report(center.index.suspended ? "授权已保存，插件仍处于全局暂停状态" : "已启用 · " + scope, .saved)
+                } catch { report(error.localizedDescription) }
             }
             if draft.enabled {
                 Button("仅停用，保留授权") {
                     do {
                         guard var saved = center.index.entries[item.id], saved.digest == item.digest else { throw PluginFailure.stale }
-                        saved.enabled = false; try center.configure(saved); draft = saved; message = "已停用，可通过预设恢复"
-                    } catch { message = error.localizedDescription }
+                        saved.enabled = false; try center.configure(saved); draft = saved; report("已停用，授权已保留", .saved)
+                    } catch { report(error.localizedDescription) }
                 }
             }
             if draft.enabled || !draft.grants.isEmpty {
                 Button("停用并撤销权限", role: .destructive) {
                     do {
                         var updated = draft; updated.enabled = false; updated.grants = []
-                        try center.configure(updated); draft = updated; message = "已停用，保留设置与数据"
-                    } catch { message = error.localizedDescription }
+                        try center.configure(updated); draft = updated; report("已停用并撤销权限，设置和数据已保留", .saved)
+                    } catch { report(error.localizedDescription) }
                 }
             }
         } header: { Text("授权范围") } footer: { Text("修改后请点确认。除模型权限外，声明的能力均为必需。会话中可通过 / 菜单临时暂停，子代理不继承。") }
@@ -235,8 +276,8 @@ private struct PluginDetail: View {
             ForEach(m.settings, id: \.key) { f in PluginSettingRow(field: f, fields: $fields) }
             if !m.settings.isEmpty {
                 Button("保存本组设置") {
-                    do { try center.settings(item.id, scope: ctx.scope, fields: fields); message = "已保存" }
-                    catch { message = error.localizedDescription }
+                    do { try center.settings(item.id, scope: ctx.scope, fields: fields); report("本组设置已保存", .saved) }
+                    catch { report(error.localizedDescription) }
                 }
             }
         }
@@ -248,7 +289,7 @@ private struct PluginDetail: View {
                 Button("/" + c.name) {
                     if c.file == true {
                         guard let b = center.registrations(ctx).first(where: { $0.m.id == item.id }) else {
-                            message = "该范围未启用"; return
+                            report("该范围未启用"); return
                         }
                         fileRequest = PluginFileRequest(binding: b, command: c.name)
                     } else { run(.command(c.name), c.input ? input : "") }
@@ -256,7 +297,7 @@ private struct PluginDetail: View {
             }
             ForEach(m.tools, id: \.name) { t in Button("AI · " + t.name) {
                 if let b = center.registrations(ctx).first(where: { $0.m.id == item.id }) { run(.tool(b.toolID(t.name)), input) }
-                else { message = "该范围未启用" }
+                else { report("该范围未启用") }
             } }
             ForEach(m.events, id: \.name) { e in
                 let states = e.when == "always" ? (PluginManifest.eventStates[e.name] ?? []) : [e.when]
@@ -279,7 +320,7 @@ private struct PluginDetail: View {
                     ForEach(versions, id: \.digest) { version in
                         Button("v" + version.version + " · " + String(version.digest.prefix(12))) {
                             do { rollback = try center.rollbackPreview(version) }
-                            catch { message = error.localizedDescription }
+                            catch { report(error.localizedDescription) }
                         }
                     }
                 }
@@ -298,17 +339,12 @@ private struct PluginDetail: View {
         }
         .sheet(item: $rollback) { p in PluginInstallSheet(preview: p, title: "回退预览") }
         .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            if !message.isEmpty {
-                HStack {
-                    ScrollView { Text(verbatim: message).textSelection(.enabled) }.frame(maxHeight: 90)
-                    Button("关闭") { message = "" }
-                }.padding().background(.regularMaterial)
-            }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let current = feedback { banner(current) }
         }
         .task {
             do { manifest = try center.manifest(item); reload() }
-            catch { message = error.localizedDescription }
+            catch { report(error.localizedDescription) }
             folders = await ChatStore.shared.listFolders()
         }
         .confirmationDialog("卸载插件？不会删除历史聊天。", isPresented: $removal, titleVisibility: .visible) {
@@ -318,7 +354,7 @@ private struct PluginDetail: View {
         }
         .confirmationDialog("清除所有会话组的插件配置与状态？", isPresented: $clearing, titleVisibility: .visible) {
             Button("清除", role: .destructive) {
-                do { try center.clear(item.id); reload() } catch { message = error.localizedDescription }
+                do { try center.clear(item.id); reload() } catch { report(error.localizedDescription) }
             }
             Button("取消", role: .cancel) {}
         }

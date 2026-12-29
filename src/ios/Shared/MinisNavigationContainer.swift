@@ -367,6 +367,30 @@ struct MinisBottomRoundedShape: Shape {
     }
 }
 
+/// Fit transient panels to their content. Measure the unconstrained child,
+/// never the viewport: a previous one-line result must not cap the next one.
+struct MinisFittingScroll<Content: View>: View {
+    let limit: CGFloat
+    let estimate: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var measured: CGFloat? = nil
+
+    var body: some View {
+        ScrollView(.vertical) {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .minisOnGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height.rounded(.up)
+                } action: { height in
+                    guard height.isFinite, height > 0, measured != height else { return }
+                    measured = height
+                }
+        }
+        .frame(height: min(limit, measured ?? estimate))
+    }
+}
+
 private struct MinisGeometryValue<Value: Equatable>: Equatable {
     let value: Value
 }
