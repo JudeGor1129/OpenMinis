@@ -8161,7 +8161,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
         let _curW = textView.textContainer.size.width
         let _prevW = coordinator.lastRenderedWidth
         let _widthChanged = _curW > 1 && _prevW > 1 && abs(_curW - _prevW) > 0.5
-        if _widthChanged && markdown == coordinator.lastMarkdown && !fontChanged {
+        let sameRenderTarget = (blockId ?? messageId) == coordinator.lastContentId
+        if _widthChanged && sameRenderTarget && markdown == coordinator.lastMarkdown && !fontChanged {
             // [WordFade] Width change (rotation) re-lays-out everything; snap
             // any mid-fade words to full opacity so none stick translucent.
             textView.activeFade?.cancelAll()
@@ -8188,7 +8189,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         if _curW > 1 {
             coordinator.lastRenderedWidth = _curW
         }
-        guard markdown != coordinator.lastMarkdown || fontChanged else {
+        guard !sameRenderTarget || markdown != coordinator.lastMarkdown || fontChanged else {
             let shouldRecover = textView.window != nil
                 && textView.needsAttachmentRecovery
                 && !textView.hasScheduledRecoveryForCurrentContent
@@ -8277,9 +8278,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         coordinator.lastContentId = contentId
         // True only when this view is being recycled onto DIFFERENT content.
         // `previousContentId == nil` is a first render, not a reuse.
-        let isDifferentContent = contentId != nil
-            && previousContentId != nil
-            && contentId != previousContentId
+        let isDifferentContent = contentId != previousContentId && !oldMarkdown.isEmpty
 
         // [T-ios-reuse-cachewipe] `isNewMessage` is a misnomer: it only asks
         // whether the new text is a prefix-extension of the old. That is a
@@ -8529,8 +8528,10 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // On iOS 15 display the same attributed text at final opacity. Repeated
         // foregroundColor edits can trigger full glyph repaints and defeat the
         // prefix comparison below. Never animate a recycled or offscreen row.
+        let canExtendStorage = !fontChanged && !isContentRewrite && !isDifferentContent
+            && Self.isSafeAppendBoundary(attributed.string as NSString, offset: textView.textStorage.length)
         var fadeRevealRange: NSRange?
-        if #available(iOS 16.0, *), !UIAccessibility.isReduceMotionEnabled,
+        if #available(iOS 16.0, *), canExtendStorage, !UIAccessibility.isReduceMotionEnabled,
            appState == .active, textView.window != nil, !fontChanged,
            !isContentRewrite, !isDifferentContent, !_isFinalised,
            attributed.length <= 4096, textView.textStorage.length > 0,
@@ -8544,7 +8545,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
 
         var fastPathTaken = false
         var newAttachInTail = 0
-        if let oldStorage = textView.textStorage as? NSTextStorage,
+        if canExtendStorage, let oldStorage = textView.textStorage as? NSTextStorage,
            oldStorage.length > 0,
            attributed.length > oldStorage.length {
             let prefixLen = oldStorage.length
@@ -8710,6 +8711,14 @@ struct SelectableMarkdownView: UIViewRepresentable {
     /// font (CJK / emoji substitution). It never appears on a freshly-rendered
     /// attributed string, so a literal `isEqual` between the renderer's output
     /// and the already-laid-out storage always differs by exactly this key.
+    // TextKit offsets are UTF-16. A newly arrived low surrogate, variation
+    // selector, combining mark or ZWJ suffix can reshape the previous glyph.
+    // Never slice a replacement prefix (or colour a fade range) across it.
+    private static func isSafeAppendBoundary(_ text: NSString, offset: Int) -> Bool {
+        guard offset > 0, offset < text.length else { return false }
+        return text.rangeOfComposedCharacterSequence(at: offset).location == offset
+    }
+
     private static let nsOriginalFontKey = NSAttributedString.Key("NSOriginalFont")
 
     /// True when `newPrefix` (renderer output) and `oldPrefix` (already
@@ -8731,27 +8740,27 @@ struct SelectableMarkdownView: UIViewRepresentable {
         _ oldPrefix: NSAttributedString
     ) -> Bool {
         guard newPrefix.length == oldPrefix.length else { return false }
-        guard (newPrefix.string as NSString).isEqual(oldPrefix.string) else { return false }
-        let fontKey = NSAttributedString.Key.font
-        let full = NSRange(location: 0, length: newPrefix.length)
-        var equal = true
-        newPrefix.enumerateAttributes(in: full, options: []) { aN, range, stop in
-            let aO = oldPrefix.attributes(at: range.location, effectiveRange: nil)
-            // Reconcile fonts: equal as-is, or new.NSFont == old.NSOriginalFont.
-            let fontN = aN[fontKey] as? UIFont
-            let fontO = aO[fontKey] as? UIFont
-            let originalO = aO[nsOriginalFontKey] as? UIFont
-            let fontsOK = (fontN == fontO) || (fontN != nil && fontN == originalO)
-            if !fontsOK { equal = false; stop.pointee = true; return }
-            // Compare everything else with font bookkeeping removed.
-            var nN = aN; nN.removeValue(forKey: fontKey); nN.removeValue(forKey: nsOriginalFontKey)
-            var nO = aO; nO.removeValue(forKey: fontKey); nO.removeValue(forKey: nsOriginalFontKey)
-            if !(nN as NSDictionary).isEqual(to: nO) {
-                equal = false
-                stop.pointee = true
-            }
+        guard newPrefix.string.utf16.elementsEqual(oldPrefix.string.utf16) else { return false }
+        // Advance by the intersection, not just the new run. A single new
+        // run can cover stale emphasis, attachments or substituted fonts in
+        // the middle of the old prefix. Work on immutable snapshots only.
+        var cursor = 0
+        while cursor < newPrefix.length {
+            var newRun = NSRange(location: 0, length: 0)
+            var oldRun = NSRange(location: 0, length: 0)
+            var fresh = newPrefix.attributes(at: cursor, effectiveRange: &newRun)
+            var prior = oldPrefix.attributes(at: cursor, effectiveRange: &oldRun)
+            let next = min(NSMaxRange(newRun), NSMaxRange(oldRun))
+            guard next > cursor, next <= newPrefix.length else { return false }
+            let newFont = fresh.removeValue(forKey: .font) as? UIFont
+            let oldFont = prior.removeValue(forKey: .font) as? UIFont
+            let original = prior.removeValue(forKey: nsOriginalFontKey) as? UIFont
+            fresh.removeValue(forKey: nsOriginalFontKey)
+            guard newFont == oldFont || (newFont != nil && newFont == original),
+                  (fresh as NSDictionary).isEqual(to: prior) else { return false }
+            cursor = next
         }
-        return equal
+        return true
     }
 
     /// Recursively collect `.image` inline nodes from a block tree for logging.
@@ -9138,10 +9147,11 @@ struct SelectableMarkdownView: UIViewRepresentable {
                     let h: CGFloat
                     if finalizedCommitted, liveStorage.length <= 8000,
                        let mtv = coord.measureTextView as? SelectableMarkdownTextView {
-                        mtv.attributedText = liveStorage
+                        mtv.attributedText = NSAttributedString(attributedString: liveStorage)
                         h = ceil(mtv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
                     } else {
-                        let textHeight = Self.ctFramesetterHeight(for: liveStorage, width: width)
+                        let snapshot = NSAttributedString(attributedString: liveStorage)
+                        let textHeight = Self.ctFramesetterHeight(for: snapshot, width: width)
                         // Match UITextView.sizeThatFits: add textContainerInset (top+bottom).
                         let inset = uiView.textContainerInset.top + uiView.textContainerInset.bottom
                         h = textHeight + inset

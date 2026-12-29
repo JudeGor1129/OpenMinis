@@ -7189,6 +7189,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                     streamResult = result
                 }
             } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
+                try Self.checkRequestCancellation(streamError)
                 // [T-fallback-midstream-fallbackable] `isRetryable` and
                 // `isFallbackable` are DISJOINT sets (see LLMError's two
                 // switches): retryable = networkError/transientError,

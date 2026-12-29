@@ -693,7 +693,8 @@ final class OpenAIAgentProvider: AgentProvider {
                 var currentReasoningItemId: String? = nil
 
                 do {
-                    for try await line in lineStream {
+                    responses: for try await line in lineStream {
+                        try Task.checkCancellation()
                         guard let payload = Self.ssePayload(from: line) else { continue }
                         if payload == "[DONE]" { break }
 
@@ -979,6 +980,9 @@ final class OpenAIAgentProvider: AgentProvider {
                                 reason = .endTurn
                             }
                             continuation.yield(.done(stopReason: reason))
+                            // Responses has now delivered usage, reasoning and
+                            // stop reason. Do not wait for [DONE] or HTTP EOF.
+                            break responses
 
                         default:
                             break

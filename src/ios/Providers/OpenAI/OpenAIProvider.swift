@@ -787,13 +787,15 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. Invalidated on every exit path below so the
         // connection is torn down rather than returned to a long-lived pool.
+        try Task.checkCancellation()
         let session = makeChatStreamSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
             (byteStream, response) = try await session.bytes(for: request)
+            try Task.checkCancellation()
         } catch {
-            session.finishTasksAndInvalidate()
+            session.invalidateAndCancel()
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -804,8 +806,10 @@ final class OpenAIProvider: LLMProvider {
                 throw failure
             }
             var body = ""
-            for try await line in byteStream.lines { body += line }
-            session.finishTasksAndInvalidate()
+            defer { session.invalidateAndCancel() }
+            if adapterRuntime == nil && authorizedRequestHeaders == nil {
+                body = try await Self.boundedStreamErrorBody(byteStream)
+            }
             throw mapHTTPError(statusCode: statusCode, body: adapterRuntime == nil ? body : "")
         }
 
@@ -814,6 +818,7 @@ final class OpenAIProvider: LLMProvider {
                 do {
                     continuation.yield(.started)
                     for try await line in byteStream.lines {
+                        try Task.checkCancellation()
                         // Tolerate `data:` with or without the optional space
                         // — see OpenAIAgentProvider.ssePayload for context
                         // (China Telecom's deepseek-v4-oc endpoint omits it).
@@ -843,6 +848,10 @@ final class OpenAIProvider: LLMProvider {
                             if let usage = self.parseResponsesAPIUsage(event) {
                                 continuation.yield(.usage(usage))
                             }
+                            if event["type"] as? String == "response.completed" {
+                                continuation.yield(.finished(stopReason: nil))
+                                break
+                            }
                         }
                     }
                     continuation.finish()
@@ -850,15 +859,27 @@ final class OpenAIProvider: LLMProvider {
                     continuation.finish(throwing: self.mapError(error))
                 }
             }
-            // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
-            // this stream's session. Fires on normal finish, thrown error, and
-            // consumer cancellation alike, so the connection is never returned
-            // to a pool that could hand it to a later request.
-            continuation.onTermination = { _ in
-                task.cancel()
-                session.finishTasksAndInvalidate()
+            // This session belongs exclusively to this request. A terminal SSE
+            // event can precede HTTP EOF indefinitely. Cancel any unread tail;
+            // at natural EOF there is no outstanding transfer left to cancel.
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { task.cancel() }
+                session.invalidateAndCancel()
             }
         }
+    }
+
+    // Read a bounded byte prefix, not `lines`: a proxy error can be a single
+    // unbounded line. Callers own one session per request, including on throw.
+    private static func boundedStreamErrorBody<S: AsyncSequence>(_ bytes: S) async throws -> String where S.Element == UInt8 {
+        var prefix = Data()
+        let limit = 64 * 1024
+        for try await byte in bytes {
+            if prefix.count % 1024 == 0 { try Task.checkCancellation() }
+            prefix.append(byte)
+            if prefix.count == limit { break }
+        }
+        return String(decoding: prefix, as: UTF8.self)
     }
 
     // MARK: - Request body size guard
@@ -1233,13 +1254,15 @@ final class OpenAIProvider: LLMProvider {
         // [T-ios-stream-connection-reuse] Own session for this stream; see
         // `makeStreamingSession()`. This is the agent loop's request path — the
         // one the 22:11 stall happened on.
+        try Task.checkCancellation()
         let session = makeChatStreamSession()
         let byteStream: URLSession.AsyncBytes
         let response: URLResponse
         do {
             (byteStream, response) = try await session.bytes(for: request)
+            try Task.checkCancellation()
         } catch {
-            session.finishTasksAndInvalidate()
+            session.invalidateAndCancel()
             throw error
         }
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -1250,8 +1273,10 @@ final class OpenAIProvider: LLMProvider {
                 throw failure
             }
             var body = ""
-            for try await line in byteStream.lines { body += line }
-            session.finishTasksAndInvalidate()
+            defer { session.invalidateAndCancel() }
+            if adapterRuntime == nil && authorizedRequestHeaders == nil {
+                body = try await Self.boundedStreamErrorBody(byteStream)
+            }
             throw mapHTTPError(statusCode: statusCode, body: adapterRuntime == nil ? body : "")
         }
 
@@ -1259,20 +1284,20 @@ final class OpenAIProvider: LLMProvider {
             let task = Task {
                 do {
                     for try await line in byteStream.lines {
-                        continuation.yield(line)
+                        try Task.checkCancellation()
+                        if case .terminated = continuation.yield(line) { return }
                     }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
-            // [T-ios-stream-connection-reuse] Cancel the pump AND tear down
-            // this stream's session. Fires on normal finish, thrown error, and
-            // consumer cancellation alike, so the connection is never returned
-            // to a pool that could hand it to a later request.
-            continuation.onTermination = { _ in
-                task.cancel()
-                session.finishTasksAndInvalidate()
+            // This session belongs exclusively to this request. A terminal SSE
+            // event can precede HTTP EOF indefinitely. Cancel any unread tail;
+            // at natural EOF there is no outstanding transfer left to cancel.
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { task.cancel() }
+                session.invalidateAndCancel()
             }
         }
 

@@ -40,6 +40,24 @@ extension AIChatViewModel {
         Self.retryDelaysFor(error: error, hasGroup: hasGroup)
     }
 
+    // Cancellation is not a retryable failure, including in an `always`
+    // group. Providers may wrap URL cancellation in LLMError.networkError.
+    nonisolated static func checkRequestCancellation(_ error: Error) throws {
+        try Task.checkCancellation()
+        let cause: Error
+        if let llm = error as? LLMError {
+            switch llm {
+            case .cancelled: throw CancellationError()
+            case .networkError(let underlying): cause = underlying
+            default: cause = error
+            }
+        } else { cause = error }
+        let ns = cause as NSError
+        if cause is CancellationError || (ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled) {
+            throw CancellationError()
+        }
+    }
+
     func streamWithAutoRetry(
         provider initialProvider: any AgentProvider,
         messages: [AgentMessage],
@@ -53,6 +71,7 @@ extension AIChatViewModel {
         var currentProvider = initialProvider
         let retryDelays = delays ?? Self.retryDelays
         for attempt in 0...retryDelays.count {
+            try Task.checkCancellation()
             if attempt > 0 {
                 let delay = retryDelays[attempt - 1]
                 self.autoRetryAttempt = attempt
@@ -88,6 +107,7 @@ extension AIChatViewModel {
                 if let entry = resolveCurrentEntry() {
                     thinkLvl = min(thinkLvl, entry.effectiveMaxThinkingLevel)
                 }
+                try Task.checkCancellation()
                 let stream = try await PerfProbe.measureRequestOpen {
                     try await currentProvider.streamAgentMessage(
                         messages: messages,
@@ -100,6 +120,7 @@ extension AIChatViewModel {
                 self.autoRetryAttempt = 0
                 return stream
             } catch let error as LLMError where error.isRetryable {
+                try Self.checkRequestCancellation(error)
                 lastError = error
                 continue
             } catch {
@@ -170,6 +191,7 @@ extension AIChatViewModel {
         }
 
         while true {
+            try Task.checkCancellation()
             do {
                 logger.info("🔀ROUTE trying entry=\(currentEntryId ?? "nil") provider=\(currentProvider.name) tried=\(triedEntries)")
                 // First attempt: call provider directly (no auto-retry) so we can
@@ -188,6 +210,7 @@ extension AIChatViewModel {
                 if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
                     thinkLvl = min(thinkLvl, entry.effectiveMaxThinkingLevel)
                 }
+                try Task.checkCancellation()
                 let stream = try await PerfProbe.measureRequestOpen {
                     try await currentProvider.streamAgentMessage(
                         messages: messages,
@@ -197,6 +220,7 @@ extension AIChatViewModel {
                         thinkingLevel: thinkLvl
                     )
                 }
+                try Task.checkCancellation()
                 // Success — update binding if we fell back to a different entry
                 let prevEntryId = activeEntryId
                 if currentEntryId != activeEntryId, let currentEntryId,
@@ -235,6 +259,7 @@ extension AIChatViewModel {
                 }
                 return stream
             } catch let error as LLMError where error.isFallbackable {
+                try Self.checkRequestCancellation(error)
                 // Provider-level error (rate limit, invalid key, provider rejection):
                 // immediately try next model in group without retry countdown.
                 logger.error("🔀ROUTE entry=\(currentEntryId ?? "nil") fallbackable error: \(error.localizedDescription)")
@@ -281,6 +306,7 @@ extension AIChatViewModel {
                 currentSystemPrompt = rebuiltPrompt
                 // continue loop — will try next entry immediately
             } catch {
+                try Self.checkRequestCancellation(error)
                 // Check if group uses "always" fallback strategy — if so, treat all
                 // errors as immediately fallbackable (skip auto-retry on current model).
                 let groupFallbackStrategy = activeGroupId
@@ -361,6 +387,7 @@ extension AIChatViewModel {
                         chatMessage: chatMessage,
                         delays: retryDelaysFor(error: error, hasGroup: hasFallbackTarget)
                     )
+                    try Task.checkCancellation()
                     // Auto-retry succeeded
                     let prevEntryId = activeEntryId
                     if currentEntryId != activeEntryId, let currentEntryId,
@@ -383,6 +410,7 @@ extension AIChatViewModel {
                     }
                     return stream
                 } catch {
+                    try Self.checkRequestCancellation(error)
                     // Auto-retry exhausted — attempt group fallback
                     logger.error("🔀ROUTE auto-retry exhausted for entry=\(currentEntryId ?? "nil"), attempting group fallback")
                     if let eid = currentEntryId, let entry = ProviderConfigStore.shared.entry(for: eid) {
@@ -455,6 +483,7 @@ extension AIChatViewModel {
         var emptyResponseEntries: Set<String> = []
 
         while true {
+            try Task.checkCancellation()
             let fallbackStarted = PerfProbe.pipelineTick()
             let fbStream = try await streamWithGroupFallback(
                 provider: provider,
@@ -474,6 +503,7 @@ extension AIChatViewModel {
                 provider: provider, requestStarted: fallbackStarted
             )
 
+            try Task.checkCancellation()
             // Empty-response detection: HTTP 200 + stream finished, but no text,
             // no tool calls, no reasoning. Some providers (e.g. OpenAI gpt-5.5
             // on long contexts) emit `finish_reason=stop` with zero output, which
