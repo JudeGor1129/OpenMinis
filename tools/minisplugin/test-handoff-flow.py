@@ -26,7 +26,8 @@ assert 'entry: handoff.entry' in comp and 'guard completed' in comp
 assert 'lastCompactedMessageId == handoff.boundary' in comp
 assert 'let next = try await runAgentLoopCore' in vm
 assert vm.count('committedBlocks: nil, automatic: next)')==1
-assert 'automatic == nil, promptQueue.contains' in vm
+assert 'if automatic == nil {\n                if promptQueue.contains(where: { !$0.deferUntilIdle }) {' in vm
+assert 'if automatic != nil { break loopLabel }' in vm
 assert vm.index('guard await prepareHandoffContinuation(next)') < vm.index('committedBlocks: nil, automatic: next)')
 body = chat.split('func prepareHandoffContinuation(',1)[1].split('private func summarizeForHandoff',1)[0]
 assert 'parts: [.text(item.flow.message)]' in body

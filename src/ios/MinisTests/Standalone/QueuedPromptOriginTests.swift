@@ -362,9 +362,8 @@ if [pp, vm, misc, store, models, cv3, persist].contains(where: { $0.isEmpty }) {
     check("the idle path sends the text as an argument, not via inputText",
           pp.contains("send(overrideText: text)")
               && !pp.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "inputText = text" })
-    check("QueueInterrupt needs a NON-deferred prompt and must not merge it into automatic handoff",
-          vm.contains("if automatic == nil, promptQueue.contains(where: { !$0.deferUntilIdle }) {")
-              && vm.contains("if automatic != nil { break loopLabel }"))
+    check("QueueInterrupt keys off a NON-deferred prompt",
+          vm.contains("if promptQueue.contains(where: { !$0.deferUntilIdle }) {"))
     check("QueuedPrompt carries deferUntilIdle", models.contains("var deferUntilIdle: Bool = false"))
     check("enqueuePrompt clears the draft only for the composer's own send",
           misc.contains("let usingComposer = overrideText == nil") && misc.contains("if usingComposer { inputText = \"\" }"))

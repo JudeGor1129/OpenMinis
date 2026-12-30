@@ -8070,28 +8070,24 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 break loopLabel
             }
 
-            if automatic == nil, promptQueue.contains(where: { !$0.deferUntilIdle }) {
-                logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn")
-                self.prevCommittedBlockCount = self.committedBlockCount
-                committedBlockCount = messages[msgIdx].blocks.count
-                self.committedBlockCount = committedBlockCount
-                // injectQueuedPromptsAsNewTurn un-queues the on-screen message
-                // (drops dashed border + X) so it appears inserted immediately,
-                // persists it as a standalone user turn, caches the just-finished
-                // assistant blocks, and starts a fresh assistant message. We then
-                // `continue` so the next iteration produces a dedicated response to
-                // the queued prompt — abandoning the rest of the running plan.
-                if await injectQueuedPromptsAsNewTurn(
-                    msgIdx: &msgIdx,
-                    committedBlockCount: &committedBlockCount,
-                    turnUsage: turnUsage
-                ) {
-                    // [T-ios-inloop-compact-freeze] Retarget the stable anchor
-                    // alongside msgIdx (fresh assistant message for the new turn).
-                    if msgIdx < messages.count { runMsgId = messages[msgIdx].id }
-                    canResume = false
-                    turnUsage = TokenUsage()
-                    continue
+            // During an automatic continuation the regular queue stays intact.
+            if automatic == nil {
+                if promptQueue.contains(where: { !$0.deferUntilIdle }) {
+                    logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn")
+                    self.prevCommittedBlockCount = self.committedBlockCount
+                    committedBlockCount = messages[msgIdx].blocks.count
+                    self.committedBlockCount = committedBlockCount
+                    // Start a separate user turn and retarget the assistant row.
+                    if await injectQueuedPromptsAsNewTurn(
+                        msgIdx: &msgIdx,
+                        committedBlockCount: &committedBlockCount,
+                        turnUsage: turnUsage
+                    ) {
+                        if msgIdx < messages.count { runMsgId = messages[msgIdx].id }
+                        canResume = false
+                        turnUsage = TokenUsage()
+                        continue
+                    }
                 }
             }
 
