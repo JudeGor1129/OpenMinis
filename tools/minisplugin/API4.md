@@ -1,4 +1,39 @@
-# Minis API 4 · 自动交接
+# Minis API 4 · 通用接口与自动交接
+
+## 通用接口
+
+扩展版仍用 `"api":4`。旧 API 1–3 和 95 轮插件 2.0.0 无需改包；#614 只支持原 API 4，**新字段需要新版宿主**。不要只根据 `sdk.version` 判断宿主能力。旧宿主会拒绝不支持的字段；脚本可判断 `sdk.host` 是否存在。先读 [API 3](API3.md)，再修改[完整的会话仪表盘](examples/demo.pulse/manifest.json)。
+
+```sh
+cd tools/minisplugin
+python3 plugin.py check examples/demo.pulse/manifest.json
+python3 plugin.py pack examples/demo.pulse/manifest.json dist
+python3 plugin.py event examples/demo.pulse/manifest.json step.ended tools
+```
+
+### 用最少权限做实时卡片
+
+仅需 `command`、`context`、`event`。下列对象放到 `commands` 数组，`events` 可为空。
+
+```json
+{"name":"meter","description":"看本会话用量","input":false,"action":{"kind":"card","context":true,"live":true,"text":"输入 {{context.inputTokens}} · 输出 {{context.outputTokens}} · 排队 {{context.queued}}"}}
+```
+
+- `context:true` 要求 `context` 授权。模板 `{{context.xxx}}`，JS `sdk.context.xxx`。数值：`messageCount`（当前聊天列表条目，不等于轮数）、`queued`、`inputTokens`、`outputTokens`、`cacheRead`、`cacheWrite`（会话累计，按提供方报告，未报告可能为零）。布尔：`running`、`canResume`、`grouped`。无聊天正文、模型凭据、会话 ID 或路径。模拟使用零值。
+- API 4 另有 `{{host.name}}`、`{{host.version}}`、`{{host.now}}`（UTC ISO 8601）、`{{host.unix}}`（秒），对应 `sdk.host`。所有 SDK 对象只读。只有 host 元数据也可用于文件和工具动作。不要在设置或插件状态保存敏感信息。
+- `live:true` 限无输入、非文件的本地命令卡，需 `event`。打开后在已提交步骤、回合结束、队列长度变化及视图重开时重算，关闭或替换后旧结果丢弃。不会自动重新执行写操作。`buttons` 仅用于普通本地命令卡，可选 `copy`、`share`（需 `export`）、`draft`、`newDraft`（需 `draft`）。用户点菜单才复制、打开分享面板、追加草稿或建同组草稿。不读剪贴板、不自动发送。
+
+### 按插件隔离的键值存储
+
+普通命令或事件的 action 增加 `scope:"session"`（已保存会话，含分组）或 `scope:"group"`，需 `storage`。用 `{{kv.name}}` 或 `sdk.kv.name` 读取；缺失键模板为空、JS 为 undefined。`set` 覆盖，`append` 直接拼接，`increment` 加有符号规范十进制整数（缺省从 0 开始，限制为 JS 安全整数），`remove` 删除。这四种动作都要 `key`，与设置键同格式。删除要求 `text:"-"` 且无脚本。`patch` 不填 key，脚本用 `return JSON.stringify({a:"1",b:"2"});` 返回非空字符串字典，原子合并。每表 32 键、每值 4096 字节、编码后 16 KiB、每插件 128 张表。模拟不落盘，停用保留，清除数据会删除。旧 `store`/`{{state}}` 仍为单独的组状态，不给 `store` 添加 scope。工具、文件及交接专用命令不能使用新增作用域、统计或按钮。
+
+### 事件与验收
+
+新增 `step.ended`（tools / answer，整批工具结算或正常最终回复）、`usage.updated`（updated）、`queue.changed`（queued / empty，按队列长度变化）、`handoff.started`（started）、`handoff.ended`（saved / failed）。支持 `always`，含旧事件最多 11 种各一条。普通事件每插件、会话和事件类型一秒最多一次，繁忙、锁定、暂停或过期会漏投，不用于精确计费。交接计数不依赖该队列。
+
+真机：选择测试组授权。A 会话 `/pulsenote 早班`、`/pulsemark`、`/pulse`，发带工具的请求，观察显示刷新；B 不应读到 A 的备忘。用 `/pulsepin 组内通知` 与 `/pulsegroup` 验证组内共享。测试按钮和关闭卡片后迟到的事件。交接插件用 `/handoffstatus` 打开一次即可，计数写入成功后原地刷新，关闭不影响计数；`/handoffreset` 后由零继续。切组、暂停、撤权后应停止刷新。
+
+## 自动交接
 
 API 1–3 继续按原有权限运行。95 轮自动交接 2.0.0 必须在支持 API 4 的新版 Minis 中安装；#605 和 SDK 3 不支持。升级同 ID 的旧包会使旧授权失效。请审阅插件，在「插件中心」仅选择要使用的会话组，明确授权自动交接、命令和手动草稿。插件未启用时不计数。不会把旧的组计数分配到单个会话。
 

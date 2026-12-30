@@ -1914,7 +1914,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
     // MARK: - Prompt Queue
     /// Prompts queued by the user while the agent loop is running.
-    @Published var promptQueue: [QueuedPrompt] = []
+    @Published var promptQueue: [QueuedPrompt] = [] {
+        didSet {
+            guard promptQueue.count != oldValue.count, !isHelper, PluginCenter.shared.active,
+                  sessionId != nil, pluginOwner == sessionId else { return }
+            emitPluginEvent("queue.changed", status: promptQueue.isEmpty ? "empty" : "queued",
+                            id: UUID(), context: pluginContext, revision: PluginCenter.shared.revision)
+        }
+    }
 
     // MARK: - Speech
 
@@ -6103,7 +6110,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         let loopSetupStart = CFAbsoluteTimeGetCurrent()
         await refreshGroupContext()
         pluginQueueHeld = false
-        if pluginNotice?.handoff == true { pluginNotice = nil }
+        if pluginNotice?.handoff == true && pluginNotice?.counter != true { pluginNotice = nil }
         let pluginTurn = UUID()
         let pluginStart = pluginContext
         let pluginRevision = PluginCenter.shared.revision
@@ -7395,6 +7402,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             sessionOutputTokens += iterUsage.outputTokens
             sessionCacheReadTokens += iterUsage.cacheReadTokens
             sessionCacheWriteTokens += iterUsage.cacheCreationTokens
+            emitPluginEvent("usage.updated", status: "updated", id: UUID(), context: pluginStart, revision: pluginRevision)
             if iterationStreamDuration > 0 && iterUsage.outputTokens > 0 {
                 sessionStreamDuration += iterationStreamDuration
                 sessionStreamOutputTokens += iterUsage.outputTokens

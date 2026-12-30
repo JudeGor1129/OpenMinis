@@ -8,9 +8,11 @@ private func grantLabel(_ grant: String) -> String {
     case "file": return "仅读取每次手选文本的前 1 KiB 与字节数（仅本地卡片）"
     case "script": return "执行受限 JavaScript（仅本机）"
     case "command": return "运行本地命令"
-    case "storage": return "读写本组插件状态"
+    case "context": return "读取当前会话的消息数、排队数、运行状态和令牌统计，不含正文"
+    case "export": return "点击后复制或分享卡片文本，不读取剪贴板"
+    case "storage": return "读写插件私有的分组或会话状态"
     case "draft": return "填入草稿（不会发送）"
-    case "event": return "接收所列会话、回合或工具的状态（不含内容）"
+    case "event": return "接收所列状态事件或刷新已打开的实时卡片（不含正文）"
     case "model": return "向模型提供工具和结果（可能含设置值）"
     default: return grant
     }

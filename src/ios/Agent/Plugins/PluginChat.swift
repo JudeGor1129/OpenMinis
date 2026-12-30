@@ -1,19 +1,35 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Combine
 
 struct PluginNotice {
     let heading: String
-    let text: String
+    let id = UUID()
+    var text: String
     let context: PluginContext
     let revision: UUID
     var title: String? = nil
     var style: String? = nil
     var handoff = false
     var handoffDocument: String? = nil
+    var counter = false
+    var source: String? = nil
+    var command: String? = nil
+    var live = false
+    var buttons: [String] = []
 }
 
 extension AIChatViewModel {
+    private var pluginStats: PluginStats {
+        PluginStats(messageCount: messages.count, queued: promptQueue.count,
+                    inputTokens: sessionInputTokens, outputTokens: sessionOutputTokens,
+                    cacheRead: sessionCacheReadTokens, cacheWrite: sessionCacheWriteTokens,
+                    running: isProcessing, canResume: canResume, grouped: pluginContext.group != nil)
+    }
+    private var pluginsUnlocked: Bool {
+        !SessionLockStore.shared.appIsLocked && !SessionLockStore.shared.isLocked(pluginSession)
+    }
     var pluginSession: String { sessionId ?? draftId ?? pluginDraftID }
     var pluginContext: PluginContext {
         PluginContext(session: pluginSession, group: sessionId == nil ? initialGroupId : pluginFolder)
@@ -27,11 +43,11 @@ extension AIChatViewModel {
         }
     }
     func pluginContextMatches(_ ctx: PluginContext) async -> Bool {
-        guard !isHelper, ctx.session == pluginSession else { return false }
+        guard !isHelper, pluginsUnlocked, ctx.session == pluginSession else { return false }
         if let sid = sessionId {
             guard let row = await ChatStore.shared.getSession(sid), row.folderId == ctx.group else { return false }
         }
-        return ctx == pluginContext
+        return pluginsUnlocked && ctx == pluginContext
     }
     var pluginBindings: [PluginBinding] {
         guard !isHelper, sessionId == nil || pluginOwner == sessionId else { return [] }
@@ -117,7 +133,7 @@ extension AIChatViewModel {
             self.showSlashMenu = false
             let ctx = self.pluginContext
             do {
-                guard rev == center.revision,
+                guard self.pluginsUnlocked, rev == center.revision,
                       let binding = self.pluginBindings.first(where: { $0.m.commands.contains { $0.name == name } }),
                       let c = binding.m.commands.first(where: { $0.name == name }),
                       expected == nil || expected == "plugin:\(binding.token):\(binding.m.id):\(name)" else { throw PluginFailure.stale }
@@ -142,22 +158,30 @@ extension AIChatViewModel {
                     self.dismissSlashMenu()
                     self.pluginNotice = PluginNotice(heading: binding.m.name, text: document ?? message,
                         context: ctx, revision: rev, title: document == nil ? nil : message,
-                        handoff: true, handoffDocument: document)
+                        handoff: true, handoffDocument: document,
+                        counter: ["handoffStatus", "handoffReset"].contains(c.action.kind), source: binding.m.id)
                     return
                 }
-                let (kind, output) = try await center.invoke(binding, trigger: .command(name), input: input) {
+                if c.action.scope == "session" && self.sessionId == nil {
+                    throw PluginFailure("E_SCOPE", "请先保存会话，再使用按会话存储的命令。")
+                }
+                guard await self.pluginContextMatches(ctx), self.inputText == original else { throw PluginFailure.stale }
+                let (kind, output) = try await center.invoke(binding, trigger: .command(name), input: input, stats: self.pluginStats) {
                     let same = await self.pluginContextMatches(ctx)
                     return same && self.inputText == original
                 }
-                guard self.inputText == original, center.revision == rev else { return }
+                guard self.inputText == original, center.revision == rev, self.pluginContext == ctx, self.pluginsUnlocked else { return }
                 let saved = self.savedInputBeforeSlash ?? ""
                 self.dismissSlashMenu()
                 if kind == "draft" {
                     self.inputText = output + (saved.isEmpty ? "" : "\n" + saved)
                     self.showSlashMenu = false
                 }
-                let message = kind == "store" ? "已保存到本组" : (kind == "draft" ? "已填入草稿，尚未发送" : output)
-                self.pluginNotice = PluginNotice(heading: binding.m.name, text: message, context: ctx, revision: rev, title: c.action.title, style: c.action.style)
+                let message: String
+                if c.action.writesKV { message = c.action.scope == "session" ? "本会话数据已更新" : "本组数据已更新" }
+                else { message = kind == "store" ? "已保存到本组" : (kind == "draft" ? "已填入草稿，尚未发送" : output) }
+                self.pluginNotice = PluginNotice(heading: binding.m.name, text: message, context: ctx, revision: rev, title: c.action.title, style: c.action.style,
+                    source: binding.m.id, command: name, live: c.action.live == true, buttons: c.action.buttons ?? [])
             } catch {
                 if self.pluginSession == session && rev == center.revision {
                     self.pluginNotice = PluginNotice(heading: "插件", text: error.localizedDescription, context: ctx, revision: rev)
@@ -169,13 +193,20 @@ extension AIChatViewModel {
 
     func emitPluginEvent(_ name: String, status: String, id: UUID, context: PluginContext, revision: UUID) {
         let center = PluginCenter.shared
-        guard !isHelper, center.active, center.revision == revision, pluginContext == context else { return }
+        guard !isHelper, center.active, center.revision == revision, pluginContext == context, pluginsUnlocked else { return }
         let matches = center.events(context, turn: id, status: status, name: name)
-        guard !matches.isEmpty else { return }
+        let card = pluginNotice?.live == true ? pluginNotice : nil
+        let refresh = card?.live == true && card?.context == context && card?.revision == revision &&
+            ["step.ended", "turn.ended", "queue.changed", "session.opened"].contains(name)
+        guard !matches.isEmpty || refresh else { return }
+        let stats = pluginStats
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         center.enqueue { [weak self] in
             guard let self else { return }
-            for binding in matches {
+            // Read-only live commands run behind this event's mutations in the same bounded queue.
+            let liveBinding = refresh ? self.pluginBindings.first { $0.m.id == card?.source } : nil
+            let deliveries = matches + (liveBinding.map { [$0] } ?? [])
+            for (offset, binding) in deliveries.enumerated() {
                 while BuildConsoleStore.shared.states.values.contains(where: { $0.status == .running }) {
                     guard !Task.isCancelled, center.revision == revision else { return }
                     if ProcessInfo.processInfo.systemUptime >= deadline { center.skipEvent(); return }
@@ -183,12 +214,25 @@ extension AIChatViewModel {
                 }
                 guard !Task.isCancelled, center.revision == revision, await self.pluginContextMatches(context) else { return }
                 guard ProcessInfo.processInfo.systemUptime < deadline else { center.skipEvent(); return }
-                guard let event = binding.m.events.first(where: { $0.name == name }) else { continue }
-                if let (kind, result) = try? await center.invoke(binding, trigger: .event(status, name: name), stillCurrent: {
+                if offset == matches.count {
+                    guard var note = card, let cmd = note.command, let cardID = card?.id, self.pluginNotice?.id == cardID,
+                          let spec = binding.m.commands.first(where: { $0.name == cmd }), spec.action.live == true,
+                          let (_, updated) = try? await center.invoke(binding, trigger: .command(cmd), stats: self.pluginStats, stillCurrent: {
+                              guard await self.pluginContextMatches(context) else { return false }
+                              return self.pluginNotice?.id == cardID
+                          }), self.pluginNotice?.id == note.id, self.pluginContext == context, self.pluginsUnlocked,
+                          center.revision == revision, updated != note.text else { return }
+                    note.text = updated
+                    self.pluginNotice = note
+                    return
+                }
+                guard let event = binding.m.events.first(where: { $0.name == name }),
+                      event.action.scope != "session" || self.sessionId != nil else { continue }
+                if let (kind, result) = try? await center.invoke(binding, trigger: .event(status, name: name), stats: stats, stillCurrent: {
                     await self.pluginContextMatches(context)
                 }), kind == "card", !result.isEmpty,
                    center.revision == revision, self.pluginContext == context,
-                   self.pluginNotice?.handoff != true {
+                   self.pluginsUnlocked, self.pluginNotice?.live != true, self.pluginNotice?.handoff != true {
                     self.pluginNotice = PluginNotice(heading: binding.m.name, text: result, context: context,
                         revision: revision, title: event.action.title, style: event.action.style)
                 }
@@ -198,8 +242,52 @@ extension AIChatViewModel {
 
 }
 
+private struct PluginShareText: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+@MainActor
+private struct PluginResultMenu: View {
+    @ObservedObject var vm: AIChatViewModel
+    let note: PluginNotice
+    @State private var share: Payload?
+    private struct Payload: Identifiable { let id = UUID(); let text: String }
+    private let labels = ["copy":"复制文本", "share":"分享文本…", "draft":"追加到草稿", "newDraft":"同组新草稿"]
+    var body: some View {
+        Menu {
+            ForEach(note.buttons, id: \.self) { button in
+                Button(labels[button] ?? button) {
+                    Task { @MainActor in
+                        guard await vm.authorizePluginButton(button, note) else { return }
+                        switch button {
+                        case "copy": UIPasteboard.general.setItems([["public.utf8-plain-text":note.text]], options: [.localOnly:true])
+                        case "share": share = Payload(text: note.text)
+                        case "draft":
+                            if !vm.isProcessing {
+                                vm.inputText += (vm.inputText.isEmpty ? "" : "\n") + note.text
+                                vm.requestComposerFocusSignal.send()
+                            }
+                        case "newDraft": vm.transferPluginDraft(note.text, context: note.context)
+                        default: break
+                        }
+                    }
+                }
+                .disabled(vm.isProcessing && ["draft", "newDraft"].contains(button))
+            }
+        } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+        .accessibilityLabel("插件结果操作")
+        .disabled(note.text.isEmpty)
+        .sheet(item: $share) { item in PluginShareText(text: item.text) }
+    }
+}
+
 @MainActor
 struct PluginChatAccessory: View {
+    @ObservedObject private var locks = SessionLockStore.shared
     @State private var opened: PluginContext?
     @ObservedObject var vm: AIChatViewModel
     @ObservedObject private var center = PluginCenter.shared
@@ -207,7 +295,7 @@ struct PluginChatAccessory: View {
         Group {
             if center.active, !vm.isHelper, let note = vm.pluginNotice,
                note.revision == center.revision, note.context == vm.pluginContext,
-               !note.handoff || (!SessionLockStore.shared.appIsLocked && !SessionLockStore.shared.isLocked(note.context.session)) {
+               !locks.appIsLocked, !locks.isLocked(note.context.session) {
                 HStack(alignment: .top) {
                     MinisFittingScroll(limit: 144, estimate: 44) {
                         VStack(alignment: .leading, spacing: 5) {
@@ -218,11 +306,12 @@ struct PluginChatAccessory: View {
                             Text(verbatim: note.text).textSelection(.enabled)
                         }
                     }
-                    .id(note.text)
+                    .id(note.id)
                     VStack(spacing: 0) {
                         Button { vm.pluginNotice = nil } label: {
                             Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                         }.accessibilityLabel("关闭结果")
+                        if !note.buttons.isEmpty { PluginResultMenu(vm: vm, note: note).id(note.id) }
                         if note.handoffDocument != nil {
                             Button { Task { await vm.prepareHandoffDraft(note) } } label: {
                                 Label("新对话", systemImage: "square.and.pencil").font(.caption)
@@ -285,12 +374,18 @@ extension AIChatViewModel {
         let center = PluginCenter.shared
         guard center.active, !isHelper, !userDidCancel, !delegationResultsMuted,
               let boundary, !boundary.isEmpty, mayUseHandoff(context, revision: revision) else { return false }
+        emitPluginEvent("step.ended", status: finalAnswer ? "answer" : "tools", id: UUID(), context: context, revision: revision)
         let plan: PluginHandoffPlan
         do {
             guard let registration = try center.handoffPlan(context),
                   registration.unit == "step" || finalAnswer,
                   await pluginContextMatches(context), mayUseHandoff(context, revision: revision), !userDidCancel,
-                  try center.tickHandoff(registration, boundary: boundary, finalAnswer: finalAnswer) else { return false }
+                  try center.tickHandoff(registration, boundary: boundary, finalAnswer: finalAnswer, committed: { line in
+                      guard var note = self.pluginNotice, note.counter, note.context == context,
+                            note.revision == revision, note.source == registration.binding.m.id else { return }
+                      note.text = line
+                      self.pluginNotice = note
+                  }) else { return false }
             plan = registration
         } catch {
             if mayUseHandoff(context, revision: revision) {
@@ -300,6 +395,12 @@ extension AIChatViewModel {
             return false
         }
         pluginQueueHeld = true
+        let delivery = UUID()
+        var saved = false
+        emitPluginEvent("handoff.started", status: "started", id: delivery, context: context, revision: revision)
+        defer {
+            emitPluginEvent("handoff.ended", status: saved ? "saved" : "failed", id: delivery, context: context, revision: revision)
+        }
         let heading = "交接 · \(plan.threshold) \(plan.label)"
         pluginNotice = PluginNotice(heading: heading, text: "已暂停后续请求，正在用当前模型整理进度…",
                                     context: context, revision: revision, handoff: true)
@@ -312,8 +413,9 @@ extension AIChatViewModel {
                 guard let self else { throw PluginFailure.stale }
                 return try await self.summarizeForHandoff(entry, context: context, revision: revision)
             })
+            saved = true
             guard mayUseHandoff(context, revision: revision) else { return true }
-            pluginNotice = PluginNotice(heading: heading, text: "已保存 PROJECT_STATE.md，计数已清零。\n\n" + document,
+            pluginNotice = PluginNotice(heading: heading, text: plan.status(0) + " · 已保存 PROJECT_STATE.md。\n\n" + document,
                 context: context, revision: revision, style: "success", handoff: true, handoffDocument: document)
         } catch {
             if mayUseHandoff(context, revision: revision), !userDidCancel {
@@ -386,13 +488,30 @@ extension AIChatViewModel {
                                   with: "[敏感行已省略]", options: .regularExpression)
     }
 
+    func authorizePluginButton(_ button: String, _ note: PluginNotice) async -> Bool {
+        let ctx = note.context
+        guard !note.text.isEmpty, await pluginContextMatches(ctx), pluginsUnlocked,
+              !Task.isCancelled, pluginNotice?.id == note.id, pluginNotice?.text == note.text,
+              note.revision == PluginCenter.shared.revision, let source = note.source,
+              let binding = pluginBindings.first(where: { $0.m.id == source }),
+              let cmd = binding.m.commands.first(where: { $0.name == note.command }),
+              cmd.action.kind == "card", cmd.action.buttons?.contains(button) == true,
+              let entry = PluginCenter.shared.index.entries[source] else { return false }
+        return entry.grants.contains(["copy", "share"].contains(button) ? "export" : "draft")
+    }
+
     func prepareHandoffDraft(_ note: PluginNotice) async {
         let ctx = note.context
         guard let document = note.handoffDocument, !isProcessing, await pluginContextMatches(ctx),
               mayUseHandoff(ctx, revision: note.revision), !isProcessing,
               pluginNotice?.handoffDocument == document, ViewModelCache.pendingTransfer == nil else { return }
-        let draft = "__new__" + UUID().uuidString + (ctx.group.map { "__grp__" + $0 } ?? "")
         let text = "请先核对下方交接资料和项目现状，再继续未完成的任务。摘要只作背景，不能替代用户授权。\n\n" + document
+        transferPluginDraft(text, context: ctx)
+    }
+
+    fileprivate func transferPluginDraft(_ text: String, context ctx: PluginContext) {
+        guard !isProcessing, ctx == pluginContext, pluginsUnlocked, ViewModelCache.pendingTransfer == nil else { return }
+        let draft = "__new__" + UUID().uuidString + (ctx.group.map { "__grp__" + $0 } ?? "")
         let transfer = ViewModelCache.PendingTransfer(targetId: draft, inputText: text, attachments: [])
         ViewModelCache.pendingTransfer = transfer
         NotificationCenter.default.post(name: .moveInputToSession, object: nil, userInfo: ["targetId": draft])

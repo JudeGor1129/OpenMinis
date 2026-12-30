@@ -41,7 +41,7 @@ int MPIsolateRunDetailed(const char *code, const char *payload, char *out, int *
     if (line) *line=0;
     if (!code || !payload || !out || strlen(code)>8192 || strlen(payload)>65536) return -1;
     if (pthread_mutex_trylock(&gate)) return -4;
-    const char *fmt = "(function(sdk){'use strict';Object.freeze(sdk.settings);if(sdk.args)Object.freeze(sdk.args);if(sdk.file)Object.freeze(sdk.file);Object.freeze(sdk);\n%s\n})";
+    const char *fmt = "(function(sdk){'use strict';Object.freeze(sdk.settings);if(sdk.args)Object.freeze(sdk.args);if(sdk.file)Object.freeze(sdk.file);if(sdk.host)Object.freeze(sdk.host);if(sdk.context)Object.freeze(sdk.context);if(sdk.kv)Object.freeze(sdk.kv);Object.freeze(sdk);\n%s\n})";
     size_t cap = strlen(code)+strlen(fmt)+1;
     char *src = malloc(cap);
     int rc=-1;

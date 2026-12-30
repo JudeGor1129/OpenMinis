@@ -106,6 +106,77 @@ struct PluginDisk {
     }
 }
 
+// Separate from preferences, legacy state and automatic handoff documents.
+// A script may propose data, never a URL. One validated map = one atomic write.
+struct PluginMap {
+    var items: [String:String] = [:]
+    func encoded() throws -> Data {
+        guard items.count <= 32 else { throw PluginFailure.limit }
+        for (key, value) in items {
+            guard key.range(of: #"\A[a-z][a-z0-9_]{0,15}\z"#, options: .regularExpression) != nil,
+                  !value.utf8.contains(0) else { throw PluginFailure.invalid }
+            guard value.utf8.count <= 4096 else { throw PluginFailure.limit }
+        }
+        let bytes = try JSONEncoder().encode(items)
+        guard bytes.count <= 16384 else { throw PluginFailure.limit }
+        return bytes
+    }
+    mutating func apply(_ rule: PluginManifest.Action, _ output: String) throws {
+        var next = items
+        let bad = PluginFailure("E_OUTPUT", "请检查整数或要合并的键值对象。")
+        if rule.kind == "patch" {
+            let bytes = Data(output.utf8)
+            guard bytes.count <= 4096, (try? PluginArchive.checkKeys(Array(bytes))) != nil,
+                  let patch = try? JSONDecoder().decode([String:String].self, from: bytes),
+                  !patch.isEmpty else { throw bad }
+            next.merge(patch) { _, new in new }
+        } else {
+            guard let key = rule.key else { throw PluginFailure.invalid }
+            switch rule.kind {
+            case "set": next[key] = output
+            case "append": next[key, default: ""] += output
+            case "remove": next[key] = nil
+            case "increment":
+                func parse(_ text: String) throws -> Int {
+                    guard let n = Int(text), String(n) == text, n.magnitude <= 9007199254740991 else { throw bad }
+                    return n
+                }
+                let sum = try parse(next[key] ?? "0") + parse(output)
+                guard sum.magnitude <= 9007199254740991 else { throw bad }
+                next[key] = String(sum)
+            default: throw PluginFailure.invalid
+            }
+        }
+        _ = try PluginMap(items: next).encoded()
+        items = next
+    }
+}
+
+extension PluginDisk {
+    func mapRoot(_ id: String) -> URL {
+        root.appendingPathComponent("maps").appendingPathComponent(Self.hash(Data(id.utf8)))
+    }
+    func mapURL(_ id: String, _ ctx: PluginContext, _ scope: String) throws -> URL {
+        guard scope == "group" || (scope == "session" && !ctx.session.isEmpty) else { throw PluginFailure.invalid }
+        let parts = [scope, ctx.scope] + (scope == "session" ? [ctx.session] : [])
+        return mapRoot(id).appendingPathComponent(Self.hash(try JSONEncoder().encode(parts)))
+    }
+    func map(_ url: URL) throws -> PluginMap {
+        guard FileManager.default.fileExists(atPath: url.path) else { return PluginMap() }
+        let bytes = try Self.read(url, limit: 16384)
+        let result = PluginMap(items: try JSONDecoder().decode([String:String].self, from: bytes))
+        _ = try result.encoded()
+        return result
+    }
+    func saveMap(_ value: PluginMap, at url: URL) throws {
+        let fm = FileManager.default, parent = url.deletingLastPathComponent()
+        if !fm.fileExists(atPath: url.path), fm.fileExists(atPath: parent.path) {
+            guard try fm.contentsOfDirectory(atPath: parent.path).count < 128 else { throw PluginFailure.limit }
+        }
+        try put(value.encoded(), at: url)
+    }
+}
+
 struct PluginRecord: Identifiable {
     let id = UUID()
     let at = Date()
@@ -284,7 +355,7 @@ final class PluginCenter: ObservableObject {
         if erase { try clear(e.id) }
     }
     func clear(_ id: String) throws {
-        for url in [disk.dataRoot(id), disk.handoffRoot(id)] where FileManager.default.fileExists(atPath: url.path) {
+        for url in [disk.dataRoot(id), disk.handoffRoot(id), disk.mapRoot(id)] where FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
         invalidate()
@@ -310,7 +381,7 @@ final class PluginCenter: ObservableObject {
 
     enum Trigger { case command(String), tool(String), event(String, name: String = "turn.ended") }
     func invoke(_ b: PluginBinding, trigger: Trigger, input: String = "", preview: Bool = false,
-                lease: PluginFileLease? = nil, stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
+                lease: PluginFileLease? = nil, stats: PluginStats? = nil, stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
         let id = b.m.id, ctx = b.context
         func allowed() -> Bool {
             !Task.isCancelled && registrations(ctx).contains { $0.m.id == id && $0.token == b.token }
@@ -344,6 +415,9 @@ final class PluginCenter: ObservableObject {
             rule = event.action; reason = name + " · " + state; status = state; eventName = name
         }
         guard (lease == nil) == (fileCommand == nil) else { throw PluginFailure.stale }
+        let snapshot = rule.context == true ? (preview ? PluginStats() : stats) : nil
+        if rule.context == true && (snapshot == nil || !entry.grants.contains("context")) { throw PluginFailure.stale }
+        let mapURL = try rule.scope.map { try disk.mapURL(id, ctx, $0) }
         let key = id + ":" + ctx.scope
         guard input.utf8.count <= 2048 else { throw PluginFailure.input }
         guard running.count < 16, running.insert(key).inserted else { throw PluginFailure("E_LIMIT", "插件忙，请稍后重试。") }
@@ -358,7 +432,7 @@ final class PluginCenter: ObservableObject {
         }
         do {
             let typedTool = tool, eventKey = eventName, selectedCommand = fileCommand
-            let work = Task.detached(priority: .utility) { () throws -> (String, PluginValues) in
+            let work = Task.detached(priority: .utility) { () throws -> (String, PluginValues, PluginMap?) in
                 try Task.checkCancellation()
                 var v = try store.values(id, ctx.scope)
                 if rule.kind == "return" { v.state = "" }
@@ -376,15 +450,25 @@ final class PluginCenter: ObservableObject {
                     actual = read.0; file = read.1
                     try Task.checkCancellation()
                 }
+                var map = try mapURL.map { try store.map($0) }
                 let output = try PluginInvocation(manifest: b.m, action: rule, values: v, input: actual,
-                                                  status: status, file: file, event: eventKey, args: args).evaluate()
+                                                  status: status, file: file, event: eventKey, args: args,
+                                                  stats: snapshot, entries: map?.items).evaluate()
+                if rule.writesKV {
+                    guard map != nil else { throw PluginFailure.invalid }
+                    try map?.apply(rule, output)
+                }
                 if let fields = typedTool?.output { _ = try PluginScalar.parse(output, schema: fields, output: true) }
-                return (output, v)
+                return (output, v, map)
             }
-            let (output, initial) = try await withTaskCancellationHandler(operation: {
+            let (output, initial, updated) = try await withTaskCancellationHandler(operation: {
                 try await work.value
             }, onCancel: { work.cancel() })
             guard await stillCurrent(), allowed() else { throw PluginFailure.stale }
+            if rule.writesKV, !preview {
+                guard let mapURL, let updated else { throw PluginFailure.invalid }
+                try store.saveMap(updated, at: mapURL)
+            }
             if rule.kind == "store" && !preview {
                 var v = initial; v.state = output
                 try store.save(v, id: id, scope: ctx.scope)
@@ -421,7 +505,8 @@ final class PluginCenter: ObservableObject {
         if last.count > 512 { last = last.filter { now - $0.value < 1 } }
         return matches.filter { binding in
             if cards.count > 1 && cards.contains(binding.m.id) && index.preferred != binding.m.id { return false }
-            let slot = binding.m.id + ":" + name + ":" + ctx.scope
+            let bucket = binding.m.api == 4 ? binding.token : ctx.scope
+            let slot = binding.m.id + ":" + name + ":" + bucket
             guard now - (last[slot] ?? -10) >= 1 else { return false }
             last[slot] = now; return true
         }
@@ -446,6 +531,7 @@ struct PluginHandoffPlan {
     let directory: URL
     var counter: URL { directory.appendingPathComponent("count.json") }
     var document: URL { directory.appendingPathComponent("PROJECT_STATE.md") }
+    func status(_ count: Int) -> String { "本会话 · \(label) \(count)/\(threshold)" }
     var label: String { unit == "step" ? "模型轮次" : "对话回合" }
 }
 
@@ -501,11 +587,11 @@ extension PluginCenter {
         switch spec.action.kind {
         case "handoffStatus":
             let progress = try disk.progress(plan)
-            return ("本会话 · \(plan.label) \(progress.count)/\(plan.threshold)", nil)
+            return (plan.status(progress.count), nil)
         case "handoffReset":
             guard handoffJobs[b.context.session] == nil else { throw PluginFailure.stale }
             try disk.put(JSONEncoder().encode(PluginHandoffProgress(unit: plan.unit)), at: plan.counter)
-            return ("本会话计数已清零，已有摘要保留。", nil)
+            return (plan.status(0), nil)
         case "handoffOpen":
             guard let text = try disk.latest(plan) else { return ("本会话尚无交接文档。", nil) }
             return ("PROJECT_STATE.md · 最近一次成功的交接", text)
@@ -515,7 +601,8 @@ extension PluginCenter {
 
     // One durable tick per completed assistant response, not per tool or network retry.
     // Returns true only when this loop must stop before sending another request.
-    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool) throws -> Bool {
+    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool,
+                     committed: (String) -> Void = { _ in }) throws -> Bool {
         try checkHandoff(plan)
         guard plan.unit == "step" || finalAnswer else { return false }
         if handoffJobs[plan.binding.context.session] != nil { throw PluginFailure.stale }
@@ -525,6 +612,7 @@ extension PluginCenter {
         p.lastBoundary = stamp
         p.count = min(plan.threshold, p.count + 1)
         try disk.put(JSONEncoder().encode(p), at: plan.counter)
+        committed(plan.status(p.count))
         return p.count >= plan.threshold
     }
 

@@ -50,6 +50,13 @@ struct PluginManifest: Codable, Identifiable {
         let kind, text: String
         let script, title, style: String?
         let condition: Condition?
+        var context: Bool? = nil
+        var scope: String? = nil
+        var key: String? = nil
+        var buttons: [String]? = nil
+        var live: Bool? = nil
+        var extended: Bool { context != nil || scope != nil || key != nil || buttons != nil || live != nil }
+        var writesKV: Bool { ["set", "append", "increment", "remove", "patch"].contains(kind) }
     }
     struct Command: Codable { let name, description: String; let input: Bool; let action: Action; var file: Bool? = nil }
     struct Tool: Codable {
@@ -57,9 +64,11 @@ struct PluginManifest: Codable, Identifiable {
         let action: Action
         let parameters, output: [Field]?
     }
+    static let extraEvents = ["step.ended":["tools","answer"], "usage.updated":["updated"],
+        "handoff.started":["started"], "handoff.ended":["saved","failed"], "queue.changed":["queued","empty"]]
     static let eventStates = ["turn.ended":["finished","stopped"],"turn.started":["started"],
         "tool.started":["started"],"tool.ended":["finished","failed","stopped"],
-        "session.opened":["opened"],"session.closed":["closed"]]
+        "session.opened":["opened"],"session.closed":["closed"]].merging(extraEvents) { old, _ in old }
     struct Event: Codable { let name, when: String; let action: Action }
     let api: Int
     let id, name, author, version: String
@@ -102,7 +111,7 @@ struct PluginManifest: Codable, Identifiable {
         guard matches(id, "[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}"),
               matches(version, "\(digit)[.]\(digit)[.]\(digit)"), label(name), label(author),
               handoff != nil || !commands.isEmpty || !tools.isEmpty || !events.isEmpty,
-              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= (api >= 3 ? 6 : 1),
+              aliases(settings.map(\.key)), aliases(commands.map(\.name)), aliases(tools.map(\.name)), events.count <= (api == 4 ? 11 : (api >= 3 ? 6 : 1)),
               Set(events.map(\.name)).count == events.count,
               settings.allSatisfy({ label($0.label) && $0.accepts($0.value) && (api >= 3 || $0.kind == nil) }) else { throw PluginFailure.invalid }
         let reserved = Set(["clear", "compact", "memory", "thinking", "remember", "forget"])
@@ -133,7 +142,41 @@ struct PluginManifest: Codable, Identifiable {
                 guard api >= 3, rule.kind == "card", ["info","success","warning"].contains(rule.style ?? "info"),
                       label(rule.title ?? name) else { throw PluginFailure.invalid }
             }
-            guard kinds.contains(rule.kind), !rule.text.isEmpty, Self.validText(rule.text, 2048, multiline: true) else {
+            if rule.extended || rule.writesKV {
+                guard api == 4, origin != "model" else { throw PluginFailure.invalid }
+                if let context = rule.context {
+                    guard context else { throw PluginFailure.invalid }; needed.insert("context")
+                }
+                if let scope = rule.scope {
+                    guard ["session", "group"].contains(scope), rule.kind != "store" else { throw PluginFailure.invalid }
+                    needed.insert("storage")
+                }
+                if rule.writesKV {
+                    guard rule.scope != nil else { throw PluginFailure.invalid }
+                    if rule.kind == "patch" {
+                        guard rule.key == nil, rule.script != nil else { throw PluginFailure.invalid }
+                    } else {
+                        guard let key = rule.key, aliases([key]) else { throw PluginFailure.invalid }
+                        if rule.kind == "remove" && (rule.text != "-" || rule.script != nil) { throw PluginFailure.invalid }
+                    }
+                } else if rule.key != nil { throw PluginFailure.invalid }
+                if let buttons = rule.buttons {
+                    guard origin == "command", rule.kind == "card", (1...4).contains(buttons.count),
+                          Set(buttons).count == buttons.count else { throw PluginFailure.invalid }
+                    for button in buttons {
+                        switch button {
+                        case "copy", "share": needed.insert("export")
+                        case "draft", "newDraft": needed.insert("draft")
+                        default: throw PluginFailure.invalid
+                        }
+                    }
+                }
+                if let live = rule.live {
+                    guard live, origin == "command", rule.kind == "card", !input else { throw PluginFailure.invalid }
+                    needed.insert("event")
+                }
+            }
+            guard kinds.contains(rule.kind) || rule.writesKV, !rule.text.isEmpty, Self.validText(rule.text, 2048, multiline: true) else {
                 throw PluginFailure.invalid
             }
             if let js = rule.script {
@@ -144,6 +187,9 @@ struct PluginManifest: Codable, Identifiable {
             if rule.kind == "draft" { needed.insert("draft") }
             if rule.kind == "store" { needed.insert("storage") }
             _ = try rule.render { key in
+                if api == 4 && ["host.now", "host.unix", "host.name", "host.version"].contains(key) { return "" }
+                if rule.context == true, key.hasPrefix("context."), PluginStats().fields[String(key.dropFirst(8))] != nil { return "" }
+                if rule.scope != nil, key.hasPrefix("kv."), aliases([String(key.dropFirst(3))]) { return "" }
                 if key == "event" && origin == "event" && api >= 3 { return "" }
                 if args?.contains(where: { key == "arg." + $0.name }) == true { return "" }
                 if key == "state" && origin != "model" { needed.insert("storage"); return "" }
@@ -156,14 +202,14 @@ struct PluginManifest: Codable, Identifiable {
             guard label(command.description, 200) else { throw PluginFailure.invalid }
             let action = command.action
             if Self.handoffCommands.contains(action.kind) {
-                guard handoff != nil, !command.input, command.file == nil,
+                guard handoff != nil, !action.extended, !command.input, command.file == nil,
                       action.text == "-", action.script == nil, action.title == nil,
                       action.style == nil, action.condition == nil else { throw PluginFailure.invalid }
                 needed.insert("command")
                 continue
             }
             if let file = command.file {
-                guard api >= 3, file, command.input, command.action.kind == "card" else { throw PluginFailure.invalid }
+                guard api >= 3, file, !action.extended, command.input, command.action.kind == "card" else { throw PluginFailure.invalid }
                 needed.insert("file")
             }
             try check(command.action, ["card", "draft", "store"], "command", input: command.input)
@@ -174,7 +220,8 @@ struct PluginManifest: Codable, Identifiable {
             try check(tool.action, ["return"], "model", input: true, args: tool.parameters)
         }
         for event in events {
-            guard api >= 3 || event.name == "turn.ended", let states = Self.eventStates[event.name],
+            guard api >= 3 || event.name == "turn.ended", api == 4 || Self.extraEvents[event.name] == nil,
+                  let states = Self.eventStates[event.name],
                   event.when == "always" || states.contains(event.when) else { throw PluginFailure.invalid }
             try check(event.action, ["store", "card"], "event", input: false)
         }
@@ -221,6 +268,18 @@ struct PluginValues: Codable {
     var state = ""
 }
 
+/// Numeric and boolean snapshots only. Never encode a PluginContext or a message.
+struct PluginStats {
+    var messageCount = 0, queued = 0, inputTokens = 0, outputTokens = 0, cacheRead = 0, cacheWrite = 0
+    var running = false, canResume = false, grouped = false
+    var fields: [String:PluginScalar] {
+        ["messageCount": .integer(messageCount), "queued": .integer(queued),
+         "inputTokens": .integer(inputTokens), "outputTokens": .integer(outputTokens),
+         "cacheRead": .integer(cacheRead), "cacheWrite": .integer(cacheWrite),
+         "running": .boolean(running), "canResume": .boolean(canResume), "grouped": .boolean(grouped)]
+    }
+}
+
 struct PluginInvocation {
     let manifest: PluginManifest
     let action: PluginManifest.Action
@@ -230,10 +289,24 @@ struct PluginInvocation {
     var file: PluginFileInfo? = nil
     var event = ""
     var args: [String:PluginScalar] = [:]
+    var stats: PluginStats? = nil
+    var entries: [String:String]? = nil
     func evaluate() throws -> String {
         guard input.utf8.count <= 2048 else { throw PluginFailure.input }
         let started = ProcessInfo.processInfo.systemUptime
+        let snapshot = action.context == true ? stats?.fields : nil
+        let kv = action.scope == nil ? nil : entries
+        var host: [String:PluginScalar]?
+        if manifest.api == 4 {
+            let now = Date()
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+            host = ["name": .string("Minis"), "version": .string(version),
+                    "unix": .integer(Int(now.timeIntervalSince1970)), "now": .string(ISO8601DateFormatter().string(from: now))]
+        }
         let output = try action.render { key in
+            if key.hasPrefix("host."), let value = host?[String(key.dropFirst(5))] { return value.text }
+            if key.hasPrefix("context."), let value = snapshot?[String(key.dropFirst(8))] { return value.text }
+            if key.hasPrefix("kv."), let kv { return kv[String(key.dropFirst(3))] ?? "" }
             switch key {
             case "input": return input
             case "status": return status
@@ -249,7 +322,8 @@ struct PluginInvocation {
         guard let js = action.script else { return output }
         var fields = [String:String]()
         for f in manifest.settings { fields[f.key] = f.resolved(values.fields) }
-        return try PluginSDK.evaluate(js, payload: PluginSDK(version: manifest.api, input: input, status: status, text: output, settings: fields, event: event, args: args, file: file))
+        return try PluginSDK.evaluate(js, payload: PluginSDK(version: manifest.api, input: input, status: status, text: output, settings: fields, event: event, args: args, file: file,
+            host: host, context: snapshot, kv: kv))
     }
 }
 
@@ -261,6 +335,9 @@ struct PluginSDK: Encodable {
     let event: String
     let args: [String:PluginScalar]
     let file: PluginFileInfo?
+    var host: [String:PluginScalar]? = nil
+    var context: [String:PluginScalar]? = nil
+    var kv: [String:String]? = nil
     // This gate also runs in release builds on first actual use on this device.
     static let ready: Bool = MPIsolateTest() == 1
     static func evaluate(_ js: String, payload: PluginSDK) throws -> String {

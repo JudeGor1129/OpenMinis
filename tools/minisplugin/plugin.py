@@ -22,9 +22,22 @@ import zlib
 HERE = Path(__file__).resolve().parent
 LIMIT, JS_LIMIT, ZIP_LIMIT = 65536, 8192, 262144
 GROUPS = {'commands': 'command', 'tools': 'model', 'events': 'event'}
-EVENTS = {'turn.ended': ['finished', 'stopped'], 'turn.started': ['started'],
-          'tool.started': ['started'], 'tool.ended': ['finished', 'failed', 'stopped'],
-          'session.opened': ['opened'], 'session.closed': ['closed']}
+EVENTS_V3 = {'turn.ended': ['finished', 'stopped'], 'turn.started': ['started'],
+             'tool.started': ['started'], 'tool.ended': ['finished', 'failed', 'stopped'],
+             'session.opened': ['opened'], 'session.closed': ['closed']}
+EVENTS = {**EVENTS_V3, 'step.ended': ['tools', 'answer'], 'usage.updated': ['updated'],
+          'handoff.started': ['started'], 'handoff.ended': ['saved', 'failed'],
+          'queue.changed': ['queued', 'empty']}
+BASE_PERMISSIONS = ['command', 'model', 'script', 'draft', 'event', 'storage', 'file']
+PERMISSIONS = BASE_PERMISSIONS + ['handoff', 'context', 'export']
+BUTTON_PERMISSIONS = {'copy': 'export', 'share': 'export', 'draft': 'draft', 'newDraft': 'draft'}
+HOST_TEMPLATES = {'host.now', 'host.unix', 'host.name', 'host.version'}
+CONTEXT_TEMPLATES = {'context.messageCount', 'context.queued', 'context.inputTokens',
+                     'context.outputTokens', 'context.cacheRead', 'context.cacheWrite',
+                     'context.running', 'context.canResume', 'context.grouped'}
+KEY_WRITES = ['set', 'append', 'increment', 'remove']
+WRITES = KEY_WRITES + ['patch']
+V4_FIELDS = ['context', 'scope', 'key', 'buttons', 'live']
 RESERVED = set('clear compact memory thinking remember forget'.split())
 DRAFT = 'https://json-schema.org/draft/2020-12/schema'
 
@@ -70,14 +83,28 @@ def _forbid(*keys):
 alias = string(16, '[a-z][a-z0-9_]{0,15}')
 
 
-def action(*kinds):
+def action(*kinds, command=False):
     a = obj(kind={'enum': list(kinds)}, text=string(2048))
-    a['properties'].update(script=string(JS_LIMIT), scriptFile={'enum': ['main.js']},
-                           condition=obj(key=alias, equals=_line(512, 0)))
+    props = a['properties']
+    props.update(script=string(JS_LIMIT), scriptFile={'enum': ['main.js']},
+                 condition=obj(key=alias, equals=_line(512, 0)))
     a['allOf'] = [_when('scriptFile', None, _forbid('script'))]
-    if 'card' in kinds:
-        a['properties'].update(title=_line(64), style={'enum': ['info', 'success', 'warning']})
-        a['allOf'].append(_when('kind', ['card'], {}, _forbid('title', 'style')))
+    if 'card' not in kinds:  # Model tools only accept return, with no command/event extensions.
+        return a
+    props.update(title=_line(64), style={'enum': ['info', 'success', 'warning']},
+                 context={'enum': [True]}, scope={'enum': ['session', 'group']}, key=alias)
+    card_only = ['title', 'style']
+    if command:
+        props.update(buttons=dict(arr({'enum': list(BUTTON_PERMISSIONS)}, 4), minItems=1, uniqueItems=True),
+                     live={'enum': [True]})
+        card_only.extend(['buttons', 'live'])
+    a['allOf'].extend([
+        _when('kind', ['card'], {}, _forbid(*card_only)),
+        _when('kind', ['store'], _forbid('scope')),
+        _when('kind', WRITES, {'required': ['scope']}),
+        _when('kind', KEY_WRITES, {'required': ['key']}, _forbid('key')),
+        _when('kind', ['remove'], {'properties': {'text': {'enum': ['-']}, 'script': False, 'scriptFile': False}}),
+        _when('kind', ['patch'], {'anyOf': [{'required': ['script']}, {'required': ['scriptFile']}]})])
     return a
 
 
@@ -101,25 +128,29 @@ field = obj(name=alias, description=_line(200), type={'enum': ['string', 'intege
 fields = dict(arr(field, 8), minItems=1, uniqueItems=True,
               contains={'properties': {'required': {'enum': [True]}}})
 HANDOFF = ['handoffStatus', 'handoffReset', 'handoffOpen']
+COMMAND_KINDS = ['card', 'draft', 'store']
+EVENT_KINDS = ['card', 'store']
 command = obj(name=alias, description=string(200), input={'type': 'boolean'},
-              action=action('card', 'draft', 'store', *HANDOFF))
+              action=action(*COMMAND_KINDS, *HANDOFF, *WRITES, command=True))
 command['properties']['file'] = {'enum': [True]}
-command['allOf'] = [_when('file', None, {'properties': {'input': {'enum':[True]}, 'action': {'properties': {'kind': {'enum':['card']}}}}})]
-command['allOf'].append({'if': {'properties': {'action': {'properties': {'kind': {'enum': HANDOFF}}}}},
-                         'then': {'properties': {'file': False, 'input': {'enum': [False]},
-                                  'action': obj(kind={'enum': HANDOFF}, text={'enum': ['-']})}}})
+command['allOf'] = [
+    _when('file', None, {'properties': {'input': {'enum': [True]}, 'action': {'properties': {
+        'kind': {'enum': ['card']}, **dict.fromkeys(V4_FIELDS, False)}}}}),
+    _when('input', [True], {'properties': {'action': _forbid('live')}}),
+    {'if': {'properties': {'action': {'properties': {'kind': {'enum': HANDOFF}}}}},
+     'then': {'properties': {'file': False, 'input': {'enum': [False]},
+                             'action': obj(kind={'enum': HANDOFF}, text={'enum': ['-']})}}}]
 tool = obj(name=alias, description=string(200), action=action('return'))
 tool['properties'].update(parameters=fields, output=fields)
-event = obj(name={'enum': list(EVENTS)}, when={'type': 'string'}, action=action('card', 'store'))
+event = obj(name={'enum': list(EVENTS)}, when={'type': 'string'}, action=action(*EVENT_KINDS, *WRITES))
 event['allOf'] = [_when('name', [key], {'properties': {'when': {'enum': ['always'] + states}}})
                   for key, states in EVENTS.items()]
-rules_schema = obj(commands=arr(command, 8), tools=arr(tool, 8), events=arr(event, 6))
+rules_schema = obj(commands=arr(command, 8), tools=arr(tool, 8), events=arr(event, len(EVENTS)))
 rules_schema['$schema'] = DRAFT
 schema = obj(api={'enum': [1, 2, 3, 4]}, id=string(25, '[a-z][a-z0-9]{1,11}[.][a-z][a-z0-9]{1,11}'),
              name=string(64), author=string(64),
              version=string(14, r'(?:0|[1-9][0-9]{0,3})(?:[.](?:0|[1-9][0-9]{0,3})){2}'),
-             permissions=dict(arr({'enum': ['command', 'model', 'script', 'draft', 'event', 'storage', 'file', 'handoff']}, 8),
-                              minItems=1, uniqueItems=True),
+             permissions=dict(arr({'enum': PERMISSIONS}, len(PERMISSIONS)), minItems=1, uniqueItems=True),
              settings=arr(_setting_schema(), 8), **rules_schema['properties'])
 schema['properties']['handoff'] = obj(thresholdKey=alias, unitKey=alias)
 schema['properties']['rulesFile'] = {'enum': ['rules.json']}
@@ -146,14 +177,25 @@ def _legacy(api):
     return _when('api', [api], {'properties': props})
 
 
+def _pre4_rows(kinds, **fields):
+    props = {'kind': {'enum': kinds}, **dict.fromkeys(V4_FIELDS, False)}
+    return {'items': {'properties': {'action': {'properties': props}, **fields}}}
+
+
 _has_rules = {'anyOf': [{'properties': {g: {'minItems': 1}}} for g in GROUPS]}
 rules_schema.update(_has_rules)
-schema['allOf'] = [_legacy(1), _legacy(2), _when('rulesFile', None,
-    {'properties': {g: {'maxItems': 0} for g in GROUPS}}, _when('handoff', None, {}, _has_rules)),
+schema['allOf'] = [
+    _legacy(1), _legacy(2),
+    _when('api', [1, 2, 3], {'properties': {
+        'permissions': {'items': {'enum': BASE_PERMISSIONS}},
+        'commands': _pre4_rows(COMMAND_KINDS),
+        'events': dict(_pre4_rows(EVENT_KINDS, name={'enum': list(EVENTS_V3)}), maxItems=len(EVENTS_V3))}}),
+    _when('rulesFile', None, {'properties': {g: {'maxItems': 0} for g in GROUPS}},
+          _when('handoff', None, {}, _has_rules)),
     _when('handoff', None, {'properties': {'api': {'enum': [4]},
           'permissions': {'contains': {'enum': ['handoff']}}}},
           {'properties': {'commands': {'items': {'properties': {'action': {'properties': {
-              'kind': {'enum': ['draft', 'card', 'store']}}}}}}}})]
+              'kind': {'enum': COMMAND_KINDS + WRITES}}}}}}}})]
 
 
 def _matches(x, s, k):
@@ -247,9 +289,11 @@ def _names(rows):
     return names
 
 
-def _template(text, allowed):
+def _template(text, allowed, scoped=False):
     def substitute(match):
-        require(match[1] in allowed, 'E_MANIFEST ' + match[1])
+        name = match[1]
+        kv = scoped and name.startswith('kv.') and re.fullmatch(alias['pattern'], name[3:])
+        require(name in allowed or kv, 'E_MANIFEST ' + name)
         return ''
     rest = re.sub(r'\{\{([^{}]*)\}\}', substitute, text)
     require(not set('{}').intersection(rest), 'braces')
@@ -291,9 +335,17 @@ def validate(m):
                 _setting(settings[c['key']], c['equals'])
             if a['kind'] == 'draft':
                 need.add('draft')
-            if a['kind'] == 'store' or '{{state}}' in a['text']:
+            if a['kind'] == 'store' or 'scope' in a or '{{state}}' in a['text']:
                 need.add('storage')
             allowed = {'setting.' + key for key in settings}
+            if m['api'] == 4:
+                allowed.update(HOST_TEMPLATES)
+                if 'context' in a:
+                    need.add('context')
+                    allowed.update(CONTEXT_TEMPLATES)
+                if 'live' in a:
+                    need.add('event')
+                need.update(BUTTON_PERMISSIONS[b] for b in a.get('buttons', []))
             if cap != 'model':
                 allowed.add('state')
             if cap == 'event':
@@ -305,7 +357,7 @@ def validate(m):
             if cap == 'model':
                 allowed.update('arg.' + key for key in _names(row.get('parameters', [])))
                 _names(row.get('output', []))
-            _template(a['text'], allowed)
+            _template(a['text'], allowed, scoped='scope' in a)
     require(need and sorted(need) == sorted(m['permissions']), 'E_PERMISSION ' + str(sorted(need)))
     return m
 
@@ -357,8 +409,9 @@ def matches_condition(action, settings):
 
 
 def event_action(m, name, status, settings=None):
-    require(name in EVENTS and (m['api'] >= 3 or name == 'turn.ended'), 'event name')
-    require(status in EVENTS[name], 'event status')
+    events = EVENTS if m['api'] == 4 else EVENTS_V3
+    require(name in events and (m['api'] >= 3 or name == 'turn.ended'), 'event name')
+    require(status in events[name], 'event status')
     values = {s['key']: s['value'] for s in m['settings']}
     if settings is not None:
         require(type(settings) is dict and settings.keys() <= values.keys(), 'settings')
@@ -591,6 +644,132 @@ def _demo():
     return {'manifest.json': _encode(m), 'rules.json': _encode(rules), 'main.js': js}
 
 
+def _test_api4(reject, auto):
+    base = dict(api=4, author='Example', id='demo.live', name='Live', version='1.0.0',
+                settings=[], commands=[], tools=[], events=[], permissions=['event'])
+    card = dict(kind='card', text='ok')
+    cmd = dict(name='show', description='Show', input=False, action=card)
+    ev = dict(name='turn.ended', when='always', action=card)
+    model = dict(name='show', description='Show', action=dict(kind='return', text='ok'))
+
+    def with_command(a, *permissions, **options):
+        return dict(base, commands=[dict(cmd, action=a, **options)], permissions=['command', *permissions])
+
+    added = {'step.ended': ['tools', 'answer'], 'usage.updated': ['updated'],
+             'handoff.started': ['started'], 'handoff.ended': ['saved', 'failed'],
+             'queue.changed': ['queued', 'empty']}
+    rows = [dict(ev, name=name) for name in [*EVENTS_V3, *added]]
+    all_events = validate(dict(base, events=rows))
+    reject(check, dict(base, events=rows + [ev]), schema)
+    reject(check, dict(base, api=3, events=rows[:6] + [ev]), schema)
+    for name, states in added.items():
+        row = dict(ev, name=name)
+        reject(validate, dict(base, events=[dict(row, when='finished')]))
+        reject(event_action, all_events, name, 'always')  # Filter, not a delivered status.
+        for api in (1, 2, 3):
+            reject(validate, dict(base, api=api, events=[row]))
+            reject(event_action, dict(base, api=api), name, states[0])
+        for status in states:
+            require(event_action(all_events, name, status) == card)
+            one = validate(dict(base, events=[dict(row, when=status)]))
+            for actual in states:
+                require(bool(event_action(one, name, actual)) == (actual == status))
+
+    host = '{{host.now}} {{host.unix}} {{host.name}} {{host.version}}'
+    context = ('{{context.messageCount}} {{context.queued}} {{context.inputTokens}} {{context.outputTokens}} '
+               '{{context.cacheRead}} {{context.cacheWrite}} {{context.running}} {{context.canResume}} {{context.grouped}}')
+    info = dict(card, context=True, scope='session', text=context + ' {{kv.a_1}} ' + host)
+    validate(with_command(dict(card, text=host)))
+    file_cmd = dict(cmd, name='read', file=True, input=True, action=dict(card, text=host + ' {{input}}'))
+    model['action']['text'] = host + ' {{input}}'
+    validate(dict(base, commands=[file_cmd], tools=[model], permissions=['command', 'file', 'model']))
+    validate(with_command(dict(info, kind='draft'), 'storage', 'context', 'draft'))
+    validate(with_command(dict(kind='store', context=True, text=context + ' {{state}}'), 'storage', 'context'))
+    validate(dict(base, permissions=['event', 'storage', 'context'], events=[dict(ev, action=info)]))
+    for token in ('{{host.time}}', '{{context.input}}', '{{kv.}}', '{{kv.A}}', '{{kv.a.b}}', '{{kv.a1234567890123456}}'):
+        reject(validate, with_command(dict(info, text=token), 'context', 'storage'))
+    for text in ('{{context.queued}}', '{{kv.a}}'):
+        # Permissions from another action must not enable these bindings here.
+        other = dict(cmd, name='other', action=dict(card, text=text))
+        reject(validate, dict(with_command(info, 'context', 'storage'), commands=[dict(cmd, action=info), other]))
+    for api in (1, 2, 3):
+        reject(validate, dict(with_command(dict(card, text=host)), api=api))
+        for permission in ('context', 'export'):
+            reject(check, dict(with_command(card, permission), api=api), schema)
+
+    features = [(dict(context=True), 'context'), (dict(scope='group'), 'storage'), (dict(live=True), 'event'),
+                (dict(buttons=['copy']), 'export'), (dict(buttons=['share']), 'export'),
+                (dict(buttons=['draft']), 'draft'), (dict(buttons=['newDraft']), 'draft')]
+    for feature, permission in features:
+        a = dict(card, **feature)
+        validate(with_command(a, permission))
+        reject(validate, with_command(a))
+        reject(validate, with_command(card, permission))
+        reject(check, dict(cmd, **feature), command)
+        reject(check, dict(file_cmd, action=a), command)
+        reject(check, dict(model, action=dict(model['action'], **feature)), tool)
+        for kind in HANDOFF:
+            reject(check, dict(cmd, action=dict(kind=kind, text='-', **feature)), command)
+        for api in (1, 2, 3):
+            reject(check, dict(with_command(a), api=api), schema)
+        if 'buttons' in feature or 'live' in feature:
+            reject(check, dict(ev, action=a), event)
+            for kind in ('draft', 'store'):
+                reject(check, dict(cmd, action=dict(a, kind=kind)), command)
+    buttons = ['copy', 'share', 'draft', 'newDraft']
+    validate(with_command(dict(card, buttons=buttons), 'draft', 'export', input=True))
+    reject(check, dict(cmd, input=True, action=dict(card, live=True)), command)
+    for bad in ([], ['copy', 'copy'], ['open'], buttons + ['share'], 'draft'):
+        reject(check, dict(cmd, action=dict(card, buttons=bad)), command)
+    for bad in (dict(context=False), dict(context=1), dict(live=False), dict(live=1), dict(scope='global'),
+                dict(kind='store', scope='group'), dict(key='k'), dict(kind='draft', key='k'), dict(kind='store', key='k')):
+        reject(check, dict(cmd, action=dict(card, **bad)), command)
+    for kind in ('set', 'append', 'increment', 'remove', 'patch'):
+        a = dict(kind=kind, scope='group', text='-' if kind == 'remove' else '{{kv.count}}')
+        perms = ['storage']
+        if kind == 'patch':
+            reject(check, dict(cmd, action=a), command)
+            a['script'] = 'return "{}";'
+            perms.append('script')
+            reject(check, dict(cmd, action=dict(a, key='count')), command)
+        else:
+            reject(check, dict(cmd, action=a), command)
+            for key in ('', 'Upper', 'a.b', 'a'*17):
+                reject(check, dict(ev, action=dict(a, key=key)), event)
+            a['key'] = 'count'
+        validate(with_command(a, *perms))
+        validate(dict(base, events=[dict(ev, action=a)], permissions=['event', *perms]))
+        reject(validate, with_command(a, *perms[1:]))
+        reject(check, dict(file_cmd, action=a), command)
+        reject(check, dict(model, action=a), tool)
+        reject(check, dict(cmd, action={k: v for k, v in a.items() if k != 'scope'}), command)
+        for api in (1, 2, 3):
+            reject(validate, dict(with_command(a, *perms), api=api))
+        if kind == 'remove':
+            for extra in (dict(text='x'), dict(script='x'), dict(scriptFile='main.js')):
+                reject(check, dict(ev, action=dict(a, **extra)), event)
+
+    # Expand the external form and enforce the enclosing API and exact permissions again.
+    panel = dict(cmd, action=dict(info, live=True, buttons=buttons))
+    patch = dict(kind='patch', text='-', scope='session', scriptFile='main.js')
+    rules = dict(commands=[panel, file_cmd], tools=[model],
+                 events=[dict(ev, name='queue.changed', when='empty', action=patch)])
+    permissions = ['command', 'model', 'script', 'draft', 'event', 'storage', 'file', 'handoff', 'context', 'export']
+    stub = dict(auto, permissions=permissions, rulesFile='rules.json')
+    files = {'manifest.json': _encode(stub), 'rules.json': _encode(rules), 'main.js': b'return "{}";'}
+    expanded = _expand(_archive(_zip(files)))
+    require(event_action(expanded, 'queue.changed', 'empty')['script'] == files['main.js'].decode())
+    for p in permissions:
+        bad = dict(stub, permissions=[x for x in permissions if x != p])
+        reject(_expand, dict(files, **{'manifest.json': _encode(bad)}))
+    for row in (dict(ev, name='step.ended'), dict(ev, action=dict(card, text=host)),
+                dict(ev, action=dict(card, scope='group'))):
+        raw = dict(base, rulesFile='rules.json', permissions=['event'] + (['storage'] if 'scope' in row['action'] else []))
+        external = _encode(dict(commands=[], tools=[], events=[row]))
+        _expand({'manifest.json': _encode(raw), 'rules.json': external})
+        reject(_expand, {'manifest.json': _encode(dict(raw, api=3)), 'rules.json': external})
+
+
 def _test(tmp, out):
     rejected = 0
 
@@ -698,9 +877,9 @@ def _test(tmp, out):
     for key, v in [('condition', {'key': 'bad', 'equals': ''}), ('title', 'x\ny'), ('title', ''),
                    ('title', '界'*22), ('style', 'error'), ('kind', 'draft'), ('text', '{{arg.a}}')]:
         reject(validate, change(['events', 0, 'action', key], v))
-    all_events = [dict(m['events'][0], name=name, when='always') for name in EVENTS]
+    all_events = [dict(m['events'][0], name=name, when='always') for name in EVENTS_V3]
     validate(dict(m, events=all_events))
-    for name, states in EVENTS.items():
+    for name, states in EVENTS_V3.items():
         for state in states:
             e = dict(m['events'][0], name=name, when=state)
             require(event_action(validate(dict(m, events=[e])), name, state))
@@ -766,6 +945,8 @@ def _test(tmp, out):
             del old['handoff']
             reject(validate,old)
     print('PASS: API 4 handoff schema, reference, permission and closed-action tests')
+    _test_api4(reject, auto)
+    print('PASS: API 4 events, templates, storage, buttons, live, permissions and rulesFile')
     print('PASS: pack, round trip and negative cases; API 1/2/3/4,', rejected, 'rejected')
 
 

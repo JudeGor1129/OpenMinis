@@ -54,10 +54,12 @@
           "event",
           "storage",
           "file",
-          "handoff"
+          "handoff",
+          "context",
+          "export"
         ]
       },
-      "maxItems": 8,
+      "maxItems": 10,
       "minItems": 1,
       "uniqueItems": true
     },
@@ -253,7 +255,12 @@
                   "store",
                   "handoffStatus",
                   "handoffReset",
-                  "handoffOpen"
+                  "handoffOpen",
+                  "set",
+                  "append",
+                  "increment",
+                  "remove",
+                  "patch"
                 ]
               },
               "text": {
@@ -305,6 +312,42 @@
                   "success",
                   "warning"
                 ]
+              },
+              "context": {
+                "enum": [
+                  true
+                ]
+              },
+              "scope": {
+                "enum": [
+                  "session",
+                  "group"
+                ]
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16,
+                "pattern": "^[a-z][a-z0-9_]{0,15}$"
+              },
+              "buttons": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "copy",
+                    "share",
+                    "draft",
+                    "newDraft"
+                  ]
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "live": {
+                "enum": [
+                  true
+                ]
               }
             },
             "additionalProperties": false,
@@ -338,8 +381,132 @@
                 "else": {
                   "properties": {
                     "title": false,
-                    "style": false
+                    "style": false,
+                    "buttons": false,
+                    "live": false
                   }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "store"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "scope": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "set",
+                        "append",
+                        "increment",
+                        "remove",
+                        "patch"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "scope"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "set",
+                        "append",
+                        "increment",
+                        "remove"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "key"
+                  ]
+                },
+                "else": {
+                  "properties": {
+                    "key": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "remove"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "text": {
+                      "enum": [
+                        "-"
+                      ]
+                    },
+                    "script": false,
+                    "scriptFile": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "patch"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "script"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "scriptFile"
+                      ]
+                    }
+                  ]
                 }
               }
             ]
@@ -371,7 +538,35 @@
                       "enum": [
                         "card"
                       ]
-                    }
+                    },
+                    "context": false,
+                    "scope": false,
+                    "key": false,
+                    "buttons": false,
+                    "live": false
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "input"
+              ],
+              "properties": {
+                "input": {
+                  "enum": [
+                    true
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "live": false
                   }
                 }
               }
@@ -639,7 +834,12 @@
               "tool.started",
               "tool.ended",
               "session.opened",
-              "session.closed"
+              "session.closed",
+              "step.ended",
+              "usage.updated",
+              "handoff.started",
+              "handoff.ended",
+              "queue.changed"
             ]
           },
           "when": {
@@ -655,7 +855,12 @@
               "kind": {
                 "enum": [
                   "card",
-                  "store"
+                  "store",
+                  "set",
+                  "append",
+                  "increment",
+                  "remove",
+                  "patch"
                 ]
               },
               "text": {
@@ -707,6 +912,23 @@
                   "success",
                   "warning"
                 ]
+              },
+              "context": {
+                "enum": [
+                  true
+                ]
+              },
+              "scope": {
+                "enum": [
+                  "session",
+                  "group"
+                ]
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16,
+                "pattern": "^[a-z][a-z0-9_]{0,15}$"
               }
             },
             "additionalProperties": false,
@@ -742,6 +964,128 @@
                     "title": false,
                     "style": false
                   }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "store"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "scope": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "set",
+                        "append",
+                        "increment",
+                        "remove",
+                        "patch"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "scope"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "set",
+                        "append",
+                        "increment",
+                        "remove"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "key"
+                  ]
+                },
+                "else": {
+                  "properties": {
+                    "key": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "remove"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "text": {
+                      "enum": [
+                        "-"
+                      ]
+                    },
+                    "script": false,
+                    "scriptFile": false
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "patch"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "script"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "scriptFile"
+                      ]
+                    }
+                  ]
                 }
               }
             ]
@@ -895,10 +1239,133 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "step.ended"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "tools",
+                    "answer"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "usage.updated"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "updated"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "handoff.started"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "started"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "handoff.ended"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "saved",
+                    "failed"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "enum": [
+                    "queue.changed"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "when": {
+                  "enum": [
+                    "always",
+                    "queued",
+                    "empty"
+                  ]
+                }
+              }
+            }
           }
         ]
       },
-      "maxItems": 6
+      "maxItems": 11
     },
     "handoff": {
       "type": "object",
@@ -1098,6 +1565,93 @@
     {
       "if": {
         "required": [
+          "api"
+        ],
+        "properties": {
+          "api": {
+            "enum": [
+              1,
+              2,
+              3
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "permissions": {
+            "items": {
+              "enum": [
+                "command",
+                "model",
+                "script",
+                "draft",
+                "event",
+                "storage",
+                "file"
+              ]
+            }
+          },
+          "commands": {
+            "items": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "card",
+                        "draft",
+                        "store"
+                      ]
+                    },
+                    "context": false,
+                    "scope": false,
+                    "key": false,
+                    "buttons": false,
+                    "live": false
+                  }
+                }
+              }
+            }
+          },
+          "events": {
+            "items": {
+              "properties": {
+                "action": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "card",
+                        "store"
+                      ]
+                    },
+                    "context": false,
+                    "scope": false,
+                    "key": false,
+                    "buttons": false,
+                    "live": false
+                  }
+                },
+                "name": {
+                  "enum": [
+                    "turn.ended",
+                    "turn.started",
+                    "tool.started",
+                    "tool.ended",
+                    "session.opened",
+                    "session.closed"
+                  ]
+                }
+              }
+            },
+            "maxItems": 6
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
           "rulesFile"
         ]
       },
@@ -1179,9 +1733,14 @@
                   "properties": {
                     "kind": {
                       "enum": [
-                        "draft",
                         "card",
-                        "store"
+                        "draft",
+                        "store",
+                        "set",
+                        "append",
+                        "increment",
+                        "remove",
+                        "patch"
                       ]
                     }
                   }

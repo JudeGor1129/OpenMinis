@@ -1,0 +1,128 @@
+{
+  "api": 4,
+  "id": "demo.pulse",
+  "version": "1.0.0",
+  "name": "会话仪表盘",
+  "author": "Minis SDK",
+  "permissions": [
+    "command",
+    "context",
+    "storage",
+    "event",
+    "draft",
+    "export",
+    "script"
+  ],
+  "settings": [],
+  "tools": [],
+  "commands": [
+    {
+      "name": "pulse",
+      "description": "查看当前会话用量和备忘",
+      "input": false,
+      "action": {
+        "kind": "card",
+        "text": "消息 {{context.messageCount}} · 排队 {{context.queued}} · 输入 {{context.inputTokens}} · 输出 {{context.outputTokens}}",
+        "scope": "session",
+        "context": true,
+        "live": true,
+        "buttons": [
+          "copy",
+          "share",
+          "draft",
+          "newDraft"
+        ],
+        "title": "会话用量",
+        "script": "return sdk.text + '\\n最近步骤：' + (sdk.kv.latest || '暂无') + ' · 标记：' + (sdk.kv.marks || '0') + '\\n' + (sdk.kv.note || '未设备忘');"
+      }
+    },
+    {
+      "name": "pulsenote",
+      "description": "设置本会话备忘",
+      "input": true,
+      "action": {
+        "kind": "set",
+        "text": "{{input}}",
+        "scope": "session",
+        "key": "note"
+      }
+    },
+    {
+      "name": "pulseappend",
+      "description": "追加备忘",
+      "input": true,
+      "action": {
+        "kind": "append",
+        "text": "\n{{input}}",
+        "scope": "session",
+        "key": "note"
+      }
+    },
+    {
+      "name": "pulseclear",
+      "description": "移除备忘",
+      "input": false,
+      "action": {
+        "kind": "remove",
+        "text": "-",
+        "scope": "session",
+        "key": "note"
+      }
+    },
+    {
+      "name": "pulsemark",
+      "description": "增加一次标记",
+      "input": false,
+      "action": {
+        "kind": "increment",
+        "text": "1",
+        "scope": "session",
+        "key": "marks"
+      }
+    },
+    {
+      "name": "pulsestamp",
+      "description": "记录时间和标记数",
+      "input": false,
+      "action": {
+        "kind": "patch",
+        "text": "-",
+        "scope": "session",
+        "script": "return JSON.stringify({time:sdk.host.now,atmark:sdk.kv.marks || '0'});"
+      }
+    },
+    {
+      "name": "pulsepin",
+      "description": "设置本组置顶消息",
+      "input": true,
+      "action": {
+        "kind": "set",
+        "text": "{{input}}",
+        "scope": "group",
+        "key": "pin"
+      }
+    },
+    {
+      "name": "pulsegroup",
+      "description": "查看本组置顶消息",
+      "input": false,
+      "action": {
+        "kind": "card",
+        "text": "本组：{{kv.pin}}",
+        "scope": "group"
+      }
+    }
+  ],
+  "events": [
+    {
+      "name": "step.ended",
+      "when": "always",
+      "action": {
+        "kind": "set",
+        "scope": "session",
+        "key": "latest",
+        "text": "{{status}}"
+      }
+    }
+  ]
+}
