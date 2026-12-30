@@ -19,6 +19,8 @@ struct PluginNotice {
     var command: String? = nil
     var live = false
     var buttons: [String] = []
+    // A receipt belongs to the current composer, not to the delivery of a message.
+    var isDraftReceipt = false
 }
 
 extension AIChatViewModel {
@@ -172,6 +174,9 @@ extension AIChatViewModel {
                     return same && self.inputText == original
                 }
                 guard self.inputText == original, center.revision == rev, self.pluginContext == ctx, self.pluginsUnlocked else { return }
+                if kind == "draft", output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw PluginFailure("E_OUTPUT", "插件没有生成可填入的草稿。")
+                }
                 let saved = self.savedInputBeforeSlash ?? ""
                 self.dismissSlashMenu()
                 if kind == "draft" {
@@ -180,9 +185,10 @@ extension AIChatViewModel {
                 }
                 let message: String
                 if c.action.writesKV { message = c.action.scope == "session" ? "本会话数据已更新" : "本组数据已更新" }
-                else { message = kind == "store" ? "已保存到本组" : (kind == "draft" ? "已填入草稿，尚未发送" : output) }
+                else { message = kind == "store" ? "已保存到本组" : (kind == "draft" ? "草稿已填入输入框，请确认后手动发送。" : output) }
                 self.pluginNotice = PluginNotice(heading: binding.m.name, text: message, context: ctx, revision: rev, title: c.action.title, style: c.action.style,
-                    source: binding.m.id, command: name, live: c.action.live == true, buttons: c.action.buttons ?? [])
+                    source: binding.m.id, command: name, live: c.action.live == true, buttons: c.action.buttons ?? [],
+                    isDraftReceipt: kind == "draft")
             } catch {
                 if self.pluginSession == session && rev == center.revision {
                     self.pluginNotice = PluginNotice(heading: "插件", text: error.localizedDescription, context: ctx, revision: rev)

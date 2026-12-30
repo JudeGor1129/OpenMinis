@@ -728,6 +728,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         didSet {
             if inputText.isEmpty && !oldValue.isEmpty {
                 voiceUsedInComposition = false
+                // Direct send, enqueue and manual discard all end this composition.
+                // An override prompt leaves it intact. Never infer network delivery here.
+                if pluginNotice?.isDraftReceipt == true { pluginNotice = nil }
                 #if DEBUG
                 logger.info("🔑DRAFT [vm=\(self.vmInstanceId)] inputText CLEARED (was '\(String(oldValue.prefix(30)))') sessionId=\(self.sessionId ?? "nil") draftId=\(self.draftId ?? "nil") isProcessing=\(self.isProcessing)")
                 #else

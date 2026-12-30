@@ -49,6 +49,18 @@ assert 'bounds.height + 800' not in legacy and 'textView.setNeedsLayout()' in le
 print('PASS: iOS 15 redraw and viewport layout guards')
 print('PASS: stream ownership, Responses terminal order, cancellation and cell reuse guards')
 
+# Verify the actual composer paths. Rejected sends and programmatic prompts
+# must not dismiss a receipt for a draft the user is still editing.
+plugin = (IOS / 'Agent/Plugins/PluginChat.swift').read_text()
+misc = (IOS / 'Agent/Chat/AIChatViewModel+Misc.swift').read_text()
+assert plugin.count('isDraftReceipt: kind == "draft"') == 1
+assert plugin.index('if kind == "draft", output.trimmingCharacters') < plugin.index('self.inputText = output +') < plugin.index('isDraftReceipt: kind == "draft"')
+for route in [extract(vm, '    func send(overrideText:', '        messages.append(userMsg)'),
+              extract(misc, '    func enqueuePrompt(', '    func removeQueuedPrompt(')]:
+    assert route.index('let usingComposer = overrideText == nil') < route.index('guard !text.isEmpty') < route.index('if usingComposer { inputText = "" }')
+    assert all('if usingComposer' in line for line in route.splitlines() if 'inputText = ""' in line and not line.strip().startswith('//'))
+print('PASS: composer-only clears in send and queue, draft receipts marked by action kind')
+
 swift = r'''import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
@@ -57,7 +69,47 @@ import CoreGraphics
 typealias UIFont = NSString
 extension NSAttributedString.Key { static let font = NSAttributedString.Key("NSFont") }
 enum LLMError: Error { case cancelled, networkError(underlying: Error), other }
+// Keep UIKit and the model out of this probe. Exercise the real notice and
+// input observer, stubbing only unrelated storage, logging and menu callbacks.
+struct PluginContext {}
+final class PluginHandoffMeter {}
+'''
+swift += extract(plugin, 'struct PluginNotice {', 'extension AIChatViewModel {')
+swift += r'''
+final class Composer {
+    var voiceUsedInComposition = false
+    var pluginNotice: PluginNotice?
+'''
+swift += extract(vm, '    @Published var inputText = "" {', '                #if DEBUG').replace('@Published ', '')
+swift += r'''
+            }
+        }
+    }
+}
 @main enum Test {
+    static func checkDraftReceipt() {
+        let a = Composer(), b = Composer()
+        let note = PluginNotice(heading: "demo", text: "draft", context: PluginContext(), revision: UUID(), isDraftReceipt: true)
+        a.inputText = "草稿"; a.pluginNotice = note
+        b.inputText = "草稿"; b.pluginNotice = note
+        a.inputText += "，已编辑"
+        precondition(a.pluginNotice?.id == note.id)
+        a.inputText = ""
+        precondition(a.pluginNotice == nil && b.pluginNotice?.id == note.id)
+        a.inputText = "next"
+        precondition(a.pluginNotice == nil)
+        for index in 0..<4 {
+            var replacement = PluginNotice(heading: note.heading, text: note.text, context: note.context, revision: note.revision)
+            if index == 1 { replacement.live = true }
+            if index == 2 { replacement.handoff = true }
+            if index == 3 { replacement.meter = PluginHandoffMeter() }
+            a.inputText = "draft"; a.pluginNotice = note
+            a.pluginNotice = replacement
+            a.inputText = ""
+            precondition(a.pluginNotice?.id == replacement.id)
+        }
+        print("PASS: draft receipt cleared after edits and composer reset; other views, results, live, handoff and meter cards preserved")
+    }
 '''
 swift += extract(wire, '    private static func boundedStreamErrorBody', '    // MARK: - Request body size guard')
 swift += extract(fallback, '    nonisolated static func checkRequestCancellation', '    func streamWithAutoRetry(')
@@ -65,6 +117,7 @@ swift += extract(md, '    private static func chatPaintBand(', '    // END bound
 swift += extract(md, '    private static func isSafeAppendBoundary(', '    /// Recursively collect `.image`')
 swift += r'''
     static func main() async throws {
+        checkDraftReceipt()
         let tall = CGRect(x: 0, y: 0, width: 370, height: 100_000)
         func band(_ y: CGFloat, _ h: CGFloat = 800) -> CGRect? {
             chatPaintBand(tall, viewport: CGRect(x: 0, y: y, width: 390, height: h))
