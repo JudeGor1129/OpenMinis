@@ -41,7 +41,7 @@ struct PluginSummary: View {
                 let threshold = m.settings.first { $0.key == h.thresholdKey }?.value ?? "—"
                 let unit = m.settings.first { $0.key == h.unitKey }?.value == "step" ? "模型轮次" : "完成的对话回合"
                 Text("默认每个会话累计 \(threshold) 个\(unit)后，在当前批次工具结束后暂停。可在分组设置修改；step 包含工具轮，turn 只计最终答复。")
-                Text("Minis 会把本会话的文本摘录和工具名称、成败发给当前模型，可能额外计费。摘要存为本机 PROJECT_STATE.md，下一次成功后替换。插件脚本不能读取正文或摘要。新会话只填草稿，不自动发送。")
+                Text("Minis 会把本会话的文本摘录和工具名称、成败发给当前模型，可能额外计费。摘要存为本机 PROJECT_STATE.md，下一次成功后替换。插件脚本不能读取正文或摘要。默认只填草稿；另在本组手动开启自动续发后，将在原会话发送指定文本。")
                     .font(.footnote).foregroundColor(.secondary)
             }
         }
@@ -176,6 +176,9 @@ private struct PluginDetail: View {
     @State private var folders = [ChatFolder]()
     @State private var group = ""
     @State private var fields = [String:String]()
+    @State private var flowEnabled = false
+    @State private var flow = PluginHandoffFlow()
+    @State private var unitBeforeFlow: String?
     @State private var input = ""
     private struct Feedback: Identifiable {
         enum Kind { case saved, preview, failure }
@@ -229,9 +232,17 @@ private struct PluginDetail: View {
     }
     private func reload() {
         fields = [:]; feedback = nil
+        flowEnabled = false; flow = PluginHandoffFlow(); unitBeforeFlow = nil
         do {
             let values = try center.disk.values(item.id, ctx.scope)
             for f in manifest?.settings ?? [] { fields[f.key] = f.resolved(values.fields) }
+            guard manifest?.handoff != nil else { return }
+            let savedFlow = values.authorizedFlow(for: center.index.entries[item.id])
+            if let savedFlow {
+                flow = savedFlow; flowEnabled = true
+            } else if let preferred = SkillStore.shared.skills.first(where: { $0.id == "project-handoff" }) {
+                flow.skillID = preferred.id
+            }
         } catch { report(error.localizedDescription) }
     }
     private func run(_ trigger: PluginCenter.Trigger, _ text: String = "") {
@@ -279,19 +290,90 @@ private struct PluginDetail: View {
             }
         } header: { Text("授权范围") } footer: { Text("修改后请点确认。除模型权限外，声明的能力均为必需。会话中可通过 / 菜单临时暂停，子代理不继承。") }
     }
+    private func flowSwitch(_ handoff: PluginManifest.Handoff) -> Binding<Bool> {
+        Binding(get: { flowEnabled }, set: { enabled in
+            if enabled {
+                unitBeforeFlow = fields[handoff.unitKey]
+                fields[handoff.unitKey] = "turn"
+            } else if let unitBeforeFlow {
+                // Undo an unsaved switch without changing the group's original counter.
+                fields[handoff.unitKey] = unitBeforeFlow
+                self.unitBeforeFlow = nil
+            }
+            flowEnabled = enabled
+        })
+    }
+    private var messageIssue: String? {
+        if flow.message.utf8.count > 4096 { return "续发内容不能超过 4096 个 UTF-8 字节。" }
+        if flow.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "请输入续发内容，不能只填空白。"
+        }
+        return nil
+    }
+    private func savePreferences(_ m: PluginManifest) {
+        let enabled = m.handoff != nil && flowEnabled
+        if enabled, let handoff = m.handoff {
+            guard fields[handoff.unitKey] == "turn" else {
+                report("自动续发只支持完整问答，请将计数单位设为 turn。"); return
+            }
+            if let messageIssue { report(messageIssue); return }
+            guard flow.modelID.isEmpty || PluginHandoffFlow.compactModels.contains(where: { $0.id == flow.modelID }) else {
+                report("所选压缩模型不可用，请重新选择。"); return
+            }
+            if flow.skillID.isEmpty {
+                flow.skillHash = ""
+            } else {
+                guard let skill = SkillStore.shared.skills.first(where: { $0.id == flow.skillID }),
+                      !skill.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    report("所选 Skill 已卸载或正文为空，请检查或重新选择。"); return
+                }
+                guard skill.body.utf8.count <= 32768 else { report("Skill 正文超过 32 KiB，请选择较短的技能。"); return }
+                flow.skillHash = PluginDisk.hash(Data(skill.body.utf8))
+            }
+        }
+        do {
+            try center.settings(item.id, scope: ctx.scope, fields: fields, flow: enabled ? flow : nil, digest: item.digest)
+            unitBeforeFlow = nil
+            report("本组设置已保存", .saved)
+        } catch { report(error.localizedDescription) }
+    }
+    @ViewBuilder
+    private func handoffPreferences(_ handoff: PluginManifest.Handoff) -> some View {
+        Toggle("Skill → 压缩 → 自动续发", isOn: flowSwitch(handoff))
+        if flowEnabled {
+            Text("只计完整问答（turn），自动回复不计数。保存前需在上方为本组授权“自动交接”，已授权无需重复。此流程只能在插件中心设置，插件脚本不能提供。")
+                .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            PluginHandoffPickers(skillID: $flow.skillID, modelID: $flow.modelID)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("自动续发内容（必填）")
+                TextEditor(text: $flow.message)
+                    .frame(minHeight: 120)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.3)))
+                    .accessibilityLabel("自动续发内容，必填")
+                    .id(group)
+                Text(verbatim: "\(flow.message.utf8.count) / 4096 UTF-8 字节")
+                    .font(.caption).foregroundColor(.secondary)
+                if let messageIssue { Text(messageIssue).font(.footnote).foregroundColor(.red) }
+                Text("压缩成功后，Minis 会在原会话按正常权限自动发送一次上述文本，可能调用工具。模型请求可能额外计费。")
+                    .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text("默认关闭，沿用原交接方式，不自动续发。开启时会将计数单位改为完整问答（turn）。")
+                .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
     private func preferences(_ m: PluginManifest) -> some View {
         Section("分组设置") {
             Picker("编辑和试运行范围", selection: $group) {
                 Text("未分组").tag("")
                 ForEach(folders) { f in Text(f.name).tag(f.id) }
             }.onChange(of: group) { _ in reload() }
-            ForEach(m.settings, id: \.key) { f in PluginSettingRow(field: f, fields: $fields) }
-            if !m.settings.isEmpty {
-                Button("保存本组设置") {
-                    do { try center.settings(item.id, scope: ctx.scope, fields: fields); report("本组设置已保存", .saved) }
-                    catch { report(error.localizedDescription) }
-                }
+            ForEach(m.settings, id: \.key) { f in
+                PluginSettingRow(field: f, fields: $fields)
+                    .disabled(flowEnabled && f.key == m.handoff?.unitKey && fields[f.key] == "turn")
             }
+            if let handoff = m.handoff { handoffPreferences(handoff) }
+            if !m.settings.isEmpty { Button("保存本组设置") { savePreferences(m) } }
         }
     }
     private func simulation(_ m: PluginManifest) -> some View {
@@ -463,5 +545,41 @@ struct PluginFilePicker: View {
         .onChange(of: center.revision) { _ in job?.cancel(); response = ""; dismiss() }
         .onAppear { visible = true }
         .onDisappear { if !choosing { visible = false; job?.cancel(); response = "" } }
+    }
+}
+
+
+@MainActor
+private struct PluginHandoffPickers: View {
+    @Binding var skillID: String
+    @Binding var modelID: String
+    @ObservedObject private var skills = SkillStore.shared
+    @ObservedObject private var providers = ProviderConfigStore.shared
+
+    var body: some View {
+        let models = PluginHandoffFlow.compactModels
+        Picker("交接 Skill", selection: $skillID) {
+            Text("内置交接摘要").tag("")
+            ForEach(skills.skills) { skill in
+                Text(verbatim: skill.name).tag(skill.id)
+            }
+            if !skillID.isEmpty && !skills.skills.contains(where: { $0.id == skillID }) {
+                Text("已卸载，请重选").tag(skillID)
+            }
+        }
+        Text("Skill 正文和会话摘录会发给本轮模型，只生成交接资料，不调用工具。请确保本会话已启用所选 Skill；正文变更后需重新保存。")
+            .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        Picker("压缩模型", selection: $modelID) {
+            Text("跟随本轮模型").tag("")
+            ForEach(models) { entry in
+                let label = providers.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
+                Text(verbatim: entry.model.displayName + " · " + label).tag(entry.id)
+            }
+            if !modelID.isEmpty && !models.contains(where: { $0.id == modelID }) {
+                Text("模型不可用，请重选").tag(modelID)
+            }
+        }
+        Text("压缩模型会收到历史文本、工具摘要、旧摘要和 Skill 结果，可能是另一服务商。只用于压缩，不更改会话模型。失败不自动换模型或续发。")
+            .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

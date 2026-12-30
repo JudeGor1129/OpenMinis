@@ -10,6 +10,10 @@ struct PluginEntry: Codable, Identifiable {
     var groups = Set<String>()
     var grants = Set<String>()
     var isolated = false
+    // Reinstall and revocation invalidate previous auto-send consent, including
+    // when a package has the same id and digest. Older entries have no epoch.
+    var flowEpoch: UUID? = UUID()
+    var flowGrant: String { digest + ":" + (flowEpoch?.uuidString ?? "legacy") }
     var location: String { id + "-" + digest + ".json" }
     var enabledSomewhere: Bool { enabled && !isolated && (global || !groups.isEmpty) }
     func includes(_ ctx: PluginContext) -> Bool {
@@ -324,7 +328,13 @@ final class PluginCenter: ObservableObject {
         failures[e.id] = nil
     }
     func configure(_ e: PluginEntry) throws {
-        guard index.entries[e.id]?.digest == e.digest else { throw PluginFailure.stale }
+        guard let old = index.entries[e.id], old.digest == e.digest else { throw PluginFailure.stale }
+        var e = e
+        // A stale settings view cannot restore an old auto-send grant.
+        e.flowEpoch = old.flowEpoch
+        if !e.grants.contains("handoff") || (old.global && !e.global) || (!e.global && !old.groups.isSubset(of: e.groups)) {
+            e.flowEpoch = UUID()
+        }
         if e.enabled {
             let m = try disk.manifest(e)
             guard e.enabledSomewhere, Set(m.permissions).isSuperset(of: e.grants),
@@ -363,13 +373,23 @@ final class PluginCenter: ObservableObject {
         }
         invalidate()
     }
-    func settings(_ id: String, scope: String, fields: [String:String]) throws {
-        guard let entry = index.entries[id] else { throw PluginFailure.stale }
-        let spec = try manifest(entry).settings
+    func settings(_ id: String, scope: String, fields: [String:String], flow: PluginHandoffFlow? = nil,
+                  digest: String? = nil) throws {
+        guard let entry = index.entries[id], digest == nil || digest == entry.digest else { throw PluginFailure.stale }
+        let m = try manifest(entry)
+        let spec = m.settings
+        if let flow {
+            guard let rule = m.handoff, digest == entry.digest, entry.enabledSomewhere,
+                  entry.grants.contains("handoff"), entry.global || entry.groups.contains(where: { scope == "group:" + $0 })
+            else { throw PluginFailure("E_ACCESS", "请先为本组确认权限并启用自动交接插件。") }
+            try flow.validate(unit: fields[rule.unitKey])
+        }
         for (key,value) in fields {
             guard spec.first(where: { $0.key == key })?.accepts(value) == true else { throw PluginFailure.invalid }
         }
         var v = try disk.values(id, scope); v.fields = fields
+        v.handoffFlow = flow
+        v.flowGrant = flow == nil ? nil : entry.flowGrant
         try disk.save(v, id: id, scope: scope); invalidate()
     }
     func registrations(_ ctx: PluginContext) -> [PluginBinding] {
@@ -565,9 +585,38 @@ struct PluginHandoffProgress: Codable {
     var unit: String
     var count = 0
     var lastBoundary: String?
+    var lastQuestion: String?
+    // Identify the automatic user row across retries/reloads, never a replay request.
+    var automaticUserID: String?
+}
+
+/// Never populated by a plugin manifest. Only a per-group host UI can grant
+/// a literal continuation, and only for a complete question / answer boundary.
+struct PluginHandoffFlow: Codable, Equatable {
+    var skillID = ""
+    var skillHash = ""
+    var modelID = ""
+    var message = "请根据压缩后的交接摘要，核对进度并继续尚未完成的任务。若已完成，简要说明结果即可。"
+
+    func validate(unit: String?) throws {
+        guard unit == "turn" else { throw PluginFailure("E_UNIT", "自动续发只支持 turn 完整问答。") }
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              PluginManifest.validText(message, 4096, multiline: true)
+        else { throw PluginFailure("E_TEXT", "续发消息不能为空，限 4096 字节纯文本。") }
+        guard PluginManifest.validText(skillID, 512), PluginManifest.validText(modelID, 1024),
+              skillID.isEmpty ? skillHash.isEmpty : skillHash.utf8.count == 64 else { throw PluginFailure.invalid }
+    }
+}
+
+extension PluginValues {
+    func authorizedFlow(for entry: PluginEntry?) -> PluginHandoffFlow? {
+        guard let entry, entry.grants.contains("handoff"), flowGrant == entry.flowGrant else { return nil }
+        return handoffFlow
+    }
 }
 
 struct PluginHandoffPlan {
+    let flow: PluginHandoffFlow?
     let binding: PluginBinding
     let threshold: Int
     let unit: String
@@ -605,13 +654,16 @@ extension PluginCenter {
         let choices = registrations(context).filter { $0.m.handoff != nil }
         guard choices.count <= 1 else { throw PluginFailure.handoffConflict }
         guard let b = choices.first, let rule = b.m.handoff else { return nil }
-        let fields = try disk.values(b.m.id, context.scope).fields
+        let values = try disk.values(b.m.id, context.scope)
+        let fields = values.fields
+        let flow = values.authorizedFlow(for: index.entries[b.m.id])
         func value(_ key: String) -> String { b.m.settings.first { $0.key == key }?.resolved(fields) ?? "" }
         let unit = value(rule.unitKey)
+        try flow?.validate(unit: unit)
         guard let threshold = Int(value(rule.thresholdKey)), (1...1000).contains(threshold),
               ["turn", "step"].contains(unit) else { throw PluginFailure.invalid }
         let key = PluginDisk.hash(Data((context.scope + "\u{0}" + context.session).utf8))
-        return PluginHandoffPlan(binding: b, threshold: threshold, unit: unit,
+        return PluginHandoffPlan(flow: flow, binding: b, threshold: threshold, unit: unit,
                                  directory: disk.handoffRoot(b.m.id).appendingPathComponent(key))
     }
 
@@ -659,13 +711,22 @@ extension PluginCenter {
 
     // One durable tick per completed assistant response, not per tool or network retry.
     // Returns true only when this loop must stop before sending another request.
-    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool) throws -> Bool {
+    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool,
+                     questionID: String? = nil) throws -> Bool {
         try checkHandoff(plan)
         guard plan.unit == "step" || finalAnswer else { return false }
         if handoffJobs[plan.binding.context.session] != nil { throw PluginFailure.stale }
         var p = try disk.progress(plan)
         let stamp = PluginDisk.hash(Data(boundary.utf8))
         guard p.lastBoundary != stamp else { return false }
+        if plan.flow != nil {
+            // A resumed request enters a fresh loop. A persisted user ID, not
+            // the text or the regenerated assistant row, identifies that turn.
+            guard let questionID, !questionID.isEmpty, questionID != p.automaticUserID else { return false }
+            let question = PluginDisk.hash(Data(questionID.utf8))
+            guard p.lastQuestion != question else { return false }
+            p.lastQuestion = question
+        }
         p.lastBoundary = stamp
         p.count = min(plan.threshold, p.count + 1)
         try persistCounter(p, for: plan)
@@ -676,8 +737,10 @@ extension PluginCenter {
     // to the summary, a path, custom instructions or a model-routing primitive.
     func finishHandoff(_ plan: PluginHandoffPlan,
                        current: @escaping @MainActor () async -> Bool,
-                       summarize: @escaping @MainActor () async throws -> String) async throws -> String {
+                       summarize: @escaping @MainActor () async throws -> String,
+                       compact: (@MainActor (String) async throws -> Void)? = nil) async throws -> String {
         let b = plan.binding, session = plan.binding.context.session
+        guard (plan.flow == nil) == (compact == nil) else { throw PluginFailure.stale }
         try checkHandoff(plan)
         var progress = try disk.progress(plan)
         guard progress.count >= plan.threshold, handoffJobs[session] == nil,
@@ -685,13 +748,23 @@ extension PluginCenter {
         let job = Task<String, Error> { @MainActor in
             guard await current() else { throw PluginFailure.stale }
             try self.checkHandoff(plan)
-            return try await summarize()
+            let raw = try await summarize()
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !text.utf8.contains(0), text.utf8.count <= 48000 else { throw PluginFailure.invalid }
+            if let compact {
+                guard await current() else { throw PluginFailure.stale }
+                try self.checkHandoff(plan)
+                try await compact(text)
+                try Task.checkCancellation()
+            }
+            return text
         }
         handoffJobs[session] = job
         let started = ProcessInfo.processInfo.systemUptime
         var result = "未完成"
         let deadline = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: 180_000_000_000) } catch { return }
+            let limit: UInt64 = compact == nil ? 180 : 1080
+            do { try await Task.sleep(nanoseconds: limit * 1_000_000_000) } catch { return }
             job.cancel()
         }
         defer {
@@ -704,12 +777,14 @@ extension PluginCenter {
         let output = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
         guard !job.isCancelled, await current(), !job.isCancelled else { throw PluginFailure.stale }
         try checkHandoff(plan)
-        let body = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, !body.utf8.contains(0), body.utf8.count <= 48000 else { throw PluginFailure.invalid }
+        let body = output
         let text = "# 进度交接 · \(plan.threshold) \(plan.label)\n\n\(ISO8601DateFormatter().string(from: Date()))\n\n" + body + "\n"
         try disk.put(Data(text.utf8), at: plan.document)
         guard try disk.latest(plan) == text else { throw PluginFailure.io }
         progress.count = 0
+        // Reserve one durable identity together with the reset. Never replay
+        // a reservation on launch; this is only used for deduplication.
+        progress.automaticUserID = plan.flow == nil ? nil : UUID().uuidString
         try persistCounter(progress, for: plan)
         result = "已保存"
         return text

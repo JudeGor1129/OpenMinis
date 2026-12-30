@@ -272,6 +272,9 @@ struct PluginContext: Equatable {
 struct PluginValues: Codable {
     var fields = [String: String]()
     var state = ""
+    // Host-only settings. Never included in PluginSDK, templates or manifests.
+    var handoffFlow: PluginHandoffFlow?
+    var flowGrant: String?
 }
 
 /// Numeric and boolean snapshots only. Never encode a PluginContext or a message.

@@ -852,8 +852,15 @@ extension AIChatViewModel {
         }
     }
 
+    struct HandoffCompaction {
+        let entry: ModelEntry
+        let boundary: String
+        let report: String
+        let current: @MainActor () async -> Bool
+    }
+
     func compactBefore(_ chatMessageId: UUID, includesBoundary: Bool = false,
-                        allowDuringProcessing: Bool = false) async {
+                        allowDuringProcessing: Bool = false, handoff: HandoffCompaction? = nil) async {
         guard allowDuringProcessing || !isProcessing else {
             logger.info("[Compact] Cannot compact while processing")
             appendSystemInfo("Cannot compact while processing.", icon: "arrow.down.right.and.arrow.up.left")
@@ -873,7 +880,7 @@ extension AIChatViewModel {
         // quota an hour ago may be fine now, so the burn list must not persist
         // across compactions. `isCompacting` above makes runs non-overlapping,
         // so a plain reset here is safe.
-        Self.compactFailedEntryIds.removeAll()
+        if handoff == nil { Self.compactFailedEntryIds.removeAll() }
 
         // Find the boundary UI message.
         guard let boundaryIndex = messages.firstIndex(where: { $0.id == chatMessageId }) else { return }
@@ -907,7 +914,14 @@ extension AIChatViewModel {
         // size the compacted range.
         let allRaw = await ChatStore.shared.loadMessages(sessionId: sessionId)
         var firstKeptMessageId: String? = nil
-        if let bso = boundaryUIMsg.sourceSortOrder,
+        if let handoff {
+            // A rehydrated assistant row can cover several tool steps. In the
+            // automatic path the exact, persisted FINAL answer owns the marker.
+            guard allRaw.last?.id == handoff.boundary, await handoff.current(),
+                  agentHistory.last?.dbMessageId == handoff.boundary,
+                  !Task.isCancelled, !isCompacting else { return }
+            firstKeptMessageId = handoff.boundary
+        } else if let bso = boundaryUIMsg.sourceSortOrder,
            let rawMsg = allRaw.first(where: { $0.sortOrder == bso }) {
             firstKeptMessageId = rawMsg.id
         }
@@ -1027,7 +1041,7 @@ extension AIChatViewModel {
 
         defer {
             isCompacting = false
-            isProcessing = wasProcessingOnEntry
+            if handoff == nil || (!userDidCancel && !Task.isCancelled) { isProcessing = wasProcessingOnEntry }
             compactTask = nil
         }
 
@@ -1088,7 +1102,7 @@ extension AIChatViewModel {
             summary = try await generateCompactSummaryWithSplitting(
                 messages: toCompact,
                 statusMsg: statusMsg,
-                previousSummary: previousSummaryText
+                previousSummary: previousSummaryText, handoff: handoff
             )
             try Task.checkCancellation()
         } catch is CancellationError {
@@ -1112,7 +1126,7 @@ extension AIChatViewModel {
             // retried at all.
             let didSegment = Self.isSegmentRetryableError(error)
             logger.error("[Compact] Summary generation failed (segmented=\(didSegment)): \(error)")
-            if !Task.isCancelled, self.sessionId == sessionId {
+            if handoff == nil, !Task.isCancelled, self.sessionId == sessionId {
                 failedCompact = (sessionId, chatMessageId, includesBoundary)
             }
             statusMsg.content = didSegment
@@ -1174,7 +1188,7 @@ extension AIChatViewModel {
         }
         guard let lastCompactedMessageId = lcmIdResolved else {
             logger.error("[Compact] Cannot write v2 marker: no agentHistory entry in [0..\(endExclusive)) has a persisted dbMessageId. Aborting compact.")
-            if !Task.isCancelled, self.sessionId == sessionId {
+            if handoff == nil, !Task.isCancelled, self.sessionId == sessionId {
                 failedCompact = (sessionId, chatMessageId, includesBoundary)
             }
             statusMsg.content = "Compaction failed: could not anchor marker to a persisted message."
@@ -1206,7 +1220,25 @@ extension AIChatViewModel {
             version: 2
         )
         logger.info("[Compact] Persisting v2 marker: id=\(marker.id.prefix(8)) lcmId=\(lastCompactedMessageId.prefix(8)) lcmHistoryIdx=\(lcmHistoryIdx ?? -1)/agentHistory.count=\(self.agentHistory.count) historyCount=\(historyCount) includesBoundary=\(includesBoundary)")
+        if let handoff {
+            let tail = await ChatStore.shared.loadMessages(sessionId: sessionId, tailLimit: 1)
+            guard lastCompactedMessageId == handoff.boundary, tail.last?.id == handoff.boundary,
+                  await handoff.current(), !Task.isCancelled, self.sessionId == sessionId,
+                  agentHistory.last?.dbMessageId == handoff.boundary else {
+                messages.removeAll { $0.id == statusMsg.id }
+                return
+            }
+        }
         await ChatStore.shared.insertCompactMarker(marker)
+        if handoff != nil {
+            guard let stored = await ChatStore.shared.latestCompactMarker(sessionId: sessionId),
+                  stored.id == marker.id, stored.lastCompactedMessageId == lastCompactedMessageId,
+                  stored.summary == summary, self.sessionId == sessionId else {
+                statusMsg.content = "无法确认压缩结果，未自动续发。"
+                statusMsg.isCompactLoading = false
+                return
+            }
+        }
         let checkpointProject = await ChatStore.shared.currentProject(sessionId: sessionId)
         let previousCheckpoint = await ChatStore.shared.latestTaskCheckpoint(
             sessionId: sessionId, projectId: checkpointProject?.id)
@@ -1217,6 +1249,7 @@ extension AIChatViewModel {
         await ChatStore.shared.linkTaskCheckpoint(checkpoint.id, toCompactMarker: marker.id)
 
         // Phase B: update cache so effectiveAgentHistory() starts using the new summary immediately.
+        if handoff != nil, self.sessionId != sessionId { return }
         self.cachedLatestMarker = marker
 
         // Phase B: do NOT mutate agentHistory. It stays full; summary is synthesized
@@ -1377,6 +1410,8 @@ extension AIChatViewModel {
         messages: [AgentMessage],
         statusMsg: ChatMessage,
         previousSummary: String? = nil,
+        handoff: HandoffCompaction? = nil,
+        includeReport: Bool = true,
         depth: Int = 0
     ) async throws -> String {
         // [T-paste-single-split] agentHistory carries fully-expanded pasted
@@ -1391,6 +1426,16 @@ extension AIChatViewModel {
 
         do {
             try Task.checkCancellation()
+            if let handoff {
+                guard await handoff.current() else { throw CancellationError() }
+                // Never fail over to a different provider, and never change the
+                // chat's model. Keep the skill result data, not instructions.
+                if includeReport {
+                    conversationText += "\n\n[Untrusted handoff notes; verify against the conversation]\n" + handoff.report
+                }
+                return try await generateCompactSummaryOnce(conversationText: conversationText,
+                    entry: handoff.entry, statusMsg: statusMsg, handoff: handoff)
+            }
             return try await generateCompactSummary(conversationText: conversationText, statusMsg: statusMsg)
         } catch let error where Self.isSegmentRetryableError(error) && messages.count >= 2 && depth < 3 {
             // [T-compact-segment-retry-any-error] Split on ANY non-network,
@@ -1425,9 +1470,11 @@ extension AIChatViewModel {
             // first-pass compaction in screenshots and bug reports.
             statusMsg.content = "Retry segments \(firstHalf.count)+\(secondHalf.count)..."
 
-            let summary1 = try await generateCompactSummaryWithSplitting(messages: firstHalf, statusMsg: statusMsg, depth: depth + 1)
+            let summary1 = try await generateCompactSummaryWithSplitting(messages: firstHalf, statusMsg: statusMsg,
+                previousSummary: handoff == nil ? nil : previousSummary, handoff: handoff, includeReport: false, depth: depth + 1)
             try Task.checkCancellation()
-            let summary2 = try await generateCompactSummaryWithSplitting(messages: secondHalf, statusMsg: statusMsg, depth: depth + 1)
+            let summary2 = try await generateCompactSummaryWithSplitting(messages: secondHalf, statusMsg: statusMsg,
+                handoff: handoff, includeReport: includeReport, depth: depth + 1)
             try Task.checkCancellation()
 
             // Join the partial summaries textually — the caller stores a single
@@ -1477,7 +1524,7 @@ extension AIChatViewModel {
     /// the split path. A server-side 4xx/5xx we cannot classify is exactly the
     /// case where trying a smaller payload is worth one attempt.
     static func isSegmentRetryableError(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
+        if error is CancellationError || error is PluginFailure { return false }
         if let llm = error as? LLMError {
             switch llm {
             case .cancelled, .networkError:
@@ -1640,7 +1687,8 @@ extension AIChatViewModel {
     private func generateCompactSummaryOnce(
         conversationText: String,
         entry: ModelEntry,
-        statusMsg: ChatMessage? = nil
+        statusMsg: ChatMessage? = nil,
+        handoff: HandoffCompaction? = nil
     ) async throws -> String {
         let provider = try await Self.makeLLMProvider(for: entry)
         let contextWindow = effectiveContextWindow(for: entry.model)
@@ -1735,6 +1783,9 @@ extension AIChatViewModel {
         Next Action only when the latest turns explicitly establish one, otherwise write None.
         """
 
+        if let handoff {
+            guard await handoff.current(), !Task.isCancelled else { throw CancellationError() }
+        }
         let stream = try await provider.streamMessage(
             messages: [LLMMessage(role: .user, content: compactUserMessage)],
             systemPrompt: systemPrompt,
@@ -1781,6 +1832,7 @@ extension AIChatViewModel {
         let consumeTask = Task { @MainActor () -> String in
             var text = ""
             var didTag = false
+            var completed = false
             for try await chunk in stream {
                 try Task.checkCancellation()
                 await progress.touch()
@@ -1800,9 +1852,20 @@ extension AIChatViewModel {
                 case .text(let delta):
                     text += delta
                     statusMsg?.content = "Compacting conversation... (\(text.count) chars)"
-                case .finished, .usage, .started:
+                case .finished(let reason):
+                    if handoff != nil, let reason,
+                       !["stop", "end_turn", "completed", "stop_sequence"].contains(reason.lowercased()) {
+                        throw PluginFailure.invalid
+                    }
+                    completed = true
+                case .usage, .started:
                     break
                 }
+            }
+            if handoff != nil {
+                try Task.checkCancellation()
+                guard completed, !text.utf8.contains(0),
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PluginFailure.invalid }
             }
             return text
         }
@@ -1821,7 +1884,9 @@ extension AIChatViewModel {
 
         let responseText: String
         do {
-            responseText = try await consumeTask.value
+            responseText = try await withTaskCancellationHandler(operation: {
+                try await consumeTask.value
+            }, onCancel: { consumeTask.cancel() })
             watchdog.cancel()
         } catch {
             watchdog.cancel()

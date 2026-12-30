@@ -136,6 +136,7 @@ import CoreGraphics
         try host.clear(id)
         let erased = try host.disk.latest(active)
         precondition(erased == nil)
+        try await testFlow(dir)
         try await pulse(dir)
         print("PASS: API 4 grants, session isolation, step 95, turn, stale result, failure retention, save then reset")
     }
@@ -193,5 +194,84 @@ import CoreGraphics
         try host.clear(p.id)
         precondition(!FileManager.default.fileExists(atPath: url.path))
         print("PASS: API 4 live callback after write, stats, KV operations, stale/preview, scope and atomic rejection")
+    }
+}
+
+
+@MainActor extension SDK4Tests {
+    static func testFlow(_ dir: URL) async throws {
+        let host = PluginCenter(root: dir.appendingPathComponent("skill95"))
+        let preview = try PluginPreview.read(dir.appendingPathComponent("handoff95.turns-2.1.0.minisplugin"))
+        try host.install(preview)
+        var e = preview.entry
+        e.enabled = true; e.groups = ["qa", "elsewhere"]; e.grants = Set(preview.manifest.permissions)
+        try host.configure(e)
+        let a = PluginContext(session: "A", group: "qa")
+        let b = PluginContext(session: "A", group: "elsewhere")
+        var flow = PluginHandoffFlow()
+        flow.message = "继续\n只核对进度。"; flow.modelID = "isolated/model"
+        let fields = ["unit":"turn", "target":"95"]
+        func save(_ value: PluginHandoffFlow) throws {
+            try host.settings(e.id, scope: a.scope, fields: fields, flow: value, digest: e.digest)
+        }
+        for text in [" ", "\n", String(repeating: "a", count: 4097)] {
+            var bad = flow; bad.message = text
+            do { try save(bad); fatalError("bad message") } catch is PluginFailure {}
+        }
+        do { try flow.validate(unit: "step"); fatalError("step accepted") } catch is PluginFailure {}
+        try save(flow)
+        guard let plan = try host.handoffPlan(a), let other = try host.handoffPlan(b) else { fatalError() }
+        precondition(plan.flow == flow && other.flow == nil && plan.threshold == 95)
+        for i in 1...95 {
+            let tool = try host.tickHandoff(plan, boundary: "t\(i)", finalAnswer: false)
+            let due = try host.tickHandoff(plan, boundary: "a\(i)", finalAnswer: true, questionID: "q\(i)")
+            let retry = try host.tickHandoff(plan, boundary: "retry\(i)", finalAnswer: true, questionID: "q\(i)")
+            precondition(!tool && !retry && due == (i == 95))
+        }
+        do {
+            _ = try await host.finishHandoff(plan, current: { true }, summarize: { "report" }, compact: { _ in throw PluginFailure.io })
+            fatalError("failed compact accepted")
+        } catch is PluginFailure {}
+        let kept = try host.disk.progress(plan)
+        precondition(kept.count == 95 && kept.automaticUserID == nil)
+        // If authorization is lost between the Skill and compaction, no
+        // compact callback may run. A stop during compaction cannot reset.
+        var authorized = true
+        do {
+            _ = try await host.finishHandoff(plan, current: { authorized }, summarize: {
+                authorized = false; return "stale report"
+            }, compact: { _ in fatalError("revoked handoff compacted") })
+            fatalError("revoked handoff accepted")
+        } catch is PluginFailure {}
+        do {
+            _ = try await host.finishHandoff(plan, current: { true }, summarize: { "report" },
+                                             compact: { _ in throw CancellationError() })
+            fatalError("cancelled handoff accepted")
+        } catch is CancellationError {}
+        let cancelled = try host.disk.progress(plan)
+        let failedDoc = try host.disk.latest(plan)
+        precondition(cancelled.count == 95 && cancelled.automaticUserID == nil && failedDoc == nil)
+        var events = [String]()
+        _ = try await host.finishHandoff(plan, current: { true }, summarize: {
+            events.append("skill"); return "report"
+        }, compact: { report in
+            precondition(report == "report"); events.append("compact")
+        })
+        let after = try host.disk.progress(plan)
+        let again = try host.tickHandoff(plan, boundary: "a95", finalAnswer: true, questionID: "q95")
+        guard let autoID = after.automaticUserID else { fatalError("missing continuation ID") }
+        let resumed = try host.tickHandoff(plan, boundary: "resumed", finalAnswer: true, questionID: autoID)
+        let otherSession = PluginContext(session: "B", group: "qa")
+        guard let separate = try host.handoffPlan(otherSession) else { fatalError() }
+        let isolated = try host.disk.progress(separate)
+        precondition(!again && !resumed && after.count == 0 && events == ["skill", "compact"])
+        precondition(isolated.count == 0 && isolated.automaticUserID == nil && separate.flow == flow)
+        let next = try host.tickHandoff(plan, boundary: "next", finalAnswer: true, questionID: "q96")
+        let restarted = try host.disk.progress(plan)
+        precondition(!next && restarted.count == 1)
+        try host.install(preview); try host.configure(e)
+        let fresh = try host.handoffPlan(a)
+        precondition(fresh != nil && fresh?.flow == nil)
+        print("PASS: turn 95, automatic handoff opt-in, ordered compaction, failure retention and reinstall")
     }
 }

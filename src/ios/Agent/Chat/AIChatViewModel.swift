@@ -5210,6 +5210,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// directly. Mirrors resumeQueueAfterCancel minus the cancel bookkeeping.
     func startDrainIfIdle(reason: String) {
         guard remoteDeviceId == nil else { return }
+        guard !pluginQueueHeld else { return }
         guard !isProcessing, !isDrainingQueue, !isCompacting, !postCompactDrainPending else {
             logger.info("📨[DRAIN] startDrainIfIdle(\(reason)) skipped — isProcessing=\(self.isProcessing) draining=\(self.isDrainingQueue) compacting=\(self.isCompacting) postCompactPending=\(self.postCompactDrainPending)")
             return
@@ -6071,7 +6072,21 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                           userInfo: [NSLocalizedDescriptionKey: "完整会话历史尚未恢复，已阻止发送不完整上下文。"])
         }
         do {
-            try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
+            let next = try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
+            // The first core has completed its UI bookkeeping and all defers.
+            // A continuation is a single extra pass, never a recursive send or
+            // a queued draft. The surrounding task still owns Stop and the slot.
+            if let next {
+                guard await prepareHandoffContinuation(next) else {
+                    if !Task.isCancelled, sessionId == next.context.session,
+                       PluginCenter.shared.revision == next.revision {
+                        pluginNotice = PluginNotice(heading: "自动交接", text: "压缩已保存，续发条件已变化，未请求模型。请核对后手动继续。",
+                            context: next.context, revision: next.revision, style: "warning", handoff: true)
+                    }
+                    return
+                }
+                _ = try await runAgentLoopCore(resumingAt: nil, committedBlocks: nil, automatic: next)
+            }
         } catch {
             // [T-ctx-measure-outbound] A context-length rejection is the one
             // ground truth that our size estimate was too low (a borrowed ratio
@@ -6085,14 +6100,19 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         }
     }
 
-    private func runAgentLoopCore(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+    private func runAgentLoopCore(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil,
+                                  automatic: PluginContinuation? = nil) async throws -> PluginContinuation? {
+        var nextHandoff: PluginContinuation?
+        if let automatic {
+            guard await canContinueHandoff(automatic) else { return nil }
+        }
         // A nil resume anchor is a new user/orphan-tail turn. Re-entered tool
         // continuations and retries resume into an existing assistant carrier,
         // keeping one request ID across that turn and any provider failover.
         if existingMsgIdx == nil { workBuddyGlobalChatRequestContext.beginUserTurn() }
         let exposure = computeUserAskExposure()
         userAskExposedThisRun = exposure.exposed
-        userAskDeferredThisRun = exposure.deferred
+        userAskDeferredThisRun = exposure.deferred || automatic != nil
         userAskValidationFailures = 0
         defer {
             userAskExposedThisRun = nil; userAskDeferredThisRun = nil
@@ -6112,7 +6132,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
 
         let loopSetupStart = CFAbsoluteTimeGetCurrent()
         await refreshGroupContext()
-        pluginQueueHeld = false
+        pluginQueueHeld = automatic != nil
         if pluginNotice?.handoff == true && pluginNotice?.counter != true { pluginNotice = nil }
         let pluginTurn = UUID()
         let pluginStart = pluginContext
@@ -6154,7 +6174,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             let errMsg = ChatMessage(role: .assistant, content: "", blocks: [])
             errMsg.error = AppLocalized("No model configured. Add a provider in Settings.")
             messages.append(errMsg)
-            return
+            return nil
         }
         var provider = await makeAgentProvider(for: entry)
 
@@ -6954,6 +6974,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 tools.removeAll { $0.name.hasPrefix("mp_") && !allowed.contains($0.name) }
                 guard msgIdx < messages.count, messages[msgIdx].id == runMsgId else { throw CancellationError() }
             }
+            if let automatic {
+                // Re-check after prompt building, model lookup and any waits.
+                guard await canContinueHandoff(automatic), messages.indices.contains(msgIdx),
+                      messages[msgIdx].id == runMsgId else {
+                    if let row = messages.first(where: { $0.id == runMsgId }) {
+                        row.isAwaitingModelResponse = false
+                        row.error = "自动续发已停止，授权或会话已变化。"
+                    }
+                    return nil
+                }
+            }
             let stream = try await streamWithGroupFallback(
                 provider: provider,
                 messages: contextHistory,
@@ -7673,9 +7704,14 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 if !canResume, msgIdx < messages.count, messages[msgIdx].error == nil,
                    assistantAgentIdx < agentHistory.count,
                    await pluginHandoffBoundary(pluginStart, revision: stepPluginRevision,
-                       boundary: agentHistory[assistantAgentIdx].dbMessageId, finalAnswer: true, modelID: activeEntryId) {
+                       boundary: agentHistory[assistantAgentIdx].dbMessageId, finalAnswer: true, modelID: activeEntryId,
+                       assistantID: runMsgId, automatic: automatic != nil, onReady: { nextHandoff = $0 }) {
+                    // Native compaction may have inserted a divider or removed old ones.
+                    guard let updated = messages.firstIndex(where: { $0.id == runMsgId }) else { return nil }
+                    msgIdx = updated
                     break loopLabel
                 }
+                if automatic != nil { break loopLabel }
                 if await injectQueuedPromptsAsNewTurn(
                     msgIdx: &msgIdx,
                     committedBlockCount: &committedBlockCount,
@@ -8023,8 +8059,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // and do not inject or drain queued user prompts into the handoff request.
             if stopReason == .toolUse, toolResultAgentIdx < agentHistory.count,
                await pluginHandoffBoundary(pluginStart, revision: stepPluginRevision,
-                   boundary: agentHistory[toolResultAgentIdx].dbMessageId, finalAnswer: false, modelID: activeEntryId) {
-                guard msgIdx < messages.count else { return }
+                   boundary: agentHistory[toolResultAgentIdx].dbMessageId, finalAnswer: false, modelID: activeEntryId,
+                   automatic: automatic != nil) {
+                guard msgIdx < messages.count else { return nil }
                 self.prevCommittedBlockCount = self.committedBlockCount
                 committedBlockCount = messages[msgIdx].blocks.count
                 self.committedBlockCount = committedBlockCount
@@ -8033,7 +8070,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 break loopLabel
             }
 
-            if promptQueue.contains(where: { !$0.deferUntilIdle }) {
+            if automatic == nil, promptQueue.contains(where: { !$0.deferUntilIdle }) {
                 logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn")
                 self.prevCommittedBlockCount = self.committedBlockCount
                 committedBlockCount = messages[msgIdx].blocks.count
@@ -8116,7 +8153,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         }
 
         // Store accumulated usage on the assistant message
-        guard msgIdx < messages.count else { return }
+        guard msgIdx < messages.count else { return nil }
         messages[msgIdx].isAwaitingModelResponse = false
         messages[msgIdx].usage = turnUsage
         publishContextUsage()
@@ -8153,6 +8190,11 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             }
         }
 
+        if automatic != nil, pluginCompleted, !canResume, !Task.isCancelled, !userDidCancel {
+            // Now the normal epilogue may drain unrelated queued messages.
+            pluginQueueHeld = false
+        }
+        return nextHandoff
     }
 
     /// Builds the final NSAttributedString for a completed text block and stores it
