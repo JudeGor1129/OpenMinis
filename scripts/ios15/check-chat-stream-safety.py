@@ -50,6 +50,9 @@ print('PASS: iOS 15 redraw and viewport layout guards')
 print('PASS: stream ownership, Responses terminal order, cancellation and cell reuse guards')
 
 swift = r'''import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 // Foundation-only stand-ins for UIKit font identity and the LLM error cases.
 typealias UIFont = NSString
 extension NSAttributedString.Key { static let font = NSAttributedString.Key("NSFont") }
