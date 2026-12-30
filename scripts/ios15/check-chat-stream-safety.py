@@ -39,6 +39,14 @@ assert 'guard !sameRenderTarget || markdown != coordinator.lastMarkdown' in md
 assert 'if canExtendStorage, let oldStorage =' in md
 assert 'Self.isSafeAppendBoundary(attributed.string as NSString' in md
 assert 'mtv.attributedText = liveStorage' not in md
+paint = extract(md, '        let legacyBand: CGRect?', '        let layoutElapsed =')
+assert 'Self.chatPaintBand(textView.bounds, viewport: textView.convert(window.bounds' in paint
+assert 'textView.layoutManager.ensureLayout(forBoundingRect: region, in: textView.textContainer)' in paint
+assert 'else if fastPathTaken && newAttachInTail == 0' in paint
+assert 'if let band = legacyBand { textView.setNeedsDisplay(band) }' in paint
+legacy = paint.split('} else if let band = legacyBand,', 1)[1].split('ensureLayoutMs =', 1)[0]
+assert 'bounds.height + 800' not in legacy and 'textView.setNeedsLayout()' in legacy
+print('PASS: iOS 15 redraw and viewport layout guards')
 print('PASS: stream ownership, Responses terminal order, cancellation and cell reuse guards')
 
 swift = r'''import Foundation
@@ -50,9 +58,25 @@ enum LLMError: Error { case cancelled, networkError(underlying: Error), other }
 '''
 swift += extract(wire, '    private static func boundedStreamErrorBody', '    // MARK: - Request body size guard')
 swift += extract(fallback, '    nonisolated static func checkRequestCancellation', '    func streamWithAutoRetry(')
+swift += extract(md, '    private static func chatPaintBand(', '    // END bounded chat display')
 swift += extract(md, '    private static func isSafeAppendBoundary(', '    /// Recursively collect `.image`')
 swift += r'''
     static func main() async throws {
+        let tall = CGRect(x: 0, y: 0, width: 370, height: 100_000)
+        func band(_ y: CGFloat, _ h: CGFloat = 800) -> CGRect? {
+            chatPaintBand(tall, viewport: CGRect(x: 0, y: y, width: 390, height: h))
+        }
+        precondition(band(0) == CGRect(x: 0, y: 0, width: 370, height: 1040))
+        precondition(band(55_000) == CGRect(x: 0, y: 54_760, width: 370, height: 1280))
+        precondition(band(99_700)?.maxY == tall.maxY && band(99_700)?.height == 540)
+        precondition(band(0, 99_999)?.height == 3584 && band(101_000) == nil)
+        precondition(band(-801) == nil && band(0, 0) == nil && band(0, -1) == nil)
+        precondition(band(.nan) == nil && band(0, .infinity) == nil)
+        precondition(chatPaintBand(.null, viewport: tall) == nil)
+        precondition(chatPaintBand(tall, viewport: .infinite) == nil)
+        let scrolled = CGRect(x: 2, y: 9300, width: 321, height: 600)
+        precondition(chatPaintBand(scrolled, viewport: tall) == scrolled)
+        print("PASS: iOS 15 bounded layout, long messages, detached, scrolled and invalid geometry")
         for value in ["😀", "e\u{301}", "👨‍👩‍👧", "✈️", "👍🏽"] {
             let ns = (value + "中") as NSString
             for i in 0..<value.utf16.count {

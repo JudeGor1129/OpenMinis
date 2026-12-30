@@ -8615,6 +8615,14 @@ struct SelectableMarkdownView: UIViewRepresentable {
 
         let layoutStart = CFAbsoluteTimeGetCurrent()
         var ensureLayoutMs: Double = 0
+        let legacyBand: CGRect?
+        if #available(iOS 16.0, *) {
+            legacyBand = nil
+        } else if let window = textView.window {
+            legacyBand = Self.chatPaintBand(textView.bounds, viewport: textView.convert(window.bounds, from: window as UIView?))
+        } else {
+            legacyBand = nil
+        }
         if fastPathTaken {
             // Prefix is already laid out. Don't ensureLayout the whole range —
             // TextKit will lay out the appended tail on demand. setNeedsLayout
@@ -8628,18 +8636,27 @@ struct SelectableMarkdownView: UIViewRepresentable {
             // appeared in the prefix), we no longer pay O(N) layout cost
             // synchronously on the main thread for the entire message.
             let tEnsure = CFAbsoluteTimeGetCurrent()
-            let containerSize = textView.textContainer.size
-            let visibleRect: CGRect
-            if textView.bounds.width > 1, textView.bounds.height > 1 {
-                visibleRect = CGRect(x: 0, y: 0, width: containerSize.width, height: textView.bounds.height + 800)
+            if #available(iOS 16.0, *) {
+                let containerSize = textView.textContainer.size
+                let visibleRect: CGRect
+                if textView.bounds.width > 1, textView.bounds.height > 1 {
+                    visibleRect = CGRect(x: 0, y: 0, width: containerSize.width, height: textView.bounds.height + 800)
+                } else {
+                    visibleRect = CGRect(x: 0, y: 0, width: containerSize.width, height: 1200)
+                }
+                let visibleGlyphRange = textView.layoutManager.glyphRange(forBoundingRect: visibleRect,
+                                                                         in: textView.textContainer)
+                if visibleGlyphRange.length > 0 {
+                    textView.layoutManager.ensureLayout(forGlyphRange: visibleGlyphRange)
+                } else {
+                    textView.setNeedsLayout()
+                }
+            } else if let band = legacyBand, textView.textContainer.size.width.isFinite {
+                let region = band.offsetBy(dx: -textView.textContainerInset.left,
+                                           dy: -textView.textContainerInset.top)
+                textView.layoutManager.ensureLayout(forBoundingRect: region, in: textView.textContainer)
             } else {
-                visibleRect = CGRect(x: 0, y: 0, width: containerSize.width, height: 1200)
-            }
-            let visibleGlyphRange = textView.layoutManager.glyphRange(forBoundingRect: visibleRect,
-                                                                     in: textView.textContainer)
-            if visibleGlyphRange.length > 0 {
-                textView.layoutManager.ensureLayout(forGlyphRange: visibleGlyphRange)
-            } else {
+                // Detached / not yet sized: normal layout will resolve the initial viewport.
                 textView.setNeedsLayout()
             }
             ensureLayoutMs = (CFAbsoluteTimeGetCurrent() - tEnsure) * 1000
@@ -8647,7 +8664,15 @@ struct SelectableMarkdownView: UIViewRepresentable {
             textView.setNeedsLayout()
         }
         textView.invalidateIntrinsicContentSize()
-        textView.setNeedsDisplay()
+        if #available(iOS 16.0, *) {
+            textView.setNeedsDisplay()
+        } else if fastPathTaken && newAttachInTail == 0 {
+            // The textStorage edit already invalidates changed glyphs. Only
+            // request supplemental overlay paint in the on-screen band.
+            if let band = legacyBand { textView.setNeedsDisplay(band) }
+        } else {
+            textView.setNeedsDisplay()
+        }
         textView.invalidateCellSizeIfNeeded()
         let layoutElapsed = (CFAbsoluteTimeGetCurrent() - layoutStart) * 1000
         // [WATCHDOG-DIAG] Log when updateUIView's ensureLayout runs long — this
@@ -8706,6 +8731,24 @@ struct SelectableMarkdownView: UIViewRepresentable {
         )
         #endif
     }
+
+    // MARK: Bounded chat display
+    // A non-scrolling UITextView's bounds can span the entire transcript.
+    // Constrain explicit work, not the container height or TextKit's own edits.
+    private static func chatPaintBand(_ bounds: CGRect, viewport: CGRect) -> CGRect? {
+        for rect in [bounds, viewport] {
+            guard rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.width.isFinite, rect.size.height.isFinite,
+                  rect.size.width > 1, rect.size.height > 1, rect.minX.isFinite, rect.maxX.isFinite,
+                  rect.minY.isFinite, rect.maxY.isFinite, !rect.isInfinite, !rect.isNull else { return nil }
+        }
+        let visible = bounds.intersection(viewport)
+        guard !visible.isEmpty, !visible.isNull else { return nil }
+        let y = max(bounds.minY, visible.minY - 240)
+        let end = min(bounds.maxY, visible.maxY + 240, y + 3584)
+        guard end > y else { return nil }
+        return CGRect(x: bounds.minX, y: y, width: bounds.width, height: end - y)
+    }
+    // END bounded chat display
 
     /// Key TextKit injects on laid-out storage to remember the pre-fallback
     /// font (CJK / emoji substitution). It never appears on a freshly-rendered

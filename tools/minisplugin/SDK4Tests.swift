@@ -1,6 +1,8 @@
 import Foundation
 import Combine
 import SwiftUI
+import CoreText
+import CoreGraphics
 
 /// Integration tests use the production parser, grants and on-disk store, but
 /// substitute a deterministic summary so the test never calls a real model.
@@ -37,7 +39,27 @@ import SwiftUI
             lines.append(line)
         }
         defer { observation.cancel() }
-        if #available(macOS 13, *) {
+        // The hosted Intel VM has no usable Metal device. Always compare CPU
+        // pixels from the subscribed line. Opt into the additional SwiftUI
+        // snapshot on a graphics-capable Mac: MINIS_SWIFTUI_METER_TEST=1.
+        func cpuPixels(_ line: String) -> Data {
+            let w = 432, h = 52
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { fatalError("CPU meter context") }
+            ctx.setFillColor(gray: 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            ctx.setFillColor(gray: 0, alpha: 1)
+            let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+            let attr = NSAttributedString(string: line, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            ctx.textPosition = CGPoint(x: 6, y: 16)
+            CTLineDraw(CTLineCreateWithAttributedString(attr as CFAttributedString), ctx)
+            guard let image = ctx.makeImage(), let bytes = image.dataProvider?.data else { fatalError("CPU meter pixels") }
+            return bytes as Data
+        }
+        let cpuZero = cpuPixels(meter.line)
+        precondition(cpuZero == cpuPixels(mirror.line))
+        if #available(macOS 13, *), ProcessInfo.processInfo.environment["MINIS_SWIFTUI_METER_TEST"] == "1" {
             let label = PluginMeterLabel(meter: meter).frame(width: 420, height: 52)
             let renderer = ImageRenderer(content: label)
             func pixels() -> Data {
@@ -50,6 +72,8 @@ import SwiftUI
             precondition(!due && meter.line == plan.status(1) && pixels() != zeroPixels)
             print("PASS: committed step changed the already-mounted SwiftUI meter image")
         } else { _ = try host.tickHandoff(plan, boundary: "b1", finalAnswer: false) }
+        precondition(cpuPixels(meter.line) != cpuZero && cpuPixels(isolated.line) == cpuZero)
+        print("PASS: CoreText CPU pixels changed on commit for the subscribed session only")
         for n in 2...95 {
             let due = try host.tickHandoff(plan, boundary: "b\(n)", finalAnswer: false)
             precondition(due == (n == 95) && meter.line == "本会话 · 模型轮次 \(n)/95")
@@ -77,6 +101,7 @@ import SwiftUI
         precondition(calls == 1 && after.count == 0 && document.contains("Mock handoff") && opened.1 == document && other == nil)
         precondition(meter.line == plan.status(0) && mirror.line == meter.line && lines.count == 96 && opened.2 == nil)
         observation.cancel()
+        precondition(cpuPixels(mirror.line) == cpuZero)
         let again = try host.tickHandoff(plan, boundary: "b95", finalAnswer: false)
         precondition(!again)
         try host.settings(id, scope: a.scope, fields: ["target":"1", "unit":"turn"])
