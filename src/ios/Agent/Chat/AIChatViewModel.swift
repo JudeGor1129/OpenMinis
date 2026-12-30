@@ -6439,6 +6439,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         var lastToolBatchEnded: UInt64?
         let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns
         loopLabel: while turnCount < turnCap {
+            // A settings change invalidates the in-flight step, not every future
+            // step of a long task. Keep the original session/group boundary.
+            let stepPluginRevision = PluginCenter.shared.revision
             defer { turnCount += 1 }
             if userAskValidationExhausted {
                 tools.removeAll { $0.name == UserAskTool.name }
@@ -7402,7 +7405,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             sessionOutputTokens += iterUsage.outputTokens
             sessionCacheReadTokens += iterUsage.cacheReadTokens
             sessionCacheWriteTokens += iterUsage.cacheCreationTokens
-            emitPluginEvent("usage.updated", status: "updated", id: UUID(), context: pluginStart, revision: pluginRevision)
+            emitPluginEvent("usage.updated", status: "updated", id: UUID(), context: pluginStart, revision: stepPluginRevision)
             if iterationStreamDuration > 0 && iterUsage.outputTokens > 0 {
                 sessionStreamDuration += iterationStreamDuration
                 sessionStreamOutputTokens += iterUsage.outputTokens
@@ -7666,7 +7669,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // precedence over a stale interrupted-banner from this finished turn.
                 if !canResume, msgIdx < messages.count, messages[msgIdx].error == nil,
                    assistantAgentIdx < agentHistory.count,
-                   await pluginHandoffBoundary(pluginStart, revision: pluginRevision,
+                   await pluginHandoffBoundary(pluginStart, revision: stepPluginRevision,
                        boundary: agentHistory[assistantAgentIdx].dbMessageId, finalAnswer: true, modelID: activeEntryId) {
                     break loopLabel
                 }
@@ -8016,7 +8019,7 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
             // Never interrupt a tool batch. Persist its paired results before pausing,
             // and do not inject or drain queued user prompts into the handoff request.
             if stopReason == .toolUse, toolResultAgentIdx < agentHistory.count,
-               await pluginHandoffBoundary(pluginStart, revision: pluginRevision,
+               await pluginHandoffBoundary(pluginStart, revision: stepPluginRevision,
                    boundary: agentHistory[toolResultAgentIdx].dbMessageId, finalAnswer: false, modelID: activeEntryId) {
                 guard msgIdx < messages.count else { return }
                 self.prevCommittedBlockCount = self.committedBlockCount

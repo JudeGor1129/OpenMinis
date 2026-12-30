@@ -13,7 +13,8 @@ struct PluginNotice {
     var style: String? = nil
     var handoff = false
     var handoffDocument: String? = nil
-    var counter = false
+    var meter: PluginHandoffMeter? = nil
+    var counter: Bool { meter != nil }
     var source: String? = nil
     var command: String? = nil
     var live = false
@@ -154,12 +155,12 @@ extension AIChatViewModel {
                           self.inputText == original, self.mayUseHandoff(ctx, revision: rev) else {
                         throw PluginFailure("E_SCOPE", "请使用已保存、未锁定且已授权的会话。")
                     }
-                    let (message, document) = try center.handoffCommand(binding, command: name)
+                    let (message, document, meter) = try center.handoffCommand(binding, command: name)
                     self.dismissSlashMenu()
                     self.pluginNotice = PluginNotice(heading: binding.m.name, text: document ?? message,
                         context: ctx, revision: rev, title: document == nil ? nil : message,
                         handoff: true, handoffDocument: document,
-                        counter: ["handoffStatus", "handoffReset"].contains(c.action.kind), source: binding.m.id)
+                        meter: meter, source: binding.m.id)
                     return
                 }
                 if c.action.scope == "session" && self.sessionId == nil {
@@ -191,22 +192,64 @@ extension AIChatViewModel {
         return true
     }
 
+    // An ordinary live card is always a read-only, zero-input command. Do
+    // not save an old copy of the card across await, or a delayed refresh can
+    // resurrect a dismissed card or overwrite a newer displayed value.
+    fileprivate func refreshLiveCard(_ cardID: UUID) async {
+        let center = PluginCenter.shared
+        guard let card = pluginNotice, card.id == cardID, card.live,
+              let cmd = card.command, let source = card.source, !Task.isCancelled,
+              !BuildConsoleStore.shared.states.values.contains(where: { $0.status == .running }),
+              card.revision == center.revision, await pluginContextMatches(card.context),
+              !Task.isCancelled, pluginNotice?.id == cardID, card.revision == center.revision,
+              let binding = pluginBindings.first(where: { $0.m.id == source }),
+              let (_, updated) = try? await center.invoke(binding, trigger: .command(cmd),
+                  stats: pluginStats, refreshing: true, stillCurrent: {
+                      guard await self.pluginContextMatches(card.context) else { return false }
+                      return self.pluginNotice?.id == cardID
+                  }), !Task.isCancelled, pluginsUnlocked, center.revision == card.revision,
+              pluginContext == card.context, var current = pluginNotice, current.id == cardID,
+              updated != current.text else { return }
+        current.text = updated
+        pluginNotice = current
+    }
+
+    fileprivate func observePluginCard(_ note: PluginNotice) async {
+        guard note.counter || note.live, !Task.isCancelled,
+              await pluginContextMatches(note.context), !Task.isCancelled,
+              note.revision == PluginCenter.shared.revision, pluginNotice?.id == note.id else { return }
+        if let meter = note.meter {
+            try? PluginCenter.shared.reconcile(meter)
+            return
+        }
+        guard let binding = pluginBindings.first(where: { $0.m.id == note.source }),
+              let action = binding.m.commands.first(where: { $0.name == note.command })?.action,
+              action.live == true else { return }
+        await refreshLiveCard(note.id)
+        // Only clock-dependent cards need ticks while no events are arriving.
+        guard action.usesHostClock else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            guard !Task.isCancelled, pluginsUnlocked, pluginNotice?.id == note.id,
+                  pluginContext == note.context, note.revision == PluginCenter.shared.revision else { return }
+            await refreshLiveCard(note.id)
+        }
+    }
+
     func emitPluginEvent(_ name: String, status: String, id: UUID, context: PluginContext, revision: UUID) {
         let center = PluginCenter.shared
         guard !isHelper, center.active, center.revision == revision, pluginContext == context, pluginsUnlocked else { return }
         let matches = center.events(context, turn: id, status: status, name: name)
         let card = pluginNotice?.live == true ? pluginNotice : nil
         let refresh = card?.live == true && card?.context == context && card?.revision == revision &&
-            ["step.ended", "turn.ended", "queue.changed", "session.opened"].contains(name)
+            ["usage.updated", "step.ended", "turn.started", "turn.ended", "queue.changed", "session.opened"].contains(name)
         guard !matches.isEmpty || refresh else { return }
         let stats = pluginStats
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         center.enqueue { [weak self] in
             guard let self else { return }
             // Read-only live commands run behind this event's mutations in the same bounded queue.
-            let liveBinding = refresh ? self.pluginBindings.first { $0.m.id == card?.source } : nil
-            let deliveries = matches + (liveBinding.map { [$0] } ?? [])
-            for (offset, binding) in deliveries.enumerated() {
+            for binding in matches {
                 while BuildConsoleStore.shared.states.values.contains(where: { $0.status == .running }) {
                     guard !Task.isCancelled, center.revision == revision else { return }
                     if ProcessInfo.processInfo.systemUptime >= deadline { center.skipEvent(); return }
@@ -214,18 +257,6 @@ extension AIChatViewModel {
                 }
                 guard !Task.isCancelled, center.revision == revision, await self.pluginContextMatches(context) else { return }
                 guard ProcessInfo.processInfo.systemUptime < deadline else { center.skipEvent(); return }
-                if offset == matches.count {
-                    guard var note = card, let cmd = note.command, let cardID = card?.id, self.pluginNotice?.id == cardID,
-                          let spec = binding.m.commands.first(where: { $0.name == cmd }), spec.action.live == true,
-                          let (_, updated) = try? await center.invoke(binding, trigger: .command(cmd), stats: self.pluginStats, stillCurrent: {
-                              guard await self.pluginContextMatches(context) else { return false }
-                              return self.pluginNotice?.id == cardID
-                          }), self.pluginNotice?.id == note.id, self.pluginContext == context, self.pluginsUnlocked,
-                          center.revision == revision, updated != note.text else { return }
-                    note.text = updated
-                    self.pluginNotice = note
-                    return
-                }
                 guard let event = binding.m.events.first(where: { $0.name == name }),
                       event.action.scope != "session" || self.sessionId != nil else { continue }
                 if let (kind, result) = try? await center.invoke(binding, trigger: .event(status, name: name), stats: stats, stillCurrent: {
@@ -237,10 +268,27 @@ extension AIChatViewModel {
                         revision: revision, title: event.action.title, style: event.action.style)
                 }
             }
+            if refresh, let id = card?.id, !Task.isCancelled, center.revision == revision,
+               ProcessInfo.processInfo.systemUptime < deadline {
+                await self.refreshLiveCard(id)
+            }
         }
     }
 
 }
+
+// BEGIN standalone meter label
+@MainActor
+struct PluginMeterLabel: View {
+    @ObservedObject var meter: PluginHandoffMeter
+    var body: some View {
+        Text(verbatim: meter.line)
+            .monospacedDigit()
+            .accessibilityIdentifier("plugin.handoff.counter")
+            .id(meter.line)
+    }
+}
+// END standalone meter label
 
 private struct PluginShareText: UIViewControllerRepresentable {
     let text: String
@@ -287,6 +335,7 @@ private struct PluginResultMenu: View {
 
 @MainActor
 struct PluginChatAccessory: View {
+    @Environment(\.scenePhase) private var pluginScene
     @ObservedObject private var locks = SessionLockStore.shared
     @State private var opened: PluginContext?
     @ObservedObject var vm: AIChatViewModel
@@ -303,10 +352,20 @@ struct PluginChatAccessory: View {
                             if let title = note.title { Text(verbatim: title).font(.headline) }
                             if note.style == "success" { Label("成功", systemImage: "checkmark.circle").foregroundColor(.green) }
                             if note.style == "warning" { Label("注意", systemImage: "exclamationmark.triangle").foregroundColor(.orange) }
-                            Text(verbatim: note.text).textSelection(.enabled)
+                            if let meter = note.meter {
+                                PluginMeterLabel(meter: meter)
+                            } else if note.live {
+                                Text(verbatim: note.text).textSelection(.enabled).id(note.text)
+                            } else {
+                                Text(verbatim: note.text).textSelection(.enabled)
+                            }
                         }
                     }
                     .id(note.id)
+                    .task(id: pluginScene == .active ? note.id : nil) {
+                        guard pluginScene == .active else { return }
+                        await vm.observePluginCard(note)
+                    }
                     VStack(spacing: 0) {
                         Button { vm.pluginNotice = nil } label: {
                             Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
@@ -380,12 +439,7 @@ extension AIChatViewModel {
             guard let registration = try center.handoffPlan(context),
                   registration.unit == "step" || finalAnswer,
                   await pluginContextMatches(context), mayUseHandoff(context, revision: revision), !userDidCancel,
-                  try center.tickHandoff(registration, boundary: boundary, finalAnswer: finalAnswer, committed: { line in
-                      guard var note = self.pluginNotice, note.counter, note.context == context,
-                            note.revision == revision, note.source == registration.binding.m.id else { return }
-                      note.text = line
-                      self.pluginNotice = note
-                  }) else { return false }
+                  try center.tickHandoff(registration, boundary: boundary, finalAnswer: finalAnswer) else { return false }
             plan = registration
         } catch {
             if mayUseHandoff(context, revision: revision) {

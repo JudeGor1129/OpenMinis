@@ -263,6 +263,9 @@ final class PluginCenter: ObservableObject {
         if e.enabledSomewhere && !index.suspended { loaded[e.digest] = item }
         return item
     }
+    // Durable writes are independent of the lossy extension event queue and of
+    // the chat VM which owns the provider loop. Do not invalidate all views.
+    private let meterUpdates = PassthroughSubject<PluginMeterUpdate, Never>()
     private var handoffJobs = [String: Task<String, Error>]()
     private func invalidate() {
         for job in handoffJobs.values { job.cancel() }
@@ -381,7 +384,8 @@ final class PluginCenter: ObservableObject {
 
     enum Trigger { case command(String), tool(String), event(String, name: String = "turn.ended") }
     func invoke(_ b: PluginBinding, trigger: Trigger, input: String = "", preview: Bool = false,
-                lease: PluginFileLease? = nil, stats: PluginStats? = nil, stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
+                lease: PluginFileLease? = nil, stats: PluginStats? = nil, refreshing: Bool = false,
+                stillCurrent: @escaping @MainActor () async -> Bool) async throws -> (String, String) {
         let id = b.m.id, ctx = b.context
         func allowed() -> Bool {
             !Task.isCancelled && registrations(ctx).contains { $0.m.id == id && $0.token == b.token }
@@ -415,6 +419,10 @@ final class PluginCenter: ObservableObject {
             rule = event.action; reason = name + " · " + state; status = state; eventName = name
         }
         guard (lease == nil) == (fileCommand == nil) else { throw PluginFailure.stale }
+        if refreshing {
+            guard case .command = trigger, rule.live == true, rule.kind == "card", !preview,
+                  fileCommand == nil, input.isEmpty, entry.grants.contains("event") else { throw PluginFailure.stale }
+        }
         let snapshot = rule.context == true ? (preview ? PluginStats() : stats) : nil
         if rule.context == true && (snapshot == nil || !entry.grants.contains("context")) { throw PluginFailure.stale }
         let mapURL = try rule.scope.map { try disk.mapURL(id, ctx, $0) }
@@ -426,9 +434,12 @@ final class PluginCenter: ObservableObject {
         let store = disk
         var result = "完成"
         defer {
-            records.insert(PluginRecord(plugin: id, version: b.m.version, reason: (preview ? "模拟 · " : "") + reason,
-                result: result, ms: Int((ProcessInfo.processInfo.systemUptime - start) * 1000)), at: 0)
-            if records.count > 100 { records.removeLast() }
+            // Do not wake every plugin observer or displace the audit trail every second.
+            if !refreshing || !["完成", "E_STALE", "E_CONDITION", "E_BUSY"].contains(result) {
+                records.insert(PluginRecord(plugin: id, version: b.m.version, reason: (preview ? "模拟 · " : "") + reason,
+                    result: result, ms: Int((ProcessInfo.processInfo.systemUptime - start) * 1000)), at: 0)
+                if records.count > 100 { records.removeLast() }
+            }
         }
         do {
             let typedTool = tool, eventKey = eventName, selectedCommand = fileCommand
@@ -473,7 +484,7 @@ final class PluginCenter: ObservableObject {
                 var v = initial; v.state = output
                 try store.save(v, id: id, scope: ctx.scope)
             }
-            if !preview { failures[id] = nil }
+            if !preview && !refreshing { failures[id] = nil }
             return (rule.kind, output)
         } catch {
             let issue = error as? PluginFailure ?? PluginFailure.io
@@ -516,6 +527,38 @@ final class PluginCenter: ObservableObject {
 // MARK: - SDK 4: declarative handoff. Never serialize chat data into PluginSDK.
 extension PluginFailure {
     static let handoffConflict = PluginFailure("E_CONFLICT", "同一范围只能启用一个自动交接插件。")
+}
+
+fileprivate struct PluginMeterUpdate {
+    let context: PluginContext
+    let source, token, line: String
+    init(_ plan: PluginHandoffPlan, _ count: Int) {
+        let binding = plan.binding
+        context = binding.context; source = binding.m.id; token = binding.token
+        line = plan.status(count)
+    }
+    func matches(_ other: Self) -> Bool {
+        context == other.context && source == other.source && token == other.token
+    }
+}
+
+/// The card owns its subscription. It can be on a different VM from the
+/// running task, without retaining the writer, a chat, or the plugin package.
+@MainActor
+final class PluginHandoffMeter: ObservableObject {
+    @Published private(set) var line: String
+    fileprivate let identity: PluginMeterUpdate
+    private var observation: AnyCancellable?
+
+    fileprivate init(_ initial: PluginMeterUpdate, updates: PassthroughSubject<PluginMeterUpdate, Never>) {
+        identity = initial
+        line = initial.line
+        observation = updates.sink { [weak self] update in self?.apply(update) }
+    }
+    fileprivate func apply(_ update: PluginMeterUpdate) {
+        guard identity.matches(update), line != update.line else { return }
+        line = update.line
+    }
 }
 
 struct PluginHandoffProgress: Codable {
@@ -579,30 +622,44 @@ extension PluginCenter {
         else { throw PluginFailure.stale }
     }
 
-    func handoffCommand(_ b: PluginBinding, command: String) throws -> (String, String?) {
+    private func persistCounter(_ progress: PluginHandoffProgress, for plan: PluginHandoffPlan) throws {
+        try disk.put(JSONEncoder().encode(progress), at: plan.counter)
+        meterUpdates.send(PluginMeterUpdate(plan, progress.count))
+    }
+
+    // On foreground/reappearance reconcile once, not by polling count.json.
+    func reconcile(_ meter: PluginHandoffMeter) throws {
+        let id = meter.identity
+        guard let plan = try handoffPlan(id.context),
+              id.matches(PluginMeterUpdate(plan, 0)) else { throw PluginFailure.stale }
+        try checkHandoff(plan)
+        meter.apply(PluginMeterUpdate(plan, try disk.progress(plan).count))
+    }
+
+    func handoffCommand(_ b: PluginBinding, command: String) throws -> (String, String?, PluginHandoffMeter?) {
         guard let spec = b.m.commands.first(where: { $0.name == command }),
               let plan = try handoffPlan(b.context), plan.binding.m.id == b.m.id,
               plan.binding.token == b.token else { throw PluginFailure.stale }
         try checkHandoff(plan)
         switch spec.action.kind {
         case "handoffStatus":
-            let progress = try disk.progress(plan)
-            return (plan.status(progress.count), nil)
+            let initial = PluginMeterUpdate(plan, try disk.progress(plan).count)
+            return (initial.line, nil, PluginHandoffMeter(initial, updates: meterUpdates))
         case "handoffReset":
             guard handoffJobs[b.context.session] == nil else { throw PluginFailure.stale }
-            try disk.put(JSONEncoder().encode(PluginHandoffProgress(unit: plan.unit)), at: plan.counter)
-            return (plan.status(0), nil)
+            try persistCounter(PluginHandoffProgress(unit: plan.unit), for: plan)
+            let initial = PluginMeterUpdate(plan, 0)
+            return (initial.line, nil, PluginHandoffMeter(initial, updates: meterUpdates))
         case "handoffOpen":
-            guard let text = try disk.latest(plan) else { return ("本会话尚无交接文档。", nil) }
-            return ("PROJECT_STATE.md · 最近一次成功的交接", text)
+            guard let text = try disk.latest(plan) else { return ("本会话尚无交接文档。", nil, nil) }
+            return ("PROJECT_STATE.md · 最近一次成功的交接", text, nil)
         default: throw PluginFailure.invalid
         }
     }
 
     // One durable tick per completed assistant response, not per tool or network retry.
     // Returns true only when this loop must stop before sending another request.
-    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool,
-                     committed: (String) -> Void = { _ in }) throws -> Bool {
+    func tickHandoff(_ plan: PluginHandoffPlan, boundary: String, finalAnswer: Bool) throws -> Bool {
         try checkHandoff(plan)
         guard plan.unit == "step" || finalAnswer else { return false }
         if handoffJobs[plan.binding.context.session] != nil { throw PluginFailure.stale }
@@ -611,8 +668,7 @@ extension PluginCenter {
         guard p.lastBoundary != stamp else { return false }
         p.lastBoundary = stamp
         p.count = min(plan.threshold, p.count + 1)
-        try disk.put(JSONEncoder().encode(p), at: plan.counter)
-        committed(plan.status(p.count))
+        try persistCounter(p, for: plan)
         return p.count >= plan.threshold
     }
 
@@ -654,7 +710,7 @@ extension PluginCenter {
         try disk.put(Data(text.utf8), at: plan.document)
         guard try disk.latest(plan) == text else { throw PluginFailure.io }
         progress.count = 0
-        try disk.put(JSONEncoder().encode(progress), at: plan.counter)
+        try persistCounter(progress, for: plan)
         result = "已保存"
         return text
     }

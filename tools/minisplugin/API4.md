@@ -21,7 +21,7 @@ python3 plugin.py event examples/demo.pulse/manifest.json step.ended tools
 
 - `context:true` 要求 `context` 授权。模板 `{{context.xxx}}`，JS `sdk.context.xxx`。数值：`messageCount`（当前聊天列表条目，不等于轮数）、`queued`、`inputTokens`、`outputTokens`、`cacheRead`、`cacheWrite`（会话累计，按提供方报告，未报告可能为零）。布尔：`running`、`canResume`、`grouped`。无聊天正文、模型凭据、会话 ID 或路径。模拟使用零值。
 - API 4 另有 `{{host.name}}`、`{{host.version}}`、`{{host.now}}`（UTC ISO 8601）、`{{host.unix}}`（秒），对应 `sdk.host`。所有 SDK 对象只读。只有 host 元数据也可用于文件和工具动作。不要在设置或插件状态保存敏感信息。
-- `live:true` 限无输入、非文件的本地命令卡，需 `event`。打开后在已提交步骤、回合结束、队列长度变化及视图重开时重算，关闭或替换后旧结果丢弃。不会自动重新执行写操作。`buttons` 仅用于普通本地命令卡，可选 `copy`、`share`（需 `export`）、`draft`、`newDraft`（需 `draft`）。用户点菜单才复制、打开分享面板、追加草稿或建同组草稿。不读剪贴板、不自动发送。
+- `live:true` 限无输入、非文件的本地命令卡，需 `event`。打开后在用量更新、已提交步骤、回合开始和结束、队列长度变化及视图重开时重算。模板用 `{{host.now}}` / `{{host.unix}}` 或脚本含 `host` 时，卡片在前台显示期间约每秒重算；后台、关闭、锁定或编译繁忙时不执行。交接计数卡单独订阅写入，不按秒增加，关闭或替换后旧结果丢弃。不会自动重新执行写操作。`buttons` 仅用于普通本地命令卡，可选 `copy`、`share`（需 `export`）、`draft`、`newDraft`（需 `draft`）。用户点菜单才复制、打开分享面板、追加草稿或建同组草稿。不读剪贴板、不自动发送。
 
 ### 按插件隔离的键值存储
 

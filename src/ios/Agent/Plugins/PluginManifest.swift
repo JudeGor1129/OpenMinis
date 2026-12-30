@@ -232,6 +232,12 @@ struct PluginManifest: Codable, Identifiable {
 }
 
 extension PluginManifest.Action {
+    var usesHostClock: Bool {
+        guard live == true, kind == "card" else { return false }
+        return text.contains("{{host.now}}") || text.contains("{{host.unix}}") ||
+            (script?.contains("host") == true)
+    }
+
     /// One pass over UTF-8. Substitutions are literal data, never reparsed.
     func render(_ value: (String) throws -> String) throws -> String {
         let bytes = Array(text.utf8)

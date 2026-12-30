@@ -41,11 +41,18 @@ chat = (agent / 'Plugins/PluginChat.swift').read_text()
 vm = (agent / 'Chat/AIChatViewModel.swift').read_text()
 center = (agent / 'Plugins/PluginCenter.swift').read_text()
 assert 'pluginNotice?.counter != true' in vm and '.id(note.id)' in chat
-assert 'note.counter, note.context == context' in chat and 'note.source == registration.binding.m.id' in chat
+assert 'PluginMeterLabel(meter: meter)' in chat and '@ObservedObject var meter:' in chat
+assert 'try? PluginCenter.shared.reconcile(meter)' in chat and 'guard action.usesHostClock' in chat
+assert 'pluginScene == .active ? note.id : nil' in chat and 'refreshing: true' in chat
+assert 'context == other.context && source == other.source && token == other.token' in center
+assert vm.count('pluginHandoffBoundary(pluginStart, revision: stepPluginRevision') == 2
 assert 'self.pluginNotice?.id == cardID' in chat and 'self.pluginNotice?.live != true' in chat
 assert 'await vm.authorizePluginButton' in chat and 'pluginNotice?.text == note.text' in chat
 assert all('emitPluginEvent("' + event + '"' in chat + vm for event in
            ['step.ended', 'queue.changed', 'usage.updated', 'handoff.started', 'handoff.ended'])
 tick = center.split('func tickHandoff(', 1)[1].split('func finishHandoff(', 1)[0]
-assert tick.index('p.lastBoundary != stamp') < tick.index('try disk.put(') < tick.index('committed(plan.status(')
+assert tick.index('p.lastBoundary != stamp') < tick.index('try persistCounter(p, for: plan)')
+assert center.count('try persistCounter(') == 3
+save = center.split('private func persistCounter(', 1)[1].split('func reconcile(', 1)[0]
+assert save.index('try disk.put(') < save.index('meterUpdates.send(')
 print('PASS: pulse demo, immutable host/context/kv, durable counter and UI source gates')

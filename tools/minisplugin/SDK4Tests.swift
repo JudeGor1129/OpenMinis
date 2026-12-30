@@ -1,4 +1,6 @@
 import Foundation
+import Combine
+import SwiftUI
 
 /// Integration tests use the production parser, grants and on-disk store, but
 /// substitute a deterministic summary so the test never calls a real model.
@@ -21,16 +23,40 @@ import Foundation
         precondition(disabled == nil)
         guard let plan = try host.handoffPlan(a), let second = try host.handoffPlan(b) else { fatalError("not registered") }
         precondition(plan.threshold == 95 && plan.unit == "step" && plan.document != second.document)
-        var lines = [String]()
-        for n in 1...95 {
-            let due = try host.tickHandoff(plan, boundary: "b\(n)", finalAnswer: false) { line in
-                let stored = try? host.disk.progress(plan)
-                precondition(stored?.count == n && line == "本会话 · 模型轮次 \(n)/95")
-                lines.append(line)
-            }
-            precondition(due == (n == 95))
+        // Two readers of the same counter, a reader of another conversation,
+        // and a writer with no reference to any chat view or status callback.
+        func reader(_ p: PluginHandoffPlan) throws -> PluginHandoffMeter {
+            guard let meter = try host.handoffCommand(p.binding, command: "handoffstatus").2 else { fatalError() }
+            return meter
         }
-        let duplicate = try host.tickHandoff(plan, boundary: "b95", finalAnswer: true) { _ in fatalError("duplicate notification") }
+        let meter = try reader(plan), mirror = try reader(plan), isolated = try reader(second)
+        var lines = [String]()
+        let observation = meter.$line.dropFirst().sink { line in
+            let stored = try? host.disk.progress(plan)
+            precondition(stored?.count == (lines.count + 1) % 96)
+            lines.append(line)
+        }
+        defer { observation.cancel() }
+        if #available(macOS 13, *) {
+            let label = PluginMeterLabel(meter: meter).frame(width: 420, height: 52)
+            let renderer = ImageRenderer(content: label)
+            func pixels() -> Data {
+                guard let cg = renderer.cgImage, let data = cg.dataProvider?.data else { fatalError("no rendered meter") }
+                return data as Data
+            }
+            let zeroPixels = pixels()
+            let due = try host.tickHandoff(plan, boundary: "b1", finalAnswer: false)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            precondition(!due && meter.line == plan.status(1) && pixels() != zeroPixels)
+            print("PASS: committed step changed the already-mounted SwiftUI meter image")
+        } else { _ = try host.tickHandoff(plan, boundary: "b1", finalAnswer: false) }
+        for n in 2...95 {
+            let due = try host.tickHandoff(plan, boundary: "b\(n)", finalAnswer: false)
+            precondition(due == (n == 95) && meter.line == "本会话 · 模型轮次 \(n)/95")
+            precondition(mirror.line == meter.line && isolated.line == second.status(0))
+        }
+        let duplicate = try host.tickHandoff(plan, boundary: "b95", finalAnswer: true)
+        try host.reconcile(meter)
         precondition(lines.count == 95)
         let empty = try host.disk.progress(second)
         let restored = try PluginCenter(root: root).disk.progress(plan)
@@ -41,7 +67,7 @@ import Foundation
             fatalError("empty summary was stored")
         } catch is PluginFailure {}
         let before = try host.disk.progress(plan)
-        precondition(before.count == 95)
+        precondition(before.count == 95 && meter.line == plan.status(95))
         let document = try await host.finishHandoff(plan, current: { true }, summarize: {
             calls += 1; return "Mock handoff"
         })
@@ -49,13 +75,18 @@ import Foundation
         let after = try host.disk.progress(plan)
         let other = try host.disk.latest(second)
         precondition(calls == 1 && after.count == 0 && document.contains("Mock handoff") && opened.1 == document && other == nil)
+        precondition(meter.line == plan.status(0) && mirror.line == meter.line && lines.count == 96 && opened.2 == nil)
+        observation.cancel()
         let again = try host.tickHandoff(plan, boundary: "b95", finalAnswer: false)
         precondition(!again)
         try host.settings(id, scope: a.scope, fields: ["target":"1", "unit":"turn"])
         guard let turns = try host.handoffPlan(a) else { fatalError() }
+        let turnMeter = try reader(turns)
+        do { try host.reconcile(meter); fatalError("old grant") } catch is PluginFailure {}
         let intermediate = try host.tickHandoff(turns, boundary: "c1", finalAnswer: false)
+        precondition(turnMeter.line == turns.status(0))
         let done = try host.tickHandoff(turns, boundary: "c2", finalAnswer: true)
-        precondition(!intermediate && done)
+        precondition(!intermediate && done && turnMeter.line == turns.status(1) && meter.line == plan.status(0))
         do {
             _ = try await host.finishHandoff(turns, current: { true }, summarize: {
                 host.pause(a.session, true); return "must not commit"
@@ -67,8 +98,14 @@ import Foundation
         precondition(still == document && kept.count == 1)
         host.pause(a.session, false)
         guard let active = try host.handoffPlan(a) else { fatalError() }
+        let fresh = try reader(active)
         let zero = try host.handoffCommand(active.binding, command: "handoffreset")
-        precondition(zero.0 == active.status(0))
+        precondition(zero.0 == active.status(0) && fresh.line == zero.0 && zero.2?.line == zero.0)
+        precondition(turnMeter.line == turns.status(1))
+        weak var closed: PluginHandoffMeter?
+        do { let reader = try reader(active); closed = reader; precondition(closed != nil) }
+        precondition(closed == nil)
+        print("PASS: two meter readers, isolated session, reset, close, revocation and duplicate writes")
         let reset = try host.disk.progress(active)
         precondition(reset.count == 0)
         try host.clear(id)
@@ -109,6 +146,13 @@ import Foundation
         precondition(map.items["atmark"] == "1" && map.items["time"] != nil)
         let mine = try await host.invoke(a, trigger: .command("pulse"), stats: stats) { true }
         let other = try await host.invoke(b, trigger: .command("pulse"), stats: stats) { true }
+        let count = host.records.count
+        let refreshed = try await host.invoke(a, trigger: .command("pulse"), stats: PluginStats(messageCount: 18), refreshing: true) { true }
+        precondition(refreshed.1.contains("消息 18") && host.records.count == count)
+        do {
+            _ = try await host.invoke(a, trigger: .command("pulsemark"), refreshing: true) { true }
+            fatalError("auto-refresh wrote state")
+        } catch is PluginFailure {}
         let team = try await host.invoke(b, trigger: .command("pulsegroup")) { true }
         precondition(mine.1.contains("消息 17") && mine.1.contains("tools") && mine.1.hasSuffix("a\nb"))
         precondition(!other.1.contains("tools") && !other.1.contains("a\nb") && team.1.hasSuffix("team"))

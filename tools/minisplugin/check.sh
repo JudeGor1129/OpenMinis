@@ -25,6 +25,7 @@ if [[ $(uname -s) == Darwin ]]; then
   xcrun swiftc -frontend -parse "$p"/*.swift
   for c in "$p"/MP*.c; do cc -O0 -c "$c" -o "$scratch/$(basename "$c").o"; done
   sed '/^@MainActor$/,$d' "$p/PluginMarket.swift" > "$scratch/Market.swift"
-  swiftc -swift-version 5 -import-objc-header "$p/MPIsolate.h" "$scratch"/*.o "$p"/Plugin{Archive,Manifest,Center}.swift "$scratch/Market.swift" "$t/RuntimeTests.swift" "$t/Stress.swift" "$t/SDK3Tests.swift" "$t/SDK4Tests.swift" -lz -o "$scratch/runtime"
+  { echo 'import SwiftUI'; sed -n '/^.. BEGIN standalone meter label/,/^.. END standalone meter label/p' "$p/PluginChat.swift"; } > "$scratch/MeterLabel.swift"
+  swiftc -swift-version 5 -import-objc-header "$p/MPIsolate.h" "$scratch"/*.o "$p"/Plugin{Archive,Manifest,Center}.swift "$scratch/Market.swift" "$scratch/MeterLabel.swift" "$t/RuntimeTests.swift" "$t/Stress.swift" "$t/SDK3Tests.swift" "$t/SDK4Tests.swift" -lz -o "$scratch/runtime"
   "$scratch/runtime" "$scratch"
 fi
